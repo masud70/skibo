@@ -6,7 +6,7 @@ import 'widgets.dart';
 
 /// The version of [kTerms]. Changing the terms means a new version, and setup
 /// asks for it again.
-const kTermsVersion = '2026-12-22';
+const kTermsVersion = '2026-12-22.2';
 
 /// Skibo's terms, short and in plain words. A draft: have a lawyer review it
 /// before Skibo is published.
@@ -18,8 +18,10 @@ const kTerms = <(String, String)>[
   ),
   (
     'Your keys, your data',
-    'Your identity is a key made on this phone, and your contacts and messages are stored only here. '
-        'If you lose this phone or remove Skibo, they are gone, and nobody can restore them.',
+    'Your identity is a key made on this phone, and your contacts and messages are stored here, encrypted. '
+        'If you turn on backup, Skibo also saves an encrypted copy once a day in a place you choose, such as '
+        'your own Google Drive. Only your backup password opens it. Without a backup, losing this phone or '
+        'removing Skibo loses them for good.',
   ),
   (
     'What others can see',

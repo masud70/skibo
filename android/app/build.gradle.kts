@@ -1,8 +1,18 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// The release key: from android/key.properties on a computer (never committed),
+// or from environment variables in GitHub Actions. Without either, release
+// builds are signed with the debug key, which is fine for trying them out.
+val release = Properties().apply {
+    rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun key(name: String, env: String): String? = release.getProperty(name) ?: System.getenv(env)
 
 android {
     namespace = "app.skibo.messenger"
@@ -30,11 +40,29 @@ android {
         versionName = flutter.versionName
     }
 
+    // Native libraries compressed inside the APK: about half the download.
+    // Android unpacks them once when installing.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    signingConfigs {
+        val store = key("storeFile", "SKIBO_KEYSTORE")
+        if (store != null) {
+            create("release") {
+                storeFile = file(store)
+                storePassword = key("storePassword", "SKIBO_KEYSTORE_PASSWORD")
+                keyAlias = key("keyAlias", "SKIBO_KEY_ALIAS")
+                keyPassword = key("keyPassword", "SKIBO_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

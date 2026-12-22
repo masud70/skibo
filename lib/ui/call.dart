@@ -227,7 +227,8 @@ class _Round extends StatelessWidget {
   Widget build(BuildContext context) {
     final bg = color ?? (active ? Colors.white : Colors.white24);
     final fg = color != null ? Colors.white : (active ? Colors.black87 : Colors.white);
-    return Column(mainAxisSize: MainAxisSize.min, children: [
+    // One node for screen readers: "End, button", not a nameless button.
+    return MergeSemantics(child: Semantics(button: true, child: Column(mainAxisSize: MainAxisSize.min, children: [
       Material(
         color: bg,
         shape: const CircleBorder(),
@@ -239,7 +240,7 @@ class _Round extends StatelessWidget {
       ),
       const SizedBox(height: 8),
       Text(label, style: const TextStyle(color: Colors.white, fontSize: 13)),
-    ]);
+    ])));
   }
 }
 

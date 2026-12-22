@@ -8,10 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart' show InkWell, MaterialApp, NavigationBar;
 import 'package:skibo/app_state.dart';
+import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/invite.dart';
 import 'package:skibo/core/node.dart';
 import 'package:skibo/core/store.dart';
 import 'package:skibo/rtc/rtc.dart';
+import 'package:skibo/ui/backup.dart';
 import 'package:skibo/ui/call.dart';
 import 'package:skibo/ui/chat.dart';
 import 'package:skibo/ui/contacts.dart';
@@ -60,9 +62,13 @@ class _Node extends SkiboNode {
   final logged = <String>[];
 
   @override
-  Future<void> logCall(String cid,
-          {required bool out, required bool video, required String result, int secs = 0}) async =>
-      logged.add(Msg.callText(out: out, video: video, result: result, secs: secs));
+  Future<void> logCall(
+    String cid, {
+    required bool out,
+    required bool video,
+    required String result,
+    int secs = 0,
+  }) async => logged.add(Msg.callText(out: out, video: video, result: result, secs: secs));
 
   String add(String name, int n) {
     final key = Uint8List(32)..[0] = n;
@@ -74,10 +80,18 @@ class _Node extends SkiboNode {
   void wrote(String cid, String text, {String st = 'delivered'}) =>
       (_msgs[cid] ??= []).add(Msg('w${_n++}', true, DateTime.now().millisecondsSinceEpoch, text, 'text', st));
 
-  void called(String cid, {required bool out, String result = CallResult.ok, int secs = 0}) =>
-      (_msgs[cid] ??= []).add(Msg('c${_n++}', out, DateTime.now().millisecondsSinceEpoch,
-          Msg.callText(out: out, video: false, result: result, secs: secs), 'call', 'delivered',
-          result: result, secs: secs));
+  void called(String cid, {required bool out, String result = CallResult.ok, int secs = 0}) => (_msgs[cid] ??= []).add(
+    Msg(
+      'c${_n++}',
+      out,
+      DateTime.now().millisecondsSinceEpoch,
+      Msg.callText(out: out, video: false, result: result, secs: secs),
+      'call',
+      'delivered',
+      result: result,
+      secs: secs,
+    ),
+  );
 
   /// What [SkiboNode.receive] does: count it, store it, announce it.
   void say(String cid, String text) {
@@ -160,11 +174,17 @@ void main() {
 
   Future<void> fromAndroid(String method, [Object? args]) async {
     await messenger.handlePlatformMessage(
-        _channel.name, const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)), (_) {});
+      _channel.name,
+      const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)),
+      (_) {},
+    );
     await settle(20);
   }
 
-  List<MethodCall> named(String method) => [for (final c in calls) if (c.method == method) c];
+  List<MethodCall> named(String method) => [
+    for (final c in calls)
+      if (c.method == method) c,
+  ];
   List<String> methods() => [for (final c in calls) c.method];
 
   setUp(() async {
@@ -333,8 +353,10 @@ void main() {
       final p = Prefs.fromJson(await node.store.readDoc('settings'));
       expect((p.messagesFrom, p.callsFrom, p.theme), (Prefs.known, Prefs.everyone, Prefs.clearSky));
       final odd = Prefs.fromJson({'reachable': true, 'previews': false, 'theme': 'purple'});
-      expect((odd.messagesFrom, odd.callsFrom, odd.theme, odd.previews),
-          (Prefs.everyone, Prefs.everyone, Prefs.midnight, false));
+      expect(
+        (odd.messagesFrom, odd.callsFrom, odd.theme, odd.previews),
+        (Prefs.everyone, Prefs.everyone, Prefs.midnight, false),
+      );
     });
   });
 
@@ -364,7 +386,13 @@ void main() {
       go(AppLifecycleState.paused);
       final s = CallSession(rosa, 'c1', true, false, 'ringing');
       rtc.call.value = s;
-      expect(named('notifyCall').single.arguments, {'cid': rosa, 'name': 'Rosa', 'video': true, 'wake': true, 'photo': null});
+      expect(named('notifyCall').single.arguments, {
+        'cid': rosa,
+        'name': 'Rosa',
+        'video': true,
+        'wake': true,
+        'photo': null,
+      });
 
       // The full-screen intent brings Skibo up: its own call screen takes over.
       go(AppLifecycleState.resumed);
@@ -465,11 +493,15 @@ void main() {
       tester.view.physicalSize = const Size(1000, 2150);
       tester.view.devicePixelRatio = 2.5;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(MaterialApp(
-        builder: (context, child) =>
-            MediaQuery(data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: h24), child: child!),
-        home: ChatScreen(app: app, cid: rosa),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: h24),
+            child: child!,
+          ),
+          home: ChatScreen(app: app, cid: rosa),
+        ),
+      );
       await tester.pump();
     }
 
@@ -576,7 +608,13 @@ void main() {
     });
 
     testWidgets('setup starts with the terms; accepting them leads to the identity', (tester) async {
-      await show(tester, ListenableBuilder(listenable: app, builder: (_, _) => OnboardingScreen(app: app)));
+      await show(
+        tester,
+        ListenableBuilder(
+          listenable: app,
+          builder: (_, _) => OnboardingScreen(app: app),
+        ),
+      );
       expect(find.text('Terms'), findsOneWidget);
       expect(find.text('Decline'), findsOneWidget);
       expect(find.text('Start'), findsNothing);
@@ -608,6 +646,11 @@ void main() {
       expect(nameAt(), name);
       expect(photoAt(), photo);
       expect(tester.getTopLeft(find.text('Direct connection')).dy, greaterThan(photo.dy + 68));
+      // Each button carries its name for screen readers.
+      final handle = tester.ensureSemantics();
+      expect(tester.getSemantics(find.text('End')), matchesSemantics(label: 'End', isButton: true, hasTapAction: true,
+          isFocusable: true, hasFocusAction: true));
+      handle.dispose();
 
       // Ringing: Decline and Accept at the two sides.
       await show(tester, CallScreen(app: app, s: CallSession(sam, 'c2', false, false, 'ringing')));
@@ -628,12 +671,16 @@ void main() {
       }))!;
       Uint8List? got;
       await show(
-          tester,
-          Builder(
-              builder: (context) => GestureDetector(
-                  onTap: () async => got = await Navigator.of(context)
-                      .push<Uint8List>(PageRouteBuilder(pageBuilder: (_, _, _) => CropScreen(image: photo, size: 64))),
-                  child: const Text('open'))));
+        tester,
+        Builder(
+          builder: (context) => GestureDetector(
+            onTap: () async =>
+                got = await Navigator.of(context)
+                    .push<Uint8List>(PageRouteBuilder(pageBuilder: (_, _, _) => CropScreen(image: photo, size: 64))),
+            child: const Text('open'),
+          ),
+        ),
+      );
 
       Future<List<String>> crop({Offset drag = Offset.zero}) async {
         got = null;
@@ -682,7 +729,11 @@ void main() {
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
       await tester.runAsync(() => node.createIdentity('Me'));
       for (final look in kLooks) {
-        await show(tester, ChatScreen(app: app, cid: rosa), look: look.id);
+        await show(
+          tester,
+          ChatScreen(app: app, cid: rosa),
+          look: look.id,
+        );
         expect(find.byType(ChatBackdrop), findsOneWidget);
       }
       expect(tester.takeException(), isNull);
@@ -713,5 +764,144 @@ void main() {
         expect(box.contains(r.topLeft) && box.contains(r.bottomRight), isTrue, reason: '$r in $box');
       }
     }
+  });
+
+  group('backup', () {
+    // Android's side: where the file goes, what was written there, and
+    // whether the phone is on Wi-Fi.
+    var wifi = false;
+    String? writeError;
+    var place = {'uri': 'content://drive/backup', 'place': 'Google Drive', 'local': false};
+    final written = <Uint8List>[];
+
+    setUp(() {
+      wifi = false;
+      writeError = null;
+      place = {'uri': 'content://drive/backup', 'place': 'Google Drive', 'local': false};
+      written.clear();
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        switch (c.method) {
+          case 'status':
+            return {'notifications': true};
+          case 'backupCreate':
+            return place;
+          case 'unmetered':
+            return wifi;
+          case 'backupWrite':
+            if (writeError == null) written.add((c.arguments as Map)['data'] as Uint8List);
+            return writeError;
+        }
+        return null;
+      });
+    });
+
+    test('is off until a place is chosen: everything stays on this phone', () async {
+      expect(app.backupOn, isFalse);
+      await app.setBackupPassword('long enough');
+      wifi = true;
+      await app.dailyBackup();
+      expect(named('backupWrite'), isEmpty);
+      expect(await app.backupNow(), isFalse);
+    });
+
+    test('once a day, on Wi-Fi only, sealed with the backup password', () async {
+      await app.setBackupPassword('long enough');
+      expect(await app.chooseBackupPlace(), isTrue);
+      expect((app.backupOn, app.prefs.backupPlace, app.prefs.backupWifiOnly), (true, 'Google Drive', true));
+
+      await app.dailyBackup(); // on mobile data: waits
+      expect(written, isEmpty);
+
+      wifi = true;
+      await app.dailyBackup();
+      expect(written, hasLength(1));
+      expect((named('backupWrite').single.arguments as Map)['uri'], 'content://drive/backup');
+      expect(app.prefs.lastBackup, greaterThan(0));
+      final archive = await openBackup(written.single, 'long enough');
+      expect((archive['docs'] as Map).containsKey('settings'), isTrue);
+      await expectLater(openBackup(written.single, 'wrong guess'), throwsA(isA<BackupError>()));
+
+      await app.dailyBackup(); // the same day: nothing more
+      expect(written, hasLength(1));
+
+      // A day later on mobile data, once they allow it.
+      app.prefs.lastBackup -= const Duration(hours: 25).inMilliseconds;
+      wifi = false;
+      await app.dailyBackup();
+      expect(written, hasLength(1));
+      await app.setBackupWifiOnly(false);
+      await settle(50);
+      expect(written, hasLength(2));
+    });
+
+    test('a place on the phone itself does not wait for Wi-Fi', () async {
+      place = {'uri': 'content://downloads/backup', 'place': 'Downloads', 'local': true};
+      await app.setBackupPassword('long enough');
+      await app.chooseBackupPlace();
+      await app.dailyBackup();
+      expect(written, hasLength(1));
+    });
+
+    test('says so when the place is gone, and turning off forgets it', () async {
+      await app.setBackupPassword('long enough');
+      await app.chooseBackupPlace();
+      writeError = 'gone';
+      expect(await app.backupNow(), isFalse);
+      expect((app.prefs.backupError, app.prefs.lastBackup), (Prefs.gone, 0));
+
+      await app.turnOffBackup();
+      expect(app.backupOn, isFalse);
+      expect(named('backupForget').single.arguments, 'content://drive/backup');
+      expect(await app.hasBackupPassword(), isFalse);
+    });
+
+    test('settings survive a restart', () {
+      final p = Prefs.fromJson(
+        (Prefs()
+              ..ringtone = Prefs.phone
+              ..backupUri = 'content://x'
+              ..backupPlace = 'OneDrive'
+              ..backupWifiOnly = false
+              ..lastBackup = 42
+              ..backupError = Prefs.failed
+              ..backupAsked = true)
+            .toJson(),
+      );
+      expect(
+        (p.ringtone, p.backupUri, p.backupPlace, p.backupWifiOnly, p.lastBackup, p.backupError, p.backupAsked),
+        (Prefs.phone, 'content://x', 'OneDrive', false, 42, Prefs.failed, true),
+      );
+      final fresh = Prefs.fromJson(null);
+      expect((fresh.ringtone, fresh.backupWifiOnly, fresh.backupUri), (Prefs.skibo, true, ''));
+    });
+
+    testWidgets('the Backup page: on this phone only, then where it goes', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: BackupScreen(app: app)));
+      expect(find.text('On this phone only'), findsOneWidget);
+      expect(find.text('Set up backup'), findsOneWidget);
+      expect(find.text('Wi-Fi only'), findsNothing);
+
+      await tester.runAsync(() => app.chooseBackupPlace());
+      await tester.pump();
+      expect(find.text('Google Drive'), findsWidgets);
+      expect(find.text('Not yet'), findsOneWidget);
+      expect(find.text('Back up now'), findsOneWidget);
+      expect(find.text('Wi-Fi only'), findsOneWidget);
+    });
+
+    test('when the last backup was, in words', () {
+      expect(whenText(DateTime(2026, 5, 4, 9, 7).millisecondsSinceEpoch, now: DateTime(2026, 5, 4, 20)), 'today 09:07');
+      expect(whenText(DateTime(2026, 5, 3, 23).millisecondsSinceEpoch, now: DateTime(2026, 5, 4, 1)), 'yesterday');
+      expect(whenText(DateTime(2026, 5, 1).millisecondsSinceEpoch, now: DateTime(2026, 5, 4)), '3 days ago');
+    });
+  });
+
+  test('the ringtone choice reaches Android', () async {
+    await app.setRingtone(Prefs.phone);
+    expect(named('setRingtone').last.arguments, 'phone');
+    expect(app.prefs.ringtone, Prefs.phone);
+    await app.setRingtone('anything else');
+    expect(named('setRingtone').last.arguments, 'skibo');
   });
 }

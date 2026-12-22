@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioAttributes
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
@@ -33,12 +34,26 @@ import androidx.core.graphics.drawable.IconCompat
 class Notes(private val context: Context) {
     private val nm = NotificationManagerCompat.from(context)
 
+    /** Skibo's "Chirp", the sound of new messages and missed calls. */
+    // By name, not by number: a channel keeps its sound for good, and resource
+    // numbers can change from one build to the next.
+    private val tone: Uri = Uri.parse("android.resource://${context.packageName}/raw/skibo_note")
+
     init {
         if (Build.VERSION.SDK_INT >= 26) {
             val system = context.getSystemService(NotificationManager::class.java)
+            val sound = { usage: Int ->
+                AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+            }
+            // The channels of the first test builds had Android's default sound;
+            // a channel's sound cannot change, so those are replaced.
+            for (old in listOf("messages", "missed", "chat_messages", "missed_calls")) {
+                system.deleteNotificationChannel(old)
+            }
             system.createNotificationChannels(listOf(
                 NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "New messages from your contacts"
+                    setSound(tone, sound(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT))
                 },
                 NotificationChannel(CALLS, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Rings when a contact calls you"
@@ -46,7 +61,9 @@ class Notes(private val context: Context) {
                     enableVibration(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 },
-                NotificationChannel(MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    setSound(tone, sound(AudioAttributes.USAGE_NOTIFICATION))
+                },
                 NotificationChannel(ONGOING, "Ongoing call", NotificationManager.IMPORTANCE_LOW).apply {
                     setSound(null, null)
                 },
@@ -105,6 +122,7 @@ class Notes(private val context: Context) {
             .setLocusId(LocusIdCompat(cid))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSound(tone) // Android 7 has no channels
             .setContentIntent(open(EXTRA_OPEN, cid, code))
             .setDeleteIntent(onDismiss(TAG_CHAT, cid))
             .setAutoCancel(true)
@@ -256,6 +274,7 @@ class Notes(private val context: Context) {
             .setContentTitle(if (video) "Missed video call" else "Missed voice call")
             .setContentText(name)
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setSound(tone)
             .setContentIntent(open(EXTRA_OPEN, cid, id + 1))
             .setDeleteIntent(onDismiss(TAG_MISSED, cid))
             .setAutoCancel(true)
@@ -332,9 +351,9 @@ class Notes(private val context: Context) {
     }
 
     companion object {
-        const val MESSAGES = "messages"
+        const val MESSAGES = "skibo_messages"
         const val CALLS = "calls"
-        const val MISSED = "missed"
+        const val MISSED = "skibo_missed"
         const val ONGOING = "ongoing_call"
         const val EXTRA_OPEN = "skibo.open"
         const val EXTRA_CALL = "skibo.call"

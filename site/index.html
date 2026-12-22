@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skibo · Messages and calls, phone to phone</title>
+  <meta name="description" content="Skibo is a free messenger for Android. Chats, voice and video calls go straight from your phone to theirs, end-to-end encrypted. No servers, no phone number, no account.">
+  <meta name="theme-color" content="#0B1530">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-512.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Skibo · Messages and calls, phone to phone">
+  <meta property="og:description" content="Chats and calls that go straight from your phone to theirs. No servers, no phone number, no account. Free for Android.">
+  <meta property="og:url" content="https://masud70.github.io/skibo/">
+  <meta property="og:image" content="https://masud70.github.io/skibo/assets/social-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Skibo: No server in between. Private chats and calls, straight from your phone to theirs.">
+  <meta name="twitter:image" content="https://masud70.github.io/skibo/assets/social-card.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Icons: 24 × 24, drawn with lines, coloured by the text around them. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M8 9h8M8 12.5h5"/></symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.5 3.5h2.7l1.6 4.6-2.2 1.5a11.5 11.5 0 0 0 5.8 5.8l1.5-2.2 4.6 1.6v2.7a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.5 5.7a2 2 0 0 1 2-2.2z"/></symbol>
+      <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13.5" height="12" rx="2.5"/><path d="M16 10.2l5.5-3.2v10l-5.5-3.2"/></symbol>
+      <symbol id="i-strands" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="5.2 2.6"/><circle cx="12" cy="12" r="4.2"/></symbol>
+      <symbol id="i-backup" viewBox="0 0 24 24"><path d="M7 19a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.6 5 5 0 0 1 17.5 19z"/><path d="M12 16.5v-6M9.3 13.2 12 10.5l2.7 2.7"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.6A8.5 8.5 0 1 1 9.4 4a6.8 6.8 0 0 0 10.6 10.6z"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2.5"/></symbol>
+      <symbol id="i-server-off" viewBox="0 0 24 24"><rect x="4" y="3.5" width="16" height="7" rx="2"/><rect x="4" y="13.5" width="16" height="7" rx="2"/><path d="M7.5 7h.01M7.5 17h.01M2.5 2.5l19 19"/></symbol>
+      <symbol id="i-hash-off" viewBox="0 0 24 24"><path d="M9.5 4 8 20M16 4l-1.5 16M4.5 9h15M3.5 15h15M2.5 2.5l19 19"/></symbol>
+      <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><path d="M14 14h2.5v2.5H14zM18 18h2.5v2.5H18zM14 19.5h1.5M19.5 14v1.5"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v12M6.8 10.5 12 15.7l5.2-5.2M4.5 20.5h15"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-phone-device" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></symbol>
+      <symbol id="i-battery" viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 10.5v3M6 10v4M9 10v4"/></symbol>
+      <symbol id="i-sos" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 2.2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.8c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.4 1.1 2.9.8.1-.7.4-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5a3.9 3.9 0 0 1 1-2.7c-.1-.3-.5-1.3.1-2.7 0 0 .8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .6 1.4.2 2.4.1 2.7a3.9 3.9 0 0 1 1 2.7c0 3.9-2.4 4.7-4.6 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10 10 0 0 0 12 2.2z"/></symbol>
+    </defs>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="top">
+    <div class="wrap top-row">
+      <a class="brand" href="#" aria-label="Skibo home">
+        <img src="assets/icon.svg" alt="" width="36" height="36">
+        <img class="wordmark" src="assets/logo-wordmark.svg" alt="Skibo" width="84" height="29">
+      </a>
+      <nav aria-label="Sections">
+        <a href="#features">Features</a>
+        <a href="#how">How it works</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a class="btn small primary" href="#download">
+        <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero ------------------------------------------------------------- -->
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-text">
+          <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Free messenger for Android</p>
+          <h1>Talk phone to phone.<br><span class="sky">Nothing in between.</span></h1>
+          <p class="lede">Messages, voice calls and video calls that travel straight from your phone to theirs, encrypted end to end. No servers. No phone number. No account.</p>
+          <div class="cta">
+            <a class="btn primary" href="#download">
+              <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download for Android
+            </a>
+            <a class="btn ghost" href="#how">How it works</a>
+          </div>
+          <ul class="facts">
+            <li>Version __VERSION__</li>
+            <li>Android 7 or newer</li>
+            <li>About 16 MB</li>
+          </ul>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="glow"></div>
+          <figure class="phone back"><img src="assets/screens/chats.png" alt="" width="784" height="1700"></figure>
+          <figure class="phone front"><img src="assets/screens/chat.png" alt="" width="784" height="1700"></figure>
+          <div class="chip chip-a"><svg class="ic"><use href="#i-lock"/></svg>End-to-end encrypted</div>
+          <div class="chip chip-b"><svg class="ic"><use href="#i-server-off"/></svg>No server</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- What it doesn't need --------------------------------------------- -->
+    <section class="nots" aria-labelledby="nots-title">
+      <div class="wrap">
+        <h2 id="nots-title" class="visually-hidden">What Skibo doesn't need</h2>
+        <ul class="not-grid">
+          <li>
+            <svg class="ic big" aria-hidden="true"><use href="#i-server-off"/></svg>
+            <h3>No servers</h3>
+            <p>There's no company computer in the middle. Nobody, including us, can store or read what you send.</p>
+          </li>
+          <li>
+            <svg class="ic big" aria-hidden="true"><use href="#i-hash-off"/></svg>
+            <h3>No phone number</h3>
+            <p>No number, no email, no account. You pick a name and you're in.</p>
+          </li>
+          <li>
+            <svg class="ic big" aria-hidden="true"><use href="#i-qr"/></svg>
+            <h3>Invite only</h3>
+            <p>People reach you only with your invite code. No directory, no strangers, no spam.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Features --------------------------------------------------------- -->
+    <section id="features" class="section">
+      <div class="wrap">
+        <p class="kicker">Everything you need</p>
+        <h2>A messenger that feels familiar</h2>
+        <p class="section-lede">All the everyday things, built so that your words, voice and photos never pass through anyone else's hands.</p>
+        <div class="feature-grid">
+          <article class="feature">
+            <svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg>
+            <h3>Messages</h3>
+            <p>See when a message is sent and when it's delivered. A green dot tells you when your phones are connected.</p>
+          </article>
+          <article class="feature">
+            <svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg>
+            <h3>Voice calls</h3>
+            <p>Clear calls over a direct, encrypted link, with Skibo's own ringtone, even on a locked phone.</p>
+          </article>
+          <article class="feature">
+            <svg class="ic" aria-hidden="true"><use href="#i-video"/></svg>
+            <h3>Video calls</h3>
+            <p>Face to face, phone to phone. Switch cameras or turn yours off at any time.</p>
+          </article>
+          <article class="feature">
+            <svg class="ic" aria-hidden="true"><use href="#i-strands"/></svg>
+            <h3>Strands</h3>
+            <p>Share a photo or a few words with your contacts. Gone from every phone after 24 hours.</p>
+          </article>
+          <article class="feature">
+            <svg class="ic" aria-hidden="true"><use href="#i-backup"/></svg>
+            <h3>Backup, your way</h3>
+            <p>Chats live on your phone. Add an encrypted daily backup to your own Google Drive or any folder you choose, on Wi-Fi only if you like.</p>
+          </article>
+          <article class="feature">
+            <svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg>
+            <h3>Two looks</h3>
+            <p>Midnight, a calm dark navy, or Clear sky, light and bright. Pick yours under You.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works ----------------------------------------------------- -->
+    <section id="how" class="section alt">
+      <div class="wrap how-grid">
+        <div>
+          <p class="kicker">How it works</p>
+          <h2>Phones that find each other</h2>
+          <p class="section-lede">Skibo phones form their own small network. They help each other find the right phone, then step aside: the conversation itself goes directly between you and the person you're talking to.</p>
+          <ol class="steps">
+            <li><span>1</span><div><h3>Install and pick a name</h3><p>No sign-up. Your identity is a key made on your phone.</p></div></li>
+            <li><span>2</span><div><h3>Swap invites</h3><p>Show your QR code or send your invite link to people you know.</p></div></li>
+            <li><span>3</span><div><h3>Talk directly</h3><p>Messages and calls go phone to phone, encrypted with keys only your two phones hold.</p></div></li>
+          </ol>
+        </div>
+        <figure class="diagram" aria-label="Two phones connected directly; other Skibo phones only help them find each other.">
+          <svg viewBox="0 0 440 360" role="img" aria-hidden="true">
+            <defs>
+              <linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="118" y1="0" x2="322" y2="0"><stop offset="0" stop-color="#7FD4FF"/><stop offset="1" stop-color="#FF5F40"/></linearGradient>
+            </defs>
+            <g class="mesh">
+              <path d="M70 70 160 40 280 52 370 84M160 40 220 110 280 52M70 70 220 110 370 84" />
+              <circle cx="70" cy="70" r="7"/><circle cx="160" cy="40" r="7"/><circle cx="280" cy="52" r="7"/><circle cx="370" cy="84" r="7"/><circle cx="220" cy="110" r="7"/>
+            </g>
+            <path class="find" d="M95 210 C 120 140, 180 120, 220 116 M345 210 C 320 140, 260 120, 220 116"/>
+            <path class="beam" d="M118 262 H 322" stroke="url(#beam)"/>
+            <g class="device" transform="translate(56 196)"><rect width="62" height="112" rx="12"/><rect class="screen" x="6" y="10" width="50" height="86" rx="5"/></g>
+            <g class="device" transform="translate(322 196)"><rect width="62" height="112" rx="12"/><rect class="screen" x="6" y="10" width="50" height="86" rx="5"/></g>
+            <g class="lock" transform="translate(205 236)"><rect x="0" y="12" width="30" height="22" rx="5"/><path d="M6 12V8a9 9 0 0 1 18 0v4" fill="none"/></g>
+            <text x="220" y="345" text-anchor="middle">direct, end-to-end encrypted</text>
+            <text x="220" y="150" text-anchor="middle" class="muted">other Skibo phones help them meet</text>
+          </svg>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Screens ---------------------------------------------------------- -->
+    <section id="screens" class="section">
+      <div class="wrap">
+        <p class="kicker">A look inside</p>
+        <h2>Simple, calm, yours</h2>
+      </div>
+      <div class="gallery" tabindex="0" aria-label="Screenshots, scroll sideways">
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/chats.png" alt="The Chats tab with a list of conversations" width="784" height="1700"></div><figcaption>Your chats</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/chat.png" alt="A conversation about Skibo having no server" width="784" height="1700"></div><figcaption>Straight to their phone</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/call.jpg" alt="A voice call on a direct connection" width="784" height="1700"></div><figcaption>Direct calls</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/strands.png" alt="Strands from contacts, for 24 hours" width="784" height="1700"></div><figcaption>Strands for 24 hours</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/backup.png" alt="Backup to Google Drive, once a day, on Wi-Fi only" width="784" height="1700"></div><figcaption>Backup where you choose</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/chats-clear-sky.png" alt="The Chats tab in the light Clear sky look" width="784" height="1700"></div><figcaption>Clear sky look</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/welcome.png" alt="The first screen: no servers, no number, invite only" width="784" height="1700"></div><figcaption>Start with just a name</figcaption></figure>
+      </div>
+    </section>
+
+    <!-- Sounds ----------------------------------------------------------- -->
+    <section id="sounds" class="section alt">
+      <div class="wrap sounds">
+        <div>
+          <p class="kicker">Made for Skibo</p>
+          <h2>A sound of its own</h2>
+          <p class="section-lede">Chirp pop: Skibo's own ringtone and message tone. Rather have your phone's ringtone? Switch any time under You → Ringtone.</p>
+        </div>
+        <div class="players">
+          <button class="player" type="button" data-src="assets/sounds/ringtone.mp3">
+            <span class="play"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></span>
+            <span><strong>Ringtone</strong><small>Chirp pop</small></span>
+          </button>
+          <button class="player" type="button" data-src="assets/sounds/message.mp3">
+            <span class="play"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></span>
+            <span><strong>Message tone</strong><small>Chirp pop</small></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy ---------------------------------------------------------- -->
+    <section id="privacy" class="section">
+      <div class="wrap">
+        <p class="kicker">Privacy, in plain words</p>
+        <h2>What goes where</h2>
+        <div class="privacy-grid">
+          <div class="pcard">
+            <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
+            <h3>Your messages and calls</h3>
+            <p>Go directly to the other phone, end-to-end encrypted. Every message gets a new key.</p>
+          </div>
+          <div class="pcard">
+            <svg class="ic" aria-hidden="true"><use href="#i-phone-device"/></svg>
+            <h3>Your chats and contacts</h3>
+            <p>Stored on your phone, encrypted. Nowhere else, unless you turn on backup.</p>
+          </div>
+          <div class="pcard">
+            <svg class="ic" aria-hidden="true"><use href="#i-backup"/></svg>
+            <h3>Your backup</h3>
+            <p>Optional. Sealed with your password and saved once a day in a place you choose. Only your password opens it.</p>
+          </div>
+          <div class="pcard">
+            <svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg>
+            <h3>What others can see</h3>
+            <p>As with any direct call, the people you talk to, and Skibo phones that help phones meet, can see your phone's internet address.</p>
+          </div>
+          <div class="pcard">
+            <svg class="ic" aria-hidden="true"><use href="#i-battery"/></svg>
+            <h3>Always reachable</h3>
+            <p>With no server to wake your phone, Skibo runs quietly in the background. It uses some battery and data.</p>
+          </div>
+          <div class="pcard">
+            <svg class="ic" aria-hidden="true"><use href="#i-sos"/></svg>
+            <h3>Not for emergencies</h3>
+            <p>Skibo can't call emergency services, and gets through only when both phones are online.</p>
+          </div>
+        </div>
+        <p class="note">This website has no cookies, no trackers and no outside fonts.</p>
+      </div>
+    </section>
+
+    <!-- FAQ -------------------------------------------------------------- -->
+    <section id="faq" class="section alt">
+      <div class="wrap narrow">
+        <p class="kicker">Questions</p>
+        <h2>Good to know</h2>
+        <details>
+          <summary>Is Skibo free?</summary>
+          <p>Yes. No ads, no subscriptions, and nothing to sell: there are no servers to pay for.</p>
+        </details>
+        <details>
+          <summary>How do messages arrive if there's no server?</summary>
+          <p>Your phone connects to your contact's phone directly. If their phone is off or offline, the message waits on yours and goes as soon as both phones are reachable at the same time.</p>
+        </details>
+        <details>
+          <summary>What if I lose my phone?</summary>
+          <p>Turn on backup under <strong>You → Backup</strong>. Skibo then saves an encrypted copy once a day to your Google Drive, another storage app, or a folder of your choice. On a new phone, tap <strong>Restore a backup</strong> and enter your backup password. Your chats carry on with the same contacts.</p>
+        </details>
+        <details>
+          <summary>Why isn't it in the Play Store?</summary>
+          <p>Not yet. For now you install the app file (APK) from this page. Every release is signed with the same key and built in the open by GitHub Actions from the source code.</p>
+        </details>
+        <details>
+          <summary>How do I install the APK?</summary>
+          <p>Download it on your phone and open it. If Android asks, allow installing apps from your browser or files app, then tap <strong>Install</strong>.</p>
+        </details>
+        <details>
+          <summary>Is there an iPhone version or group chats?</summary>
+          <p>Not yet. Skibo is Android only for now, and chats are one to one.</p>
+        </details>
+        <details>
+          <summary>Some calls don't connect. Why?</summary>
+          <p>A few networks block direct connections between phones. Messages wait until the phones meet on a network that allows it. The README has tips for when two phones can't connect.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- Download --------------------------------------------------------- -->
+    <section id="download" class="section download">
+      <div class="wrap narrow center">
+        <img src="assets/icon.svg" alt="" width="88" height="88" class="dl-icon">
+        <h2>Get Skibo</h2>
+        <p class="section-lede">Free for Android 7 and newer. Version __VERSION__.</p>
+        <a class="btn primary big" href="https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk">
+          <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download APK
+        </a>
+        <p class="small-print">For almost all phones from the last few years. Older 32-bit phone? <a href="https://github.com/masud70/skibo/releases/latest/download/skibo-arm32.apk">Download the 32-bit APK</a>.<br>
+          Checksums and earlier versions are on the <a href="https://github.com/masud70/skibo/releases">releases page</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-row">
+      <div class="brand">
+        <img src="assets/icon.svg" alt="" width="28" height="28">
+        <img class="wordmark" src="assets/logo-wordmark.svg" alt="Skibo" width="66" height="23">
+      </div>
+      <nav aria-label="More">
+        <a href="https://github.com/masud70/skibo"><svg class="ic" aria-hidden="true"><use href="#i-github"/></svg>Source</a>
+        <a href="https://github.com/masud70/skibo#readme">Guide</a>
+        <a href="https://github.com/masud70/skibo/releases">Releases</a>
+      </nav>
+      <p class="muted">No servers. Just phones.</p>
+    </div>
+  </footer>
+
+  <script>
+    // The two sounds: one plays at a time; the button shows play or stop.
+    (() => {
+      const audio = new Audio();
+      let current = null;
+      const show = (btn, playing) => {
+        btn.classList.toggle('playing', playing);
+        btn.querySelector('use').setAttribute('href', playing ? '#i-stop' : '#i-play');
+        btn.setAttribute('aria-pressed', String(playing));
+      };
+      audio.addEventListener('ended', () => { if (current) show(current, false); current = null; });
+      document.querySelectorAll('.player').forEach((btn) => {
+        btn.setAttribute('aria-pressed', 'false');
+        btn.addEventListener('click', () => {
+          const again = current === btn;
+          audio.pause();
+          if (current) show(current, false);
+          current = null;
+          if (again) return;
+          audio.src = btn.dataset.src;
+          audio.currentTime = 0;
+          audio.play().then(() => { current = btn; show(btn, true); }).catch(() => {});
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

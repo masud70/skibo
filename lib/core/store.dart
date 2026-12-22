@@ -99,6 +99,34 @@ class Store {
     return out;
   }
 
+  /// The documents and logs on disk, by name: what a backup holds.
+  Future<(List<String> docs, List<String> logs)> names() async {
+    final docs = <String>[], logs = <String>[];
+    if (!await dir.exists()) return (docs, logs);
+    await for (final e in dir.list()) {
+      final n = e.uri.pathSegments.last;
+      if (n.endsWith('.enc')) docs.add(n.substring(0, n.length - 4));
+      if (n.endsWith('.log')) logs.add(n.substring(0, n.length - 4));
+    }
+    return (docs..sort(), logs..sort());
+  }
+
+  /// Replaces a whole log at once (restoring a backup).
+  Future<void> writeLog(String log, List<Map<String, dynamic>> entries) {
+    final prev = _chains['log:$log'] ?? Future.value();
+    final next = prev.then((_) async {
+      final lines = StringBuffer();
+      for (final e in entries) {
+        lines.writeln(b64(await Crypto.seal(_key, utf8.encode(jsonEncode(e)), ad: utf8b(log))));
+      }
+      final tmp = _f('$log.log.tmp');
+      await tmp.writeAsString(lines.toString(), flush: true);
+      await tmp.rename(_f('$log.log').path);
+    });
+    _chains['log:$log'] = next.catchError((_) {});
+    return next;
+  }
+
   Future<void> deleteLog(String log) async {
     final f = _f('$log.log');
     if (await f.exists()) await f.delete();

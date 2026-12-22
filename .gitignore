@@ -46,3 +46,9 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Archives (such as sound or logo packs) are not part of the source.
+*.zip
+
+# A VS Code extension keeps its own files here.
+.github/modernize/

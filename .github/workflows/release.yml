@@ -1,0 +1,118 @@
+# Publishes a release when a version tag is pushed:
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# The tag must match `version:` in pubspec.yaml. The tests run first; then the
+# APKs are built, signed with the release key and published on the releases
+# page as skibo-arm64.apk and skibo-arm32.apk, with their SHA-256 checksums.
+#
+# Needs four repository secrets (Settings > Secrets and variables > Actions):
+#   SKIBO_KEYSTORE_BASE64    the release keystore (.jks), base64-encoded
+#   SKIBO_KEYSTORE_PASSWORD  its password
+#   SKIBO_KEY_ALIAS          the key's alias
+#   SKIBO_KEY_PASSWORD       the key's password
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches pubspec.yaml
+        run: |
+          version=$(sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' pubspec.yaml)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in pubspec.yaml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Tests
+        run: flutter test
+
+      - name: Release key
+        env:
+          KEYSTORE: ${{ secrets.SKIBO_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::The release key is missing. Add the SKIBO_* secrets described at the top of this file."
+            exit 1
+          fi
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/skibo-release.jks"
+          echo "SKIBO_KEYSTORE=$RUNNER_TEMP/skibo-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build the APKs
+        env:
+          SKIBO_KEYSTORE_PASSWORD: ${{ secrets.SKIBO_KEYSTORE_PASSWORD }}
+          SKIBO_KEY_ALIAS: ${{ secrets.SKIBO_KEY_ALIAS }}
+          SKIBO_KEY_PASSWORD: ${{ secrets.SKIBO_KEY_PASSWORD }}
+        run: >
+          flutter build apk --release --split-per-abi
+          --target-platform android-arm,android-arm64
+          --obfuscate --split-debug-info=build/symbols
+
+      - name: Name the files and write the notes
+        run: |
+          mkdir dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/skibo-arm64.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/skibo-arm32.apk
+          (cd dist && sha256sum skibo-*.apk > SHA256SUMS.txt)
+          {
+            echo "## Install"
+            echo
+            echo "On your Android phone (7.0 or newer), download **skibo-arm64.apk** and open it."
+            echo "If Android asks, allow installing apps from your browser or files app."
+            echo "For an older 32-bit phone, use **skibo-arm32.apk**."
+            echo
+            echo "Already have Skibo? This version installs over it and keeps your chats."
+            echo
+            echo "## SHA-256"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+
+      # Turns obfuscated crash reports back into readable ones. Kept with the
+      # run (90 days), not published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-symbols-${{ env.VERSION }}
+          path: build/symbols
+          retention-days: 90
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/skibo-arm64.apk dist/skibo-arm32.apk dist/SHA256SUMS.txt
+          --title "Skibo $VERSION"
+          --notes-file "$RUNNER_TEMP/notes.md"
+          --verify-tag

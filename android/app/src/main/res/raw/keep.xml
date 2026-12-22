@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The message tone is played by name (android.resource://…/raw/skibo_note),
+     so the resource shrinker must not take it out. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/skibo_note,@raw/skibo_ring" />

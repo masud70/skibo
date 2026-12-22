@@ -143,5 +143,33 @@ class Native {
 
   Future<void> openNotificationSettings() => _invoke('openNotificationSettings');
 
+  /// Skibo's ringtone ("skibo") or the phone's ("phone") for incoming calls.
+  Future<void> setRingtone(String tone) => _invoke('setRingtone', tone);
+
+  /// Plays "ring", "phone" or "note" once; null stops it.
+  Future<void> previewTone(String? what) => _invoke('previewTone', what);
+
+  /// Android's page for the message sound, to choose another one.
+  Future<void> openToneSettings() => _invoke('openToneSettings');
+
+  /// Android's "save to" screen for the backup file: Google Drive or any app
+  /// that keeps files. Null if they backed out.
+  Future<({String uri, String place, bool local})?> backupCreate() async {
+    final r = await _invoke<Map>('backupCreate');
+    if (r == null || r['uri'] is! String) return null;
+    return (uri: r['uri'] as String, place: r['place'] as String? ?? 'Another app', local: r['local'] == true);
+  }
+
+  /// Android's "open" screen, for restoring: the file chosen, or null.
+  Future<Uint8List?> backupOpen() => _invoke<Uint8List>('backupOpen');
+
+  /// Replaces the backup file. Null when written, else "gone" or "failed".
+  Future<String?> backupWrite(String uri, Uint8List data) => _invoke<String>('backupWrite', {'uri': uri, 'data': data});
+
+  Future<void> backupForget(String uri) => _invoke('backupForget', uri);
+
+  /// On Wi-Fi (or another network that does not count data).
+  Future<bool> unmetered() async => await _invoke<bool>('unmetered') ?? false;
+
   Future<void> openFullScreenSettings() => _invoke('openFullScreenSettings');
 }

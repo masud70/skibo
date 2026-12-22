@@ -67,9 +67,15 @@ class Contact {
   /// The version of their profile photo held on this phone ('' for none).
   String photoV;
 
+  /// Which session we write in: 0 at first. When either phone restores a
+  /// backup, both start over in a new session numbered by the time of the
+  /// restore (see [SkiboNode.importArchive]).
+  int epoch;
+
   Contact(this.card, this.addrs,
       {int? added, this.verified = false, this.lastText, this.lastTs = 0, this.unread = 0, this.tok,
-      this.known = true, this.blocked = false, this.photoV = '', this.blockedAt = 0, this.unblockedAt = 0})
+      this.known = true, this.blocked = false, this.photoV = '', this.blockedAt = 0, this.unblockedAt = 0,
+      this.epoch = 0})
       : added = added ?? DateTime.now().millisecondsSinceEpoch;
 
   String get id => card.id;
@@ -80,6 +86,7 @@ class Contact {
         'lt': lastText, 'ls': lastTs, 'u': unread, if (tok != null) 'tk': tok,
         'k': known, 'b': blocked, 'pv': photoV,
         if (blockedAt > 0) ...{'ba': blockedAt, 'ua': unblockedAt},
+        if (epoch > 0) 'ep': epoch,
       };
 
   static Contact fromJson(Map j) => Contact(
@@ -87,7 +94,7 @@ class Contact {
       added: j['ad'], verified: j['v'] ?? false, lastText: j['lt'],
       lastTs: j['ls'] ?? 0, unread: j['u'] ?? 0, tok: j['tk'],
       known: j['k'] ?? true, blocked: j['b'] ?? false, photoV: j['pv'] ?? '',
-      blockedAt: j['ba'] ?? 0, unblockedAt: j['ua'] ?? 0);
+      blockedAt: j['ba'] ?? 0, unblockedAt: j['ua'] ?? 0, epoch: j['ep'] ?? 0);
 }
 
 /// How a call ended, from this phone's side.
@@ -944,14 +951,52 @@ class SkiboNode {
 
   // --------------------------------------------------------------- messages
 
-  Future<Ratchet> _session(String cid) async {
-    final s = _sessions[cid];
-    if (s != null) return s;
+  Future<Ratchet> _session(String cid) async =>
+      _sessions[cid] ??= await _newSession(cid, contacts[cid]!.epoch);
+
+  /// A session as it starts, in [epoch]: from our two identities alone, so
+  /// both phones arrive at the same one.
+  Future<Ratchet> _newSession(String cid, int epoch) async {
     final c = contacts[cid]!;
-    final sk = Ratchet.sharedSecret(await Crypto.dh(me!.xSeed, c.card.x), me!.ed, c.card.ed);
-    return _sessions[cid] = await Ratchet.start(
+    var sk = Ratchet.sharedSecret(await Crypto.dh(me!.xSeed, c.card.x), me!.ed, c.card.ed);
+    if (epoch > 0) sk = Crypto.hkdf(sk, u64be(epoch), 'skibo/epoch/v1');
+    return Ratchet.start(
         initiator: compareBytes(me!.ed, c.card.ed) < 0,
         sk: sk, myStaticSeed: me!.xSeed, myStaticPub: me!.x, theirStaticPub: c.card.x);
+  }
+
+  /// Encrypts [payload] for [cid] in our current session.
+  Future<Map<String, dynamic>> _seal(String cid, String id, Map<String, Object?> payload) async {
+    final c = contacts[cid]!;
+    final env = await (await _session(cid)).encrypt(utf8.encode(jsonEncode(payload)), concat([me!.ed, c.card.ed]));
+    env['id'] = id;
+    if (c.epoch > 0) env['e'] = c.epoch;
+    return env;
+  }
+
+  /// After one of us started over: messages to [cid] that were not delivered
+  /// yet are sealed again in the new session and sent. With [sync] and
+  /// nothing to send, a "sync" tells them to start over too.
+  Future<void> _requeue(String cid, {bool sync = false}) async {
+    final out = <Map<String, dynamic>>[];
+    for (final m in await messages(cid)) {
+      if (!m.out || m.kind != 'text' || (m.st != 'pending' && m.st != 'sent')) continue;
+      out.add(await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': m.text}));
+    }
+    if (out.isEmpty && sync) out.add(await _seal(cid, newId(), {'k': 'sync'}));
+    _outbox[cid] = out;
+    await _saveSessions();
+    await _saveOutbox();
+    for (final env in out) {
+      _emit('deliver', cid, env);
+    }
+  }
+
+  /// They wrote in a session I left (I restored a backup): ask them to start over.
+  Future<void> _askToStartOver(String cid) async {
+    final c = contacts[cid]!;
+    if ((_outbox[cid] ?? const []).any((e) => e['e'] == c.epoch)) return; // already on its way
+    await _requeue(cid, sync: true);
   }
 
   Future<Msg> sendText(String cid, String text) async {
@@ -959,11 +1004,7 @@ class SkiboNode {
     if (contacts[cid]?.known == false) await accept(cid);
     final m = Msg(newId(), true, DateTime.now().millisecondsSinceEpoch, text, 'text', 'pending');
     await _addMsg(cid, m);
-    final r = await _session(cid);
-    final env = await r.encrypt(
-        utf8.encode(jsonEncode({'id': m.id, 'ts': m.ts, 'k': 'text', 'x': text})),
-        concat([me!.ed, contacts[cid]!.card.ed]));
-    env['id'] = m.id;
+    final env = await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': text});
     await _saveSessions();
     (_outbox[cid] ??= []).add(env);
     await _saveOutbox();
@@ -978,15 +1019,29 @@ class SkiboNode {
     final c = contacts[cid];
     if (id is! String || c == null || c.blocked) return null;
     if ((await messages(cid)).any((m) => m.id == id && !m.out)) return id;
+    final epoch = env['e'] is int ? env['e'] as int : 0;
+    if (epoch < c.epoch) {
+      await _askToStartOver(cid);
+      return null;
+    }
     final Map p;
     try {
-      final r = await _session(cid);
+      // A later session: they restored a backup and started over. It counts
+      // once the message opens in it.
+      final r = epoch > c.epoch ? await _newSession(cid, epoch) : await _session(cid);
       p = jsonDecode(utf8.decode(await r.decrypt(env, concat([c.card.ed, me!.ed])))) as Map;
+      if (epoch > c.epoch) {
+        c.epoch = epoch;
+        _sessions[cid] = r;
+        await _saveContacts();
+        await _requeue(cid);
+      }
     } catch (e) {
       log?.call('could not decrypt message from ${c.name}: $e');
       return null;
     }
     await _saveSessions();
+    if (p['k'] == 'sync') return id;
     final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
     // Written while I had them blocked: taken off their phone, never shown.
     if (c.blockedAt > 0 && ts >= c.blockedAt && ts <= c.unblockedAt) return id;
@@ -1036,6 +1091,57 @@ class SkiboNode {
     await _addMsg(cid, Msg(newId(), false, m['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch,
         Msg.callText(out: false, video: video, result: CallResult.missed), 'call', 'received',
         video: video, result: CallResult.missed));
+  }
+
+  // ----------------------------------------------------------------- backup
+
+  /// Left out of backups: sessions start over after a restore, the outbox is
+  /// sealed again, and strands only last a day.
+  static bool _inBackup(String doc) =>
+      doc != 'sessions' && doc != 'outbox' && doc != 'strands' && !doc.startsWith('st-');
+
+  /// What a backup keeps: who I am, contacts, messages, calls, photos and settings.
+  Future<Map<String, dynamic>> exportArchive() async {
+    final (docs, logs) = await store.names();
+    return {
+      'v': 1,
+      'made': DateTime.now().millisecondsSinceEpoch,
+      'identity': await vault.read('identity'),
+      'docs': {for (final d in docs) if (_inBackup(d)) d: await store.readDoc(d)},
+      'logs': {for (final l in logs) l: await store.readLog(l)},
+    };
+  }
+
+  /// Puts a backup on this phone (before it has an identity) and loads it.
+  /// Every conversation starts over in a new session: contacts follow as soon
+  /// as they hear from this phone, and what was not delivered goes again.
+  Future<void> importArchive(Map<String, dynamic> a) async {
+    final identity = a['identity'];
+    if (a['v'] != 1 || identity is! String || a['docs'] is! Map || a['logs'] is! Map) {
+      throw const FormatException('not a Skibo backup');
+    }
+    await store.open(vault);
+    for (final e in (a['docs'] as Map).entries) {
+      if (_inBackup(e.key as String)) await store.writeDoc(e.key as String, e.value);
+    }
+    for (final e in (a['logs'] as Map).entries) {
+      await store.writeLog(e.key as String, [for (final r in e.value as List) Map<String, dynamic>.from(r as Map)]);
+    }
+    await vault.write('identity', identity);
+    contacts.clear();
+    _sessions.clear();
+    _outbox.clear();
+    _msgs.clear();
+    photos.clear();
+    await load();
+    final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final c in contacts.values) {
+      c.epoch = epoch;
+    }
+    await _saveContacts();
+    for (final cid in contacts.keys.toList()) {
+      await _requeue(cid, sync: true);
+    }
   }
 
   String _logName(String cid) => 'm-${hex(Crypto.sha256(utf8b(cid)).sublist(0, 8))}';

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../core/node.dart';
 import '../rtc/rtc.dart';
+import 'backup.dart';
 import 'calls.dart';
 import 'chat.dart';
 import 'contacts.dart';
@@ -54,11 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   label: Text('$unread'),
                   child: const Icon(Icons.forum_outlined),
                 ),
-                selectedIcon: Badge(
-                  isLabelVisible: unread > 0,
-                  label: Text('$unread'),
-                  child: const Icon(Icons.forum),
-                ),
+                selectedIcon: Badge(isLabelVisible: unread > 0, label: Text('$unread'), child: const Icon(Icons.forum)),
                 label: 'Chats',
               ),
               NavigationDestination(
@@ -148,6 +145,21 @@ class ChatsTab extends StatelessWidget {
                   actions: [
                     TextButton(onPressed: app.hideNotificationBanner, child: const Text('Not now')),
                     TextButton(onPressed: app.askNotifications, child: const Text('Turn on')),
+                  ],
+                ),
+              if (!app.backupOn && !app.prefs.backupAsked && chats.isNotEmpty)
+                MaterialBanner(
+                  leading: Icon(Icons.backup_outlined, color: cs.primary),
+                  content: const Text('Your chats are only on this phone. Keep a backup?'),
+                  actions: [
+                    TextButton(onPressed: app.backupAskedOnce, child: const Text('Not now')),
+                    TextButton(
+                      onPressed: () {
+                        app.backupAskedOnce();
+                        push(context, BackupScreen(app: app));
+                      },
+                      child: const Text('Set up'),
+                    ),
                   ],
                 ),
               Expanded(

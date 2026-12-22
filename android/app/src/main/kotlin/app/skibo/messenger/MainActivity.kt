@@ -52,6 +52,6 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(code, result, data)
-        platform.onActivityResult(code)
+        platform.onActivityResult(code, result == RESULT_OK, data)
     }
 }

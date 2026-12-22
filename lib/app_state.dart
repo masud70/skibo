@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -7,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'core/backup.dart';
 import 'core/node.dart';
 import 'core/store.dart';
 import 'native.dart';
@@ -49,6 +51,26 @@ class Prefs {
   /// Android's "always run in the background" question was asked once already.
   bool askedBackground;
 
+  /// Incoming calls ring with Skibo's own ringtone ([skibo]) or the phone's.
+  String ringtone;
+  static const skibo = 'skibo', phone = 'phone';
+
+  /// Backups. By default everything stays on this phone only. Once a place is
+  /// chosen ([backupUri], [backupPlace] in words), a backup sealed with the
+  /// backup password replaces the file there about once a day, on Wi-Fi only
+  /// if [backupWifiOnly] (places on the phone itself do not wait).
+  String backupUri, backupPlace;
+  bool backupLocal, backupWifiOnly;
+
+  /// The last backup written, and why the last try failed ('' if it did not:
+  /// [gone] = the place no longer lets Skibo write, or [failed]).
+  int lastBackup;
+  String backupError;
+  static const gone = 'gone', failed = 'failed';
+
+  /// The one-time "back up your chats?" question was shown.
+  bool backupAsked;
+
   Prefs({
     this.reachable = true,
     this.previews = true,
@@ -58,6 +80,14 @@ class Prefs {
     this.theme = midnight,
     this.terms = '',
     this.askedBackground = false,
+    this.ringtone = skibo,
+    this.backupUri = '',
+    this.backupPlace = '',
+    this.backupLocal = false,
+    this.backupWifiOnly = true,
+    this.lastBackup = 0,
+    this.backupError = '',
+    this.backupAsked = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -65,7 +95,9 @@ class Prefs {
     'previews': previews,
     'banner': notificationBanner, //
     'msgFrom': messagesFrom, 'callFrom': callsFrom, 'theme': theme, //
-    'terms': terms, 'askedBg': askedBackground,
+    'terms': terms, 'askedBg': askedBackground, 'ring': ringtone, //
+    'bkUri': backupUri, 'bkPlace': backupPlace, 'bkLocal': backupLocal, 'bkWifi': backupWifiOnly,
+    'bkLast': lastBackup, 'bkErr': backupError, 'bkAsked': backupAsked,
   };
 
   static Prefs fromJson(Object? j) => j is Map
@@ -78,6 +110,14 @@ class Prefs {
           theme: j['theme'] == clearSky ? clearSky : midnight,
           terms: j['terms'] is String ? j['terms'] as String : '',
           askedBackground: j['askedBg'] == true,
+          ringtone: j['ring'] == phone ? phone : skibo,
+          backupUri: j['bkUri'] is String ? j['bkUri'] as String : '',
+          backupPlace: j['bkPlace'] is String ? j['bkPlace'] as String : '',
+          backupLocal: j['bkLocal'] == true,
+          backupWifiOnly: j['bkWifi'] != false,
+          lastBackup: j['bkLast'] is int ? j['bkLast'] as int : 0,
+          backupError: j['bkErr'] == gone || j['bkErr'] == failed ? j['bkErr'] as String : '',
+          backupAsked: j['bkAsked'] == true,
         )
       : Prefs();
 }
@@ -263,6 +303,135 @@ class AppState extends ChangeNotifier {
     final r = rtc = Rtc(node)..start();
     _wireRtc(r);
     await native.reachable(prefs.reachable);
+    await native.setRingtone(prefs.ringtone);
+    // The daily backup: looked at every half hour, and a minute after start.
+    _backupTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(dailyBackup()));
+    _backupSoon ??= Timer(const Duration(minutes: 1), () => unawaited(dailyBackup()));
+  }
+
+  // ------------------------------------------------------------------ backup
+
+  Timer? _backupTimer, _backupSoon;
+
+  /// After a failed backup, the next try waits an hour.
+  int _retryAfter = 0;
+
+  /// A backup is being written now.
+  bool backingUp = false;
+
+  bool get backupOn => prefs.backupUri.isNotEmpty;
+
+  /// Asks where backups should go (Android's own "save to" screen, so Google
+  /// Drive or any other app that keeps files). False if they backed out.
+  Future<bool> chooseBackupPlace() async {
+    final r = await native.backupCreate();
+    if (r == null) return false;
+    if (prefs.backupUri.isNotEmpty && prefs.backupUri != r.uri) await native.backupForget(prefs.backupUri);
+    prefs
+      ..backupUri = r.uri
+      ..backupPlace = r.place
+      ..backupLocal = r.local
+      ..backupError = ''
+      ..backupAsked = true;
+    notifyListeners();
+    await _savePrefs();
+    return true;
+  }
+
+  /// The key made from the backup password stays on this phone, so the daily
+  /// backup needs no password. The password itself is not kept.
+  Future<void> setBackupPassword(String password) async {
+    final k = await BackupKey.fromPassword(password);
+    await node.vault.write(_backupKeyName, jsonEncode(k.toJson()));
+    notifyListeners();
+  }
+
+  static const _backupKeyName = 'backup_key';
+
+  Future<bool> hasBackupPassword() async => (await node.vault.read(_backupKeyName) ?? '').isNotEmpty;
+
+  Future<void> setBackupWifiOnly(bool on) async {
+    prefs.backupWifiOnly = on;
+    notifyListeners();
+    await _savePrefs();
+    if (!on) unawaited(dailyBackup());
+  }
+
+  /// Writes a backup now. False if it could not (see [Prefs.backupError]).
+  Future<bool> backupNow() async {
+    final kj = await node.vault.read(_backupKeyName) ?? '';
+    if (!backupOn || kj.isEmpty || backingUp) return false;
+    backingUp = true;
+    notifyListeners();
+    try {
+      final file = await sealBackup(await node.exportArchive(), BackupKey.fromJson(jsonDecode(kj) as Map));
+      final error = await native.backupWrite(prefs.backupUri, file);
+      prefs.backupError = error == null ? '' : (error == Prefs.gone ? Prefs.gone : Prefs.failed);
+      if (error == null) prefs.lastBackup = DateTime.now().millisecondsSinceEpoch;
+      return error == null;
+    } catch (_) {
+      prefs.backupError = Prefs.failed;
+      return false;
+    } finally {
+      backingUp = false;
+      notifyListeners();
+      await _savePrefs();
+    }
+  }
+
+  /// Once a day at most, and on Wi-Fi only if so set (a place on the phone
+  /// itself needs no network). A failed try waits an hour.
+  Future<void> dailyBackup() async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!backupOn || now - prefs.lastBackup < const Duration(days: 1).inMilliseconds) return;
+    if (now < _retryAfter || backingUp) return;
+    if (!prefs.backupLocal && prefs.backupWifiOnly && !await native.unmetered()) return;
+    if (!await backupNow()) _retryAfter = now + const Duration(hours: 1).inMilliseconds;
+  }
+
+  /// Back to keeping everything on this phone only.
+  Future<void> turnOffBackup() async {
+    if (prefs.backupUri.isNotEmpty) await native.backupForget(prefs.backupUri);
+    prefs
+      ..backupUri = ''
+      ..backupPlace = ''
+      ..backupLocal = false
+      ..backupError = ''
+      ..lastBackup = 0;
+    await node.vault.write(_backupKeyName, '');
+    notifyListeners();
+    await _savePrefs();
+  }
+
+  Future<void> backupAskedOnce() async {
+    prefs.backupAsked = true;
+    notifyListeners();
+    await _savePrefs();
+  }
+
+  /// Setting up from a backup instead of a new identity. Throws [BackupError]
+  /// for a wrong password or a file that is not a Skibo backup.
+  Future<void> restore(Uint8List file, String password) async {
+    final archive = await openBackup(file, password);
+    await node.importArchive(archive);
+    // The old phone's settings, but not where its backups went: Android's
+    // permission for that place stayed on the old phone.
+    final docs = archive['docs'];
+    prefs = Prefs.fromJson(docs is Map ? docs['settings'] : null)
+      ..terms = prefs.terms
+      ..askedBackground = false
+      ..backupUri = ''
+      ..backupPlace = ''
+      ..backupLocal = false
+      ..lastBackup = 0
+      ..backupError = ''
+      ..backupAsked = false;
+    await _savePrefs();
+    // The same password for the backups this phone will make.
+    await setBackupPassword(password);
+    await _startNetwork();
+    notifyListeners();
+    unawaited(native.requestNotifications().then((_) => refreshPermissions()));
   }
 
   // ---------------------------------------------------------------- settings
@@ -290,6 +459,13 @@ class AppState extends ChangeNotifier {
     prefs.callsFrom = who;
     notifyListeners();
     await _savePrefs();
+  }
+
+  Future<void> setRingtone(String tone) async {
+    prefs.ringtone = tone == Prefs.phone ? Prefs.phone : Prefs.skibo;
+    notifyListeners();
+    await _savePrefs();
+    await native.setRingtone(prefs.ringtone);
   }
 
   Future<void> setTheme(String theme) async {

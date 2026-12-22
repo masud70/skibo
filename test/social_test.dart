@@ -95,6 +95,60 @@ void main() {
     expect(alice.contacts[b]!.unread, 1);
   });
 
+  /// Hands every envelope waiting on [from] for [to] over, as the data channel does.
+  Future<int> deliver(SkiboNode from, SkiboNode to) async {
+    var n = 0;
+    for (final env in from.pending(to.me!.id)) {
+      final id = await to.receive(from.me!.id, env);
+      if (id != null) {
+        await from.ack(to.me!.id, id);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  test('a backup restored on a new phone: the same person, the history, and chats go on', () async {
+    await alice.accept(b);
+    await bob.sendText(a, 'Hi Alice');
+    await alice.sendText(b, 'Hi Bob');
+    expect((await deliver(bob, alice), await deliver(alice, bob)), (1, 1));
+    final archive = await alice.exportArchive();
+    final history = [for (final m in await alice.messages(b)) m.text];
+    expect(history, unorderedEquals(['Hi Alice', 'Hi Bob']));
+    expect(archive['docs'], isNot(contains('sessions')));
+
+    // After the backup the chat goes on, then Alice's phone is lost.
+    await bob.sendText(a, 'Lunch?');
+    expect(await deliver(bob, alice), 1);
+
+    // A new phone, restored from the backup: same identity, contacts and history.
+    final phone = SkiboNode(Store(Directory('${tmp.path}/a2')), MemoryVault(), port: 0, lan: false);
+    await phone.load();
+    await phone.importArchive(archive);
+    expect(phone.me!.id, a);
+    expect(phone.contacts[b]!.name, 'Bob');
+    expect([for (final m in await phone.messages(b)) m.text], history);
+    expect(phone.safetyNumberWith(b), alice.safetyNumberWith(b));
+
+    // Bob still writes in the old session: the new phone cannot read that,
+    // and asks him to start over (its "sync" was already waiting for him).
+    await bob.sendText(a, 'Are you there?');
+    expect(await phone.receive(b, bob.pending(a).last), isNull);
+    expect(await deliver(phone, bob), 1);
+    // Bob starts over too and seals what the new phone has not had again.
+    expect(await deliver(bob, phone), 1);
+    expect([for (final m in await phone.messages(b)) m.text].last, 'Are you there?');
+    // And both write on.
+    await phone.sendText(b, 'New phone!');
+    expect(await deliver(phone, bob), 1);
+    expect((await bob.messages(a)).last.text, 'New phone!');
+    await bob.sendText(a, 'Welcome back');
+    expect(await deliver(bob, phone), 1);
+    expect((await phone.messages(b)).last.text, 'Welcome back');
+    expect(phone.contacts[b]!.epoch, bob.contacts[a]!.epoch);
+  });
+
   test('a new invite link turns the old ones off', () async {
     final carol = SkiboNode(Store(Directory('${tmp.path}/c')), MemoryVault(), port: 0, lan: false);
     await carol.load();

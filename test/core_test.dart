@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/bytes.dart';
 import 'package:skibo/core/crypto.dart';
 import 'package:skibo/core/dht.dart';
@@ -124,6 +126,24 @@ void main() {
     expect(await within(got.future, 3), '127.0.0.1:${s.port}');
     s.close();
     await d.stop();
+  });
+
+  test('a backup file opens only with its password and shows nothing without it', () async {
+    final key = await BackupKey.fromPassword('blue kite 42', memory: 8192, iterations: 1);
+    final archive = {'v': 1, 'identity': 'secret keys', 'logs': {'m-1': [{'x': 'Meet at noon'}]}};
+    final file = await sealBackup(archive, key);
+    expect(isBackup(file), isTrue);
+    expect(utf8.decode(file, allowMalformed: true), isNot(contains('noon')));
+    expect(utf8.decode(file, allowMalformed: true), isNot(contains('secret')));
+    expect(await openBackup(file, 'blue kite 42'), archive);
+    await expectLater(openBackup(file, 'blue kite 43'),
+        throwsA(isA<BackupError>().having((e) => e.reason, 'reason', BackupError.wrongPassword)));
+    // The same password and salt give the same key: the daily backup needs no password.
+    expect((await BackupKey.fromPassword('blue kite 42', salt: key.salt, memory: 8192, iterations: 1)).key, key.key);
+    // Any other file is refused before any work.
+    expect(isBackup(Uint8List.fromList(utf8.encode('hello\nworld\n'))), isFalse);
+    await expectLater(openBackup(Uint8List.fromList([1, 2, 3]), 'x'),
+        throwsA(isA<BackupError>().having((e) => e.reason, 'reason', BackupError.notBackup)));
   });
 
   test('only Skibo counts as a device: untagged packets (older builds, other apps) are ignored', () async {

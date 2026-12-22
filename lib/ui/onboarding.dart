@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
+import 'backup.dart';
 import 'terms.dart';
 import 'widgets.dart';
 
@@ -91,6 +92,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       onPressed: _name.text.trim().isEmpty || _busy ? null : _create,
                       child: Text(_busy ? 'Starting…' : 'Start'),
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    icon: const Icon(Icons.settings_backup_restore, size: 20),
+                    label: const Text('Restore a backup'),
+                    onPressed: _busy ? null : () => restoreFromBackup(context, widget.app),
                   ),
                 ],
               ),

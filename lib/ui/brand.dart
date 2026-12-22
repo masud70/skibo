@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart' show Prefs;
@@ -126,6 +127,11 @@ ThemeData skiboTheme(String look) {
           inversePrimary: kSky,
           surfaceTint: Colors.transparent,
         );
+  // Button labels in the same font as all other text. A text style without a
+  // font family would fall back to the phone maker's own font.
+  final label = Typography.material2021(
+    platform: defaultTargetPlatform,
+  ).black.labelLarge!.copyWith(fontSize: 16, fontWeight: FontWeight.w600);
   return ThemeData(
     useMaterial3: true,
     colorScheme: cs,
@@ -155,14 +161,14 @@ ThemeData skiboTheme(String look) {
       style: FilledButton.styleFrom(
         minimumSize: const Size(64, 50),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        textStyle: label,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(64, 50),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        textStyle: label,
       ),
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(

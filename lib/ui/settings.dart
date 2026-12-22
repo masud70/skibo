@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
+import 'backup.dart';
 import 'contacts.dart';
 import 'network.dart';
 import 'photos.dart';
@@ -183,10 +184,23 @@ class SettingsScreen extends StatelessWidget {
                 if (on && p['battery'] == false) await app.askBackground();
               },
             ),
-            _Row(icon: Icons.tune, title: 'Sounds', onTap: app.native.openNotificationSettings),
+            _Row(
+              icon: Icons.ring_volume_outlined,
+              title: 'Ringtone',
+              value: app.prefs.ringtone == Prefs.phone ? 'Phone' : 'Skibo',
+              onTap: () => _ringtone(context),
+            ),
+            _Row(icon: Icons.music_note_outlined, title: 'Message tone', onTap: () => _messageTone(context)),
 
             // ---------------------------------------------------------- more
             const _Header('More'),
+            _Row(
+              icon: Icons.backup_outlined,
+              iconColor: app.backupOn && app.prefs.backupError.isNotEmpty ? cs.error : null,
+              title: 'Backup',
+              value: app.backupOn ? app.prefs.backupPlace : 'Off',
+              onTap: () => _push(context, BackupScreen(app: app)),
+            ),
             _Row(
               icon: Icons.hub_outlined,
               iconColor: peers == 0 ? cs.error : null,
@@ -253,6 +267,79 @@ class SettingsScreen extends StatelessWidget {
       },
     );
     if (pick != null) await onPick(pick);
+  }
+
+  /// Skibo's ringtone or the phone's, each with a button to hear it.
+  Future<void> _ringtone(BuildContext context) async {
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        Widget option(String v, String label, String preview) => ListTile(
+          leading: Icon(
+            v == app.prefs.ringtone ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+            color: v == app.prefs.ringtone ? cs.primary : cs.onSurfaceVariant,
+          ),
+          title: Text(label),
+          trailing: _Play(app: app, what: preview),
+          onTap: () => Navigator.pop(ctx, v),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Text('Ringtone', style: Theme.of(ctx).textTheme.titleLarge),
+              ),
+              option(Prefs.skibo, 'Skibo', 'ring'),
+              option(Prefs.phone, 'Phone’s ringtone', 'phone'),
+              const SizedBox(height: 12),
+            ],
+          ),
+        );
+      },
+    );
+    await app.native.previewTone(null);
+    if (pick != null) await app.setRingtone(pick);
+  }
+
+  /// Skibo's message tone, and the way to Android's page to choose another.
+  Future<void> _messageTone(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text('Message tone', style: Theme.of(ctx).textTheme.titleLarge),
+            ),
+            ListTile(
+              leading: const Icon(Icons.music_note_outlined),
+              title: const Text('Skibo'),
+              trailing: _Play(app: app, what: 'note'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.tune),
+              title: const Text('Choose another'),
+              trailing: const Icon(Icons.open_in_new, size: 20),
+              onTap: () {
+                Navigator.pop(ctx);
+                app.native.openToneSettings();
+              },
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+    await app.native.previewTone(null);
   }
 
   Future<void> _photo(BuildContext context) async {
@@ -443,6 +530,35 @@ class _Check extends StatelessWidget {
           : Text(ok == null ? '' : 'On', style: TextStyle(color: cs.onSurfaceVariant)),
     );
   }
+}
+
+/// Plays a tone once, or stops it.
+class _Play extends StatefulWidget {
+  final AppState app;
+  final String what;
+  const _Play({required this.app, required this.what});
+  @override
+  State<_Play> createState() => _PlayState();
+}
+
+class _PlayState extends State<_Play> {
+  bool _playing = false;
+
+  @override
+  Widget build(BuildContext context) => IconButton.filledTonal(
+    tooltip: _playing ? 'Stop' : 'Play',
+    icon: Icon(_playing ? Icons.stop : Icons.play_arrow),
+    onPressed: () async {
+      setState(() => _playing = !_playing);
+      await widget.app.native.previewTone(_playing ? widget.what : null);
+      // A ringtone plays for 10 seconds (Ringer.PREVIEW_MS), the message tone
+      // for 2; then the button goes back by itself.
+      if (_playing) {
+        await Future<void>.delayed(Duration(seconds: widget.what == 'note' ? 2 : 10));
+        if (mounted) setState(() => _playing = false);
+      }
+    },
+  );
 }
 
 /// A setting: its name, and its value on the right.

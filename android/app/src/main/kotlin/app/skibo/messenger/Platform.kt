@@ -11,12 +11,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -159,6 +161,26 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 ringer.ringback(call.arguments == true)
                 result.success(null)
             }
+            "setRingtone" -> {
+                ringer.choice = if (call.arguments == Ringer.PHONE) Ringer.PHONE else Ringer.SKIBO
+                result.success(null)
+            }
+            "previewTone" -> {
+                val what = call.arguments as? String
+                if (what == null) ringer.stopPreview() else ringer.preview(what)
+                result.success(null)
+            }
+            "openToneSettings" -> {
+                openSettings(if (Build.VERSION.SDK_INT >= 26) {
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, Notes.MESSAGES)
+                } else {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                })
+                result.success(null)
+            }
             "reachable" -> {
                 SkiboService.setReachable(context, call.arguments == true)
                 result.success(null)
@@ -180,6 +202,23 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             }
             "status" -> result.success(status())
             "jpeg" -> result.success(jpeg(call.argument<ByteArray>("png"), call.argument<Int>("quality") ?: 82))
+            "backupCreate" -> pickDocument(REQUEST_BACKUP_CREATE, result, Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, "Skibo backup.skibo"))
+            "backupOpen" -> pickDocument(REQUEST_BACKUP_OPEN, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*"))
+            "backupWrite" -> backupWrite(Uri.parse(args["uri"] as String), args["data"] as ByteArray, result)
+            "backupForget" -> {
+                try {
+                    context.contentResolver.releasePersistableUriPermission(Uri.parse(call.arguments as String),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+                result.success(null)
+            }
+            "unmetered" -> result.success(unmetered())
             "requestNotifications" -> requestNotifications(result)
             "requestBattery" -> requestBattery(result)
             "openNotificationSettings" -> {
@@ -270,11 +309,109 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         }
     }
 
-    fun onActivityResult(code: Int) {
-        if (code != REQUEST_BATTERY) return
-        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        batteryReply?.success(pm.isIgnoringBatteryOptimizations(context.packageName))
-        batteryReply = null
+    fun onActivityResult(code: Int, ok: Boolean, data: Intent?) {
+        when (code) {
+            REQUEST_BATTERY -> {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                batteryReply?.success(pm.isIgnoringBatteryOptimizations(context.packageName))
+                batteryReply = null
+            }
+            REQUEST_BACKUP_CREATE -> {
+                val reply = documentReply.also { documentReply = null } ?: return
+                val uri = data?.data
+                if (!ok || uri == null) return reply.success(null)
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: Exception) {
+                    // Some apps grant only for now: then the daily backup will say so.
+                }
+                reply.success(mapOf("uri" to uri.toString(), "place" to placeOf(uri), "local" to isLocal(uri)))
+            }
+            REQUEST_BACKUP_OPEN -> {
+                val reply = documentReply.also { documentReply = null } ?: return
+                val uri = data?.data
+                if (!ok || uri == null) return reply.success(null)
+                Thread {
+                    val bytes = try {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            if (input.available() > MAX_BACKUP) null else input.readBytes().takeIf { it.size <= MAX_BACKUP }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    main.post { reply.success(bytes) }
+                }.start()
+            }
+        }
+    }
+
+    private var documentReply: MethodChannel.Result? = null
+
+    /** Android's own "save to" or "open" screen: any app that keeps files can be chosen. */
+    private fun pickDocument(code: Int, result: MethodChannel.Result, intent: Intent) {
+        val a = activity ?: return result.success(null)
+        documentReply?.success(null)
+        documentReply = result
+        try {
+            @Suppress("DEPRECATION")
+            a.startActivityForResult(intent, code)
+        } catch (_: Exception) {
+            documentReply = null
+            result.success(null)
+        }
+    }
+
+    /** Replaces the backup file. Null when written, else why not: "gone" (no longer allowed, or deleted) or "failed". */
+    private fun backupWrite(uri: Uri, data: ByteArray, result: MethodChannel.Result) {
+        Thread {
+            val error = try {
+                val out = try {
+                    context.contentResolver.openOutputStream(uri, "wt")
+                } catch (_: IllegalArgumentException) {
+                    context.contentResolver.openOutputStream(uri, "w") // some apps only replace
+                } catch (_: UnsupportedOperationException) {
+                    context.contentResolver.openOutputStream(uri, "w")
+                }
+                if (out == null) "gone" else {
+                    out.use { it.write(data) }
+                    null
+                }
+            } catch (_: SecurityException) {
+                "gone"
+            } catch (_: java.io.FileNotFoundException) {
+                "gone"
+            } catch (_: Exception) {
+                "failed"
+            }
+            main.post { result.success(error) }
+        }.start()
+    }
+
+    private fun isLocal(uri: Uri) = uri.authority == "com.android.externalstorage.documents" ||
+        uri.authority == "com.android.providers.downloads.documents"
+
+    /** What to call the place a backup goes, in words people know. */
+    private fun placeOf(uri: Uri): String = when (uri.authority) {
+        "com.google.android.apps.docs.storage", "com.google.android.apps.docs.storage.legacy" -> "Google Drive"
+        "com.microsoft.skydrive.content.StorageAccessProvider" -> "OneDrive"
+        "com.dropbox.product.android.dbapp.document_provider.documents" -> "Dropbox"
+        "com.android.providers.downloads.documents" -> "Downloads"
+        "com.android.externalstorage.documents" ->
+            if (DocumentsContract.getDocumentId(uri).startsWith("primary:")) "This phone" else "Memory card"
+        else -> try {
+            val pm = context.packageManager
+            uri.authority?.let { pm.resolveContentProvider(it, 0)?.loadLabel(pm)?.toString() } ?: "Another app"
+        } catch (_: Exception) {
+            "Another app"
+        }
+    }
+
+    /** On Wi-Fi or another network that does not count data. */
+    private fun unmetered(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     private fun openSettings(intent: Intent) {
@@ -341,5 +478,8 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     companion object {
         private const val PERMISSION_NOTIFICATIONS = 7301
         private const val REQUEST_BATTERY = 7302
+        private const val REQUEST_BACKUP_CREATE = 7303
+        private const val REQUEST_BACKUP_OPEN = 7304
+        private const val MAX_BACKUP = 256 * 1024 * 1024
     }
 }

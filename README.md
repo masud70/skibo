@@ -1,32 +1,83 @@
-# Skibo
+<p align="center">
+  <img src="site/assets/icon.svg" width="96" height="96" alt="">
+</p>
 
-**Chats, voice calls and video calls, straight from your phone to your
-contacts' phones, with no servers in between.**
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/logo-wordmark.svg">
+    <img src="site/assets/logo-wordmark-navy.svg" width="180" alt="Skibo">
+  </picture>
+</p>
+
+<p align="center">
+  <b>Chats, voice calls and video calls, straight from your phone to theirs.</b><br>
+  No servers. No phone number. No account.
+</p>
+
+<p align="center">
+  <a href="https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk"><img alt="Download for Android" src="https://img.shields.io/badge/Download-Android%20APK-7FD4FF?style=for-the-badge&labelColor=0B1530"></a>
+  <a href="https://masud70.github.io/skibo/"><img alt="Website" src="https://img.shields.io/badge/Website-skibo-FF5F40?style=for-the-badge&labelColor=0B1530"></a>
+  <a href="https://github.com/masud70/skibo/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/masud70/skibo?style=for-the-badge&label=Version&labelColor=0B1530&color=192A50"></a>
+</p>
+
+<p align="center">
+  <img src="site/assets/screens/chats.png" width="200" alt="The Chats tab">
+  &nbsp;
+  <img src="site/assets/screens/chat.png" width="200" alt="A conversation">
+  &nbsp;
+  <img src="site/assets/screens/call.jpg" width="200" alt="A voice call">
+  &nbsp;
+  <img src="site/assets/screens/backup.png" width="200" alt="Backup settings">
+</p>
 
 Most messengers send everything through a company's computers. Skibo doesn't
 have any. Your messages and calls go directly to the person you're talking to,
-encrypted end to end. Your contacts, messages and call history are kept only on
-your phone.
+encrypted end to end, and your chats are kept on your phone.
 
-- **No servers.** Nobody, including the makers of Skibo, can store or read
-  your messages.
-- **No phone number, no email, no account.** You just pick a name.
-- **Invite only.** People can reach you only if you've given them your invite.
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="site/assets/icons/server-off.svg" width="32" alt=""><br><b>No servers</b><br>Nobody, including the makers of Skibo, can store or read your messages.</td>
+    <td width="33%" valign="top"><img src="site/assets/icons/no-number.svg" width="32" alt=""><br><b>No phone number</b><br>No number, no email, no account. You just pick a name.</td>
+    <td width="33%" valign="top"><img src="site/assets/icons/invite.svg" width="32" alt=""><br><b>Invite only</b><br>People can reach you only if you've given them your invite.</td>
+  </tr>
+</table>
 
-Version 1.0.0 · Android 7.0 or newer
+Android 7.0 or newer · About 16 MB · Free
+
+## Contents
+
+- [Getting started](#getting-started)
+- [Adding contacts](#adding-contacts)
+- [Chatting](#chatting) · [Calls](#calls) · [Strands](#strands)
+- [Backup](#backup)
+- [Your settings](#you-your-settings)
+- [Staying reachable](#staying-reachable)
+- [If two phones can't connect](#if-two-phones-cant-connect)
+- [Privacy and safety](#privacy-and-safety)
+- [Good to know](#good-to-know)
 
 ## Getting started
 
-1. **Install Skibo.** It isn't in the Play Store yet. Open the Skibo app file
-   (APK) on your phone. If Android asks, allow installing apps from that source.
+<img src="site/assets/screens/welcome.png" width="220" align="right" alt="The first screen: pick a name">
+
+1. **Install Skibo.** It isn't in the Play Store yet.
+   [Download the APK](https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk)
+   on your phone and open it. If Android asks, allow installing apps from that
+   source. (For an older 32-bit phone, take `skibo-arm32.apk` from the
+   [releases page](https://github.com/masud70/skibo/releases).)
 2. **Accept the terms.** They're short, in plain words, and you can read them
    again any time under **You → Terms**.
-3. **Type your name** and tap **Start**.
+3. **Type your name** and tap **Start**. Moving from another phone? Tap
+   **Restore a backup** instead (see [Backup](#backup)).
 4. **Say yes when Android asks** to allow notifications and to let Skibo run
    in the background. Without these, you'll only get messages and calls while
    Skibo is open (see [Staying reachable](#staying-reachable)).
 
+<br clear="right">
+
 ## Adding contacts
+
+<img src="site/assets/icons/invite.svg" width="28" align="left" alt="">
 
 Skibo has no directory to search, so you swap invites with people you know.
 
@@ -41,11 +92,16 @@ whether to **Accept**. Replying to them accepts them too.
 
 ## Chatting
 
-- Under each message you send, you can see how far it got:
-  - **Waiting to send:** the other phone can't be reached yet. Skibo keeps
-    trying.
-  - **Sent:** it's on its way.
-  - **Delivered:** it reached their phone.
+<img src="site/assets/icons/chat.svg" width="28" align="left" alt="">
+
+Under each message you send, you can see how far it got:
+
+| Status | Meaning |
+| --- | --- |
+| **Waiting to send** | The other phone can't be reached yet. Skibo keeps trying. |
+| **Sent** | It's on its way. |
+| **Delivered** | It reached their phone. |
+
 - A **green dot** on a contact's picture means your phones are connected right
   now.
 - **Long-press a chat**, or open the **⋮** menu inside it, to view, block or
@@ -53,10 +109,13 @@ whether to **Accept**. Replying to them accepts them too.
 
 ## Calls
 
+<img src="site/assets/icons/call.svg" width="28" align="left" alt="">
+
 - **To call:** tap the phone or camera button at the top of a chat.
-- **Incoming calls** ring with your phone's ringtone and follow your silent and
-  vibrate settings. On a locked phone, Skibo's call screen shows over the lock
-  screen. Press the power button to silence a call.
+- **Incoming calls** ring with Skibo's own ringtone (or your phone's, if you
+  choose so under **You → Ringtone**) and follow your silent and vibrate
+  settings. On a locked phone, Skibo's call screen shows over the lock screen.
+  Press the power button to silence a call.
 - **During a call:** mute, turn on the speaker, or, in a video call, turn your
   camera off or switch cameras.
 - **Calls tab:** your call history. Tap a call to call back. Calls you missed
@@ -64,19 +123,57 @@ whether to **Accept**. Replying to them accepts them too.
 
 ## Strands
 
+<img src="site/assets/screens/strands.png" width="200" align="right" alt="Strands from contacts">
+
 Share a photo or a few words with all your contacts. A strand disappears from
-every phone after 24 hours. A coloured ring around a contact's picture means
-they have a strand you haven't seen yet. Open your own strand to see who has
-seen it.
+every phone after 24 hours.
+
+A coloured ring around a contact's picture means they have a strand you
+haven't seen yet. Open your own strand to see who has seen it.
+
+<br clear="right">
+
+## Backup
+
+<img src="site/assets/screens/backup.png" width="200" align="right" alt="Backup to Google Drive">
+
+Your chats are always stored on your phone, encrypted. A backup keeps them
+safe if you lose or change phones. It's off until you turn it on, and once
+you have a contact, Skibo asks you once whether you'd like one.
+
+1. Go to **You → Backup** and tap **Set up backup**.
+2. **Choose a backup password** and type it twice. You'll need it to restore,
+   and nobody can reset it for you, so keep it somewhere safe.
+3. **Choose where to keep it:** Android shows its "save to" screen. Pick
+   **Google Drive**, another storage app such as OneDrive or Dropbox, a folder
+   on the phone, or a memory card.
+
+Skibo then replaces that one file with a new backup **once a day**.
+
+- **Wi-Fi only** (on by default) waits for Wi-Fi so your mobile data isn't
+  used. Turn it off to also back up on mobile data. Places on the phone itself
+  don't need either.
+- **Back up now** saves one straight away.
+- The file is sealed with your password. Without it, nobody can open it, not
+  Google, not the storage app, and not the makers of Skibo.
+
+**Restoring on a new phone:** install Skibo, accept the terms, then tap
+**Restore a backup** on the first screen. Choose the backup file and enter your
+password. You're the same person to your contacts, with your chats, and
+anything that hadn't been delivered is sent again. Then set up backup again on
+the new phone.
+
+<br clear="right">
 
 ## You (your settings)
+
+<img src="site/assets/screens/you.png" width="200" align="right" alt="The You tab">
 
 - **Profile photo:** tap your picture, choose a photo or take one, then move
   and zoom it inside the circle. Your contacts get the new photo the next time
   their phone connects to yours.
 - **Name:** tap the pencil to change it. Renaming only changes the label.
-  You're still the same person to your contacts, and nothing needs to be set
-  up again.
+  You're still the same person to your contacts.
 - **Privacy:**
   - **Messages and Calls:** choose who can reach you, **Everyone** or **My
     contacts**. With "My contacts", messages from anyone else wait quietly
@@ -89,10 +186,18 @@ seen it.
 - **Notifications:** check they're on, and choose whether message text shows
   in them. If **Lock-screen calls** appears here, turn it on so calls can ring
   over the lock screen.
+- **Ringtone:** Skibo's own or your phone's. Tap play to hear each.
+- **Message tone:** hear Skibo's, or tap **Choose another** to pick any sound
+  from your phone.
 - **Background:** keep Skibo reachable when it's closed.
+- **Backup:** where your backup goes and when it last ran.
 - **Network:** how many Skibo phones yours can see right now.
 
+<br clear="right">
+
 ## Staying reachable
+
+<img src="site/assets/icons/battery.svg" width="28" align="left" alt="">
 
 Because there's no server to wake your phone up, Skibo runs quietly in the
 background. It doesn't show a notification while it does this.
@@ -120,26 +225,38 @@ background. It doesn't show a notification while it does this.
    each other again on their own.
 4. **Still nothing?** Turn Wi-Fi off and on again on both phones.
 
-**Home devices (advanced).** A computer at home that's always on can help your
-phones find each other when their addresses change. Run the home program on it
+<details>
+<summary><b>Home devices (advanced)</b></summary>
+
+A computer at home that's always on can help your phones find each other when
+their addresses change. Run the home program on it
 (`dart run tool/skibo_home.dart`, which needs the Dart SDK). Then add the
 computer's address on each phone under **Network → ⋮ → Home devices**. It
 never passes on your messages or calls.
 
+</details>
+
 ## Privacy and safety
 
-- **End-to-end encrypted.** Every message gets a new key. Calls are encrypted
-  too.
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="site/assets/icons/lock.svg" width="28" alt=""><br><b>End-to-end encrypted.</b> Every message gets a new key. Calls are encrypted too.</td>
+    <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> Contacts, chats and calls stay on your phone, encrypted, plus an encrypted backup only if you turn it on.</td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. Your phone also helps other Skibo phones find each other.</td>
+    <td valign="top"><img src="site/assets/icons/alert.svg" width="28" alt=""><br><b>Not for emergencies.</b> Skibo can't call emergency services.</td>
+  </tr>
+</table>
+
 - **Safety number.** To be sure you're talking to the right person, compare
   the safety number on their contact page with theirs, in person. Then turn on
   **Marked as verified**.
 - **Blocking** stops everything from that person: messages, calls and
   strands. They aren't told, but they might guess, because their messages stay
   at "Waiting to send".
-- **The people you talk to can see your phone's internet address,** as with
-  any direct call. Your phone also helps other Skibo phones find each other.
-- **There's no backup.** If you lose your phone or uninstall Skibo, your
-  messages and contacts are gone for good.
+- **Without a backup,** losing your phone or uninstalling Skibo loses your
+  messages and contacts for good.
 
 ## Good to know
 
@@ -149,3 +266,31 @@ never passes on your messages or calls.
   connect over those, and messages wait until the phones meet on a network
   that allows it.
 - **Group chats and an iPhone version aren't available yet.**
+- **Every release** is built from this source code by GitHub Actions and
+  signed with the same key, so updates install over the top. The
+  [releases page](https://github.com/masud70/skibo/releases) lists each APK's
+  SHA-256 checksum.
+
+<details>
+<summary><b>Building from source</b></summary>
+
+You need Flutter (3.50 or newer) and the Android SDK.
+
+```sh
+flutter test                       # the tests
+flutter build apk --release --split-per-abi \
+  --target-platform android-arm,android-arm64 \
+  --obfuscate --split-debug-info=build/symbols
+```
+
+Without a release key, the APK is signed with your debug key, which is fine for
+trying it out. The screenshots in this README and on the website are drawn from
+the app's own screens with made-up people:
+`flutter test tool/screenshots/screens_test.dart`.
+
+**Releasing** (maintainers): push a tag such as `v1.0.1`. The *Release*
+workflow runs the tests, builds and signs the APKs, and publishes them on the
+releases page. The *Website* workflow publishes `site/` to GitHub Pages
+whenever it changes.
+
+</details>
