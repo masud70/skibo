@@ -27,6 +27,10 @@
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.front" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+    <!-- To tell whether Google Drive is installed, for the backup choices. -->
+    <queries>
+        <package android:name="com.google.android.apps.docs"/>
+    </queries>
     <application
         android:label="Skibo"
         android:name=".SkiboApplication"
@@ -67,6 +71,17 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="skibo"/>
+            </intent-filter>
+            <!-- The same links as web addresses (https://masud70.github.io/skibo/add/#...), which
+                 messaging apps make tappable. Android opens them here once Skibo is allowed to
+                 open its links (or verified through the site's assetlinks.json); otherwise the
+                 browser shows the page, whose button opens Skibo. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="masud70.github.io" android:pathPrefix="/skibo/add"/>
+                <data android:scheme="https" android:host="masud70.github.io" android:pathPrefix="/skibo/connect"/>
             </intent-filter>
             <!-- Invite text shared from another app. -->
             <intent-filter>

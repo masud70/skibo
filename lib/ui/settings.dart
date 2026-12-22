@@ -9,7 +9,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.0.0';
+const kVersion = '1.0.1';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -196,9 +196,13 @@ class SettingsScreen extends StatelessWidget {
             const _Header('More'),
             _Row(
               icon: Icons.backup_outlined,
-              iconColor: app.backupOn && app.prefs.backupError.isNotEmpty ? cs.error : null,
-              title: 'Backup',
-              value: app.backupOn ? app.prefs.backupPlace : 'Off',
+              iconColor: app.backupProblem ? cs.error : null,
+              title: 'Storage and backup',
+              value: !app.backupOn
+                  ? 'Phone only'
+                  : app.prefs.backupPlaces.length == 1
+                  ? app.prefs.backupPlaces.single.name
+                  : '${app.prefs.backupPlaces.length} places',
               onTap: () => _push(context, BackupScreen(app: app)),
             ),
             _Row(

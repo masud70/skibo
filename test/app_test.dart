@@ -648,8 +648,10 @@ void main() {
       expect(tester.getTopLeft(find.text('Direct connection')).dy, greaterThan(photo.dy + 68));
       // Each button carries its name for screen readers.
       final handle = tester.ensureSemantics();
-      expect(tester.getSemantics(find.text('End')), matchesSemantics(label: 'End', isButton: true, hasTapAction: true,
-          isFocusable: true, hasFocusAction: true));
+      expect(
+        tester.getSemantics(find.text('End')),
+        matchesSemantics(label: 'End', isButton: true, hasTapAction: true, isFocusable: true, hasFocusAction: true),
+      );
       handle.dispose();
 
       // Ringing: Decline and Accept at the two sides.
@@ -723,7 +725,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.0.0');
+      expect(kVersion, '1.0.1');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -767,133 +769,229 @@ void main() {
   });
 
   group('backup', () {
-    // Android's side: where the file goes, what was written there, and
-    // whether the phone is on Wi-Fi.
+    // Android's side: the place chosen on the "save to" screen, what was
+    // written where, whether the phone is on Wi-Fi.
     var wifi = false;
-    String? writeError;
-    var place = {'uri': 'content://drive/backup', 'place': 'Google Drive', 'local': false};
-    final written = <Uint8List>[];
+    final writeErrors = <String, String>{};
+    var pick = <String, Object?>{};
+    final written = <String, List<Uint8List>>{};
+    Map<String, Object?> drive([String uri = 'content://drive/a']) => {
+      'uri': uri,
+      'place': 'Google Drive',
+      'kind': 'other',
+    };
+    const card = {'uri': 'content://card/backup', 'place': 'Memory card', 'kind': 'card'};
+    const downloads = {'uri': 'content://downloads/backup', 'place': 'Downloads', 'kind': 'phone'};
+    int count(String uri) => written[uri]?.length ?? 0;
 
     setUp(() {
       wifi = false;
-      writeError = null;
-      place = {'uri': 'content://drive/backup', 'place': 'Google Drive', 'local': false};
+      writeErrors.clear();
       written.clear();
+      pick = drive();
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
         switch (c.method) {
           case 'status':
             return {'notifications': true};
           case 'backupCreate':
-            return place;
+            return pick;
           case 'unmetered':
             return wifi;
           case 'backupWrite':
-            if (writeError == null) written.add((c.arguments as Map)['data'] as Uint8List);
-            return writeError;
+            final a = c.arguments as Map;
+            final error = writeErrors[a['uri']];
+            if (error == null) (written[a['uri'] as String] ??= []).add(a['data'] as Uint8List);
+            return error;
         }
         return null;
       });
     });
 
-    test('is off until a place is chosen: everything stays on this phone', () async {
-      expect(app.backupOn, isFalse);
+    test('nothing leaves the phone until a password and a place are set', () async {
+      expect((app.backupOn, app.backupPasswordSet), (false, false));
       await app.setBackupPassword('long enough');
+      expect((app.backupOn, app.backupPasswordSet), (false, true));
       wifi = true;
-      await app.dailyBackup();
-      expect(named('backupWrite'), isEmpty);
+      await app.autoBackup();
       expect(await app.backupNow(), isFalse);
+      expect(named('backupWrite'), isEmpty);
     });
 
-    test('once a day, on Wi-Fi only, sealed with the backup password', () async {
+    test('a place on this phone is no backup: refused, and its empty file removed', () async {
       await app.setBackupPassword('long enough');
-      expect(await app.chooseBackupPlace(), isTrue);
-      expect((app.backupOn, app.prefs.backupPlace, app.prefs.backupWifiOnly), (true, 'Google Drive', true));
+      pick = downloads;
+      final r = await app.addBackupPlace();
+      expect((r.place, r.onPhone), (null, true));
+      expect(named('backupDiscard').single.arguments, 'content://downloads/backup');
+      expect(app.prefs.backupPlaces, isEmpty);
+    });
 
-      await app.dailyBackup(); // on mobile data: waits
-      expect(written, isEmpty);
-
-      wifi = true;
-      await app.dailyBackup();
-      expect(written, hasLength(1));
-      expect((named('backupWrite').single.arguments as Map)['uri'], 'content://drive/backup');
-      expect(app.prefs.lastBackup, greaterThan(0));
-      final archive = await openBackup(written.single, 'long enough');
+    test('a place gets everything as soon as it is connected, sealed with the password', () async {
+      await app.setBackupPassword('long enough');
+      final r = await app.addBackupPlace();
+      expect((r.place!.name, r.place!.card, r.onPhone, app.backupOn), ('Google Drive', false, false, true));
+      // Connecting is asking: no waiting for Wi-Fi or the day.
+      expect(await app.backupNow(only: r.place!.uri), isTrue);
+      expect((count('content://drive/a'), r.place!.last > 0), (1, true));
+      final archive = await openBackup(written['content://drive/a']!.single, 'long enough');
       expect((archive['docs'] as Map).containsKey('settings'), isTrue);
-      await expectLater(openBackup(written.single, 'wrong guess'), throwsA(isA<BackupError>()));
+      await expectLater(openBackup(written['content://drive/a']!.single, 'wrong guess'), throwsA(isA<BackupError>()));
+    });
 
-      await app.dailyBackup(); // the same day: nothing more
-      expect(written, hasLength(1));
+    test('several places, each when due; Wi-Fi only holds back all but a memory card', () async {
+      await app.setBackupPassword('long enough');
+      await app.addBackupPlace();
+      pick = card;
+      final sd = (await app.addBackupPlace()).place!;
+      expect((sd.name, sd.card), ('Memory card', true));
+      expect(app.prefs.backupPlaces.map((p) => p.name), ['Google Drive', 'Memory card']);
 
-      // A day later on mobile data, once they allow it.
-      app.prefs.lastBackup -= const Duration(hours: 25).inMilliseconds;
+      await app.autoBackup(); // on mobile data: only the card
+      expect((count('content://drive/a'), count('content://card/backup')), (0, 1));
+      wifi = true;
+      await app.autoBackup();
+      expect((count('content://drive/a'), count('content://card/backup')), (1, 1));
+      await app.autoBackup(); // the same day: nothing more
+      expect((count('content://drive/a'), count('content://card/backup')), (1, 1));
+
+      // A day later on mobile data, once it is allowed.
+      for (final p in app.prefs.backupPlaces) {
+        p.last -= const Duration(hours: 25).inMilliseconds;
+      }
       wifi = false;
-      await app.dailyBackup();
-      expect(written, hasLength(1));
       await app.setBackupWifiOnly(false);
       await settle(50);
-      expect(written, hasLength(2));
+      expect((count('content://drive/a'), count('content://card/backup')), (2, 2));
     });
 
-    test('a place on the phone itself does not wait for Wi-Fi', () async {
-      place = {'uri': 'content://downloads/backup', 'place': 'Downloads', 'local': true};
+    test('how often: weekly waits a week, and "only when I tap" never goes by itself', () async {
+      wifi = true;
       await app.setBackupPassword('long enough');
-      await app.chooseBackupPlace();
-      await app.dailyBackup();
-      expect(written, hasLength(1));
+      final p = (await app.addBackupPlace()).place!;
+      await app.setBackupEvery(Prefs.weekly);
+      await settle(50);
+      expect(count(p.uri), 1);
+      p.last -= const Duration(days: 3).inMilliseconds;
+      await app.autoBackup();
+      expect(count(p.uri), 1);
+      p.last -= const Duration(days: 5).inMilliseconds;
+      await app.autoBackup();
+      expect(count(p.uri), 2);
+
+      await app.setBackupEvery(Prefs.manual);
+      p.last = 0;
+      await app.autoBackup();
+      expect(count(p.uri), 2);
+      expect(await app.backupNow(), isTrue);
+      expect(count(p.uri), 3);
     });
 
-    test('says so when the place is gone, and turning off forgets it', () async {
+    test('Drive in two accounts is told apart; the same file twice is one place', () async {
       await app.setBackupPassword('long enough');
-      await app.chooseBackupPlace();
-      writeError = 'gone';
+      await app.addBackupPlace();
+      pick = drive('content://drive/b');
+      await app.addBackupPlace();
+      pick = drive('content://drive/b');
+      final again = (await app.addBackupPlace()).place!;
+      expect(again.name, 'Google Drive 2');
+      expect(app.prefs.backupPlaces.map((p) => p.name), ['Google Drive', 'Google Drive 2']);
+    });
+
+    test('a place that is gone says so; remove and turn off forget places', () async {
+      wifi = true;
+      await app.setBackupPassword('long enough');
+      await app.addBackupPlace();
+      pick = card;
+      await app.addBackupPlace();
+      writeErrors['content://drive/a'] = 'gone';
       expect(await app.backupNow(), isFalse);
-      expect((app.prefs.backupError, app.prefs.lastBackup), (Prefs.gone, 0));
+      final [d, c] = app.prefs.backupPlaces;
+      expect((d.error, d.last, c.error, c.last > 0, app.backupProblem), (Prefs.gone, 0, '', true, true));
+
+      await app.removeBackupPlace(d.uri);
+      expect(named('backupForget').single.arguments, 'content://drive/a');
+      expect((app.prefs.backupPlaces.length, app.backupProblem), (1, false));
 
       await app.turnOffBackup();
-      expect(app.backupOn, isFalse);
-      expect(named('backupForget').single.arguments, 'content://drive/backup');
+      expect((app.backupOn, app.backupPasswordSet, app.prefs.backupPlaces.length), (false, false, 0));
+      expect(named('backupForget').last.arguments, 'content://card/backup');
       expect(await app.hasBackupPassword(), isFalse);
     });
 
-    test('settings survive a restart', () {
+    test('settings survive a restart, and 1.0.0 settings carry on', () {
       final p = Prefs.fromJson(
         (Prefs()
               ..ringtone = Prefs.phone
-              ..backupUri = 'content://x'
-              ..backupPlace = 'OneDrive'
+              ..backupPlaces.add(BackupPlace(uri: 'content://x', name: 'OneDrive', last: 42, error: Prefs.failed))
+              ..backupPlaces.add(BackupPlace(uri: 'content://sd', name: 'Memory card', card: true))
               ..backupWifiOnly = false
-              ..lastBackup = 42
-              ..backupError = Prefs.failed
+              ..backupEvery = Prefs.monthly
               ..backupAsked = true)
             .toJson(),
       );
+      expect((p.ringtone, p.backupWifiOnly, p.backupEvery, p.backupAsked), (Prefs.phone, false, Prefs.monthly, true));
       expect(
-        (p.ringtone, p.backupUri, p.backupPlace, p.backupWifiOnly, p.lastBackup, p.backupError, p.backupAsked),
-        (Prefs.phone, 'content://x', 'OneDrive', false, 42, Prefs.failed, true),
+        [for (final b in p.backupPlaces) (b.uri, b.name, b.card, b.last, b.error)],
+        [('content://x', 'OneDrive', false, 42, Prefs.failed), ('content://sd', 'Memory card', true, 0, '')],
       );
       final fresh = Prefs.fromJson(null);
-      expect((fresh.ringtone, fresh.backupWifiOnly, fresh.backupUri), (Prefs.skibo, true, ''));
+      expect(
+        (fresh.ringtone, fresh.backupWifiOnly, fresh.backupEvery, fresh.backupPlaces.length),
+        (Prefs.skibo, true, Prefs.daily, 0),
+      );
+
+      // 1.0.0 kept one place. Drive and a memory card carry on; a folder on
+      // the phone itself was no backup and is left out.
+      Prefs old(String place, bool local) =>
+          Prefs.fromJson({'bkUri': 'content://old', 'bkPlace': place, 'bkLocal': local, 'bkLast': 7, 'bkWifi': false});
+      expect(
+        [for (final b in old('Google Drive', false).backupPlaces) (b.name, b.card, b.last)],
+        [('Google Drive', false, 7)],
+      );
+      expect([for (final b in old('Memory card', true).backupPlaces) (b.name, b.card)], [('Memory card', true)]);
+      expect(old('Downloads', true).backupPlaces, isEmpty);
+      expect(old('Downloads', true).backupWifiOnly, isFalse);
     });
 
-    testWidgets('the Backup page: on this phone only, then where it goes', (tester) async {
+    testWidgets('the page: saved on this phone; for backup, a password first, then places and settings', (
+      tester,
+    ) async {
       await tester.pumpWidget(MaterialApp(home: BackupScreen(app: app)));
-      expect(find.text('On this phone only'), findsOneWidget);
-      expect(find.text('Set up backup'), findsOneWidget);
-      expect(find.text('Wi-Fi only'), findsNothing);
-
-      await tester.runAsync(() => app.chooseBackupPlace());
       await tester.pump();
-      expect(find.text('Google Drive'), findsWidgets);
-      expect(find.text('Not yet'), findsOneWidget);
-      expect(find.text('Back up now'), findsOneWidget);
+      expect(find.text('Saved on this phone'), findsOneWidget);
+      expect(find.text('Set a backup password'), findsNWidgets(2)); // step 1 and its button
+      expect(find.text('Choose where'), findsOneWidget);
+      expect(find.textContaining('Add a place'), findsNothing);
+      expect(find.text('How often'), findsNothing);
+
+      await tester.runAsync(() => app.setBackupPassword('long enough'));
+      await tester.pump();
+      expect(find.text('Add a place to back up to'), findsOneWidget);
+      expect(find.text('Back up now'), findsNothing);
+      expect(find.text('How often'), findsOneWidget);
+      expect(find.text('Daily'), findsOneWidget);
       expect(find.text('Wi-Fi only'), findsOneWidget);
+
+      await tester.runAsync(() => app.addBackupPlace());
+      await tester.pump();
+      expect(find.text('Google Drive'), findsOneWidget);
+      expect(find.text('No backup yet'), findsOneWidget);
+      expect(find.text('Add another place'), findsOneWidget);
+      expect(find.text('Back up now'), findsOneWidget);
+
+      // Adding: Drive's hint about the menu on Android's "save to" screen.
+      await tester.tap(find.text('Add another place'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('tap ☰'), findsOneWidget);
+      expect(find.text('No memory card in this phone.'), findsOneWidget);
     });
 
-    test('when the last backup was, in words', () {
+    test('when the last backup was, and how much is stored, in words', () {
       expect(whenText(DateTime(2026, 5, 4, 9, 7).millisecondsSinceEpoch, now: DateTime(2026, 5, 4, 20)), 'today 09:07');
       expect(whenText(DateTime(2026, 5, 3, 23).millisecondsSinceEpoch, now: DateTime(2026, 5, 4, 1)), 'yesterday');
       expect(whenText(DateTime(2026, 5, 1).millisecondsSinceEpoch, now: DateTime(2026, 5, 4)), '3 days ago');
+      expect([sizeText(1291), sizeText(2400000), sizeText(3100000000)], ['2 KB', '2.4 MB', '3.1 GB']);
     });
   });
 

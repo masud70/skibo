@@ -127,6 +127,16 @@ class Store {
     return next;
   }
 
+  /// Bytes everything stored here takes on the phone.
+  Future<int> size() async {
+    var n = 0;
+    if (!await dir.exists()) return 0;
+    await for (final f in dir.list(recursive: true)) {
+      if (f is File) n += await f.length();
+    }
+    return n;
+  }
+
   Future<void> deleteLog(String log) async {
     final f = _f('$log.log');
     if (await f.exists()) await f.delete();

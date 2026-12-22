@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/backup.dart';
+import 'core/invite.dart';
 import 'core/node.dart';
 import 'core/store.dart';
 import 'native.dart';
@@ -21,6 +22,31 @@ class SecureVault implements Vault {
   Future<String?> read(String key) => _s.read(key: key);
   @override
   Future<void> write(String key, String value) => _s.write(key: key, value: value);
+}
+
+/// A place backups go, away from this phone: Google Drive, another app that
+/// keeps files, or a memory card. [last] is when a backup was last written
+/// there (0 for never), [error] why the last try failed ('' if it did not).
+class BackupPlace {
+  final String uri;
+  final String name;
+  final bool card;
+  int last;
+  String error;
+
+  BackupPlace({required this.uri, required this.name, this.card = false, this.last = 0, this.error = ''});
+
+  Map<String, dynamic> toJson() => {'uri': uri, 'name': name, 'card': card, 'last': last, 'err': error};
+
+  static BackupPlace? fromJson(Object? j) => j is Map && j['uri'] is String && (j['uri'] as String).isNotEmpty
+      ? BackupPlace(
+          uri: j['uri'] as String,
+          name: j['name'] is String ? j['name'] as String : 'Another app',
+          card: j['card'] == true,
+          last: j['last'] is int ? j['last'] as int : 0,
+          error: j['err'] == Prefs.gone || j['err'] == Prefs.failed ? j['err'] as String : '',
+        )
+      : null;
 }
 
 /// What the user chose in Settings. Stored encrypted with everything else.
@@ -55,17 +81,17 @@ class Prefs {
   String ringtone;
   static const skibo = 'skibo', phone = 'phone';
 
-  /// Backups. By default everything stays on this phone only. Once a place is
-  /// chosen ([backupUri], [backupPlace] in words), a backup sealed with the
-  /// backup password replaces the file there about once a day, on Wi-Fi only
-  /// if [backupWifiOnly] (places on the phone itself do not wait).
-  String backupUri, backupPlace;
-  bool backupLocal, backupWifiOnly;
+  /// Backups. Everything is kept on this phone, saved the moment it happens;
+  /// a backup is a copy somewhere else. Once a backup password is set, a copy
+  /// sealed with it goes to each of [backupPlaces] every [backupEvery] days
+  /// ([manual]: only when asked), on Wi-Fi only if [backupWifiOnly] (a memory
+  /// card needs no network).
+  List<BackupPlace> backupPlaces;
+  bool backupWifiOnly;
+  int backupEvery;
+  static const daily = 1, weekly = 7, monthly = 30, manual = 0;
 
-  /// The last backup written, and why the last try failed ('' if it did not:
-  /// [gone] = the place no longer lets Skibo write, or [failed]).
-  int lastBackup;
-  String backupError;
+  /// Why a place's last backup failed: it no longer lets Skibo write ([gone]), or it [failed].
   static const gone = 'gone', failed = 'failed';
 
   /// The one-time "back up your chats?" question was shown.
@@ -81,14 +107,11 @@ class Prefs {
     this.terms = '',
     this.askedBackground = false,
     this.ringtone = skibo,
-    this.backupUri = '',
-    this.backupPlace = '',
-    this.backupLocal = false,
+    List<BackupPlace>? backupPlaces,
     this.backupWifiOnly = true,
-    this.lastBackup = 0,
-    this.backupError = '',
+    this.backupEvery = daily,
     this.backupAsked = false,
-  });
+  }) : backupPlaces = backupPlaces ?? [];
 
   Map<String, dynamic> toJson() => {
     'reachable': reachable,
@@ -96,8 +119,8 @@ class Prefs {
     'banner': notificationBanner, //
     'msgFrom': messagesFrom, 'callFrom': callsFrom, 'theme': theme, //
     'terms': terms, 'askedBg': askedBackground, 'ring': ringtone, //
-    'bkUri': backupUri, 'bkPlace': backupPlace, 'bkLocal': backupLocal, 'bkWifi': backupWifiOnly,
-    'bkLast': lastBackup, 'bkErr': backupError, 'bkAsked': backupAsked,
+    'bkPlaces': [for (final p in backupPlaces) p.toJson()],
+    'bkWifi': backupWifiOnly, 'bkEvery': backupEvery, 'bkAsked': backupAsked,
   };
 
   static Prefs fromJson(Object? j) => j is Map
@@ -111,15 +134,31 @@ class Prefs {
           terms: j['terms'] is String ? j['terms'] as String : '',
           askedBackground: j['askedBg'] == true,
           ringtone: j['ring'] == phone ? phone : skibo,
-          backupUri: j['bkUri'] is String ? j['bkUri'] as String : '',
-          backupPlace: j['bkPlace'] is String ? j['bkPlace'] as String : '',
-          backupLocal: j['bkLocal'] == true,
+          backupPlaces: _places(j),
           backupWifiOnly: j['bkWifi'] != false,
-          lastBackup: j['bkLast'] is int ? j['bkLast'] as int : 0,
-          backupError: j['bkErr'] == gone || j['bkErr'] == failed ? j['bkErr'] as String : '',
+          backupEvery: const [daily, weekly, monthly, manual].contains(j['bkEvery']) ? j['bkEvery'] as int : daily,
           backupAsked: j['bkAsked'] == true,
         )
       : Prefs();
+
+  static List<BackupPlace> _places(Map j) {
+    if (j['bkPlaces'] is List) return [...(j['bkPlaces'] as List).map(BackupPlace.fromJson).nonNulls];
+    // Version 1.0.0 had one place. One on the phone itself was no backup, so
+    // it is left out; a memory card or anything else carries on.
+    final uri = j['bkUri'], name = j['bkPlace'];
+    if (uri is! String || uri.isEmpty) return [];
+    final card = name == 'Memory card';
+    if (j['bkLocal'] == true && !card) return [];
+    return [
+      BackupPlace(
+        uri: uri,
+        name: name is String ? name : 'Another app',
+        card: card,
+        last: j['bkLast'] is int ? j['bkLast'] as int : 0,
+        error: j['bkErr'] == gone || j['bkErr'] == failed ? j['bkErr'] as String : '',
+      ),
+    ];
+  }
 }
 
 class AppState extends ChangeNotifier {
@@ -175,6 +214,7 @@ class AppState extends ChangeNotifier {
     await node.load();
     final app = AppState._(node);
     app.prefs = Prefs.fromJson(await node.store.readDoc('settings'));
+    app.backupPasswordSet = await app.hasBackupPassword();
     if (node.hasIdentity) await app._startNetwork();
     // Android holds back links and notification taps until now.
     await app.native.ready();
@@ -197,9 +237,7 @@ class AppState extends ChangeNotifier {
   // ------------------------------------------------------------ links, opens
 
   void _onLink(String text) {
-    if (!text.contains('skibo://add/') && !text.contains(SkiboNode.connectScheme)) {
-      return;
-    }
+    if (!hasSkiboLink(text)) return;
     pendingLink = text;
     notifyListeners();
   }
@@ -305,44 +343,71 @@ class AppState extends ChangeNotifier {
     await native.reachable(prefs.reachable);
     await native.setRingtone(prefs.ringtone);
     // The daily backup: looked at every half hour, and a minute after start.
-    _backupTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(dailyBackup()));
-    _backupSoon ??= Timer(const Duration(minutes: 1), () => unawaited(dailyBackup()));
+    _backupTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(autoBackup()));
+    _backupSoon ??= Timer(const Duration(minutes: 1), () => unawaited(autoBackup()));
   }
 
   // ------------------------------------------------------------------ backup
 
   Timer? _backupTimer, _backupSoon;
 
-  /// After a failed backup, the next try waits an hour.
-  int _retryAfter = 0;
+  /// After a failed try, a place waits an hour for the next one.
+  final _retryAfter = <String, int>{};
 
   /// A backup is being written now.
   bool backingUp = false;
 
-  bool get backupOn => prefs.backupUri.isNotEmpty;
+  /// The backup password is set: the first step, before any place.
+  bool backupPasswordSet = false;
 
-  /// Asks where backups should go (Android's own "save to" screen, so Google
-  /// Drive or any other app that keeps files). False if they backed out.
-  Future<bool> chooseBackupPlace() async {
+  /// Backups are on: a password, and at least one place.
+  bool get backupOn => backupPasswordSet && prefs.backupPlaces.isNotEmpty;
+
+  /// A place could not be written the last time it was tried.
+  bool get backupProblem => backupOn && prefs.backupPlaces.any((p) => p.error.isNotEmpty);
+
+  /// Adds a place through Android's "save to" screen. The place is null if
+  /// they backed out or chose somewhere on this phone ([onPhone]): Skibo
+  /// keeps everything there already, so a copy beside it is no backup. A
+  /// file chosen twice is the same place.
+  Future<({BackupPlace? place, bool onPhone})> addBackupPlace() async {
     final r = await native.backupCreate();
-    if (r == null) return false;
-    if (prefs.backupUri.isNotEmpty && prefs.backupUri != r.uri) await native.backupForget(prefs.backupUri);
+    if (r == null) return (place: null, onPhone: false);
+    if (r.kind == 'phone') {
+      await native.backupDiscard(r.uri);
+      return (place: null, onPhone: true);
+    }
+    final had = prefs.backupPlaces.where((p) => p.uri == r.uri).firstOrNull;
+    if (had != null) return (place: had, onPhone: false);
+    // Two of a kind, say Drive in two Google accounts: "Google Drive 2".
+    var name = r.place;
+    for (var n = 2; prefs.backupPlaces.any((p) => p.name == name); n++) {
+      name = '${r.place} $n';
+    }
+    final place = BackupPlace(uri: r.uri, name: name, card: r.kind == 'card');
     prefs
-      ..backupUri = r.uri
-      ..backupPlace = r.place
-      ..backupLocal = r.local
-      ..backupError = ''
+      ..backupPlaces.add(place)
       ..backupAsked = true;
     notifyListeners();
     await _savePrefs();
-    return true;
+    return (place: place, onPhone: false);
   }
 
-  /// The key made from the backup password stays on this phone, so the daily
-  /// backup needs no password. The password itself is not kept.
+  /// Stops backing up to [uri]. The file there stays.
+  Future<void> removeBackupPlace(String uri) async {
+    prefs.backupPlaces.removeWhere((p) => p.uri == uri);
+    _retryAfter.remove(uri);
+    await native.backupForget(uri);
+    notifyListeners();
+    await _savePrefs();
+  }
+
+  /// The key made from the backup password stays on this phone, so backups
+  /// need no password. The password itself is not kept.
   Future<void> setBackupPassword(String password) async {
     final k = await BackupKey.fromPassword(password);
     await node.vault.write(_backupKeyName, jsonEncode(k.toJson()));
+    backupPasswordSet = true;
     notifyListeners();
   }
 
@@ -354,51 +419,90 @@ class AppState extends ChangeNotifier {
     prefs.backupWifiOnly = on;
     notifyListeners();
     await _savePrefs();
-    if (!on) unawaited(dailyBackup());
+    if (!on) unawaited(autoBackup());
   }
 
-  /// Writes a backup now. False if it could not (see [Prefs.backupError]).
-  Future<bool> backupNow() async {
+  /// How often: [Prefs.daily], [Prefs.weekly], [Prefs.monthly] or [Prefs.manual].
+  Future<void> setBackupEvery(int days) async {
+    prefs.backupEvery = days;
+    notifyListeners();
+    await _savePrefs();
+    unawaited(autoBackup());
+  }
+
+  /// Writes a backup now to every place, or only to [only]. False unless
+  /// every one was written (see each place's [BackupPlace.error]).
+  Future<bool> backupNow({String? only}) => _backUpTo([
+    for (final p in prefs.backupPlaces)
+      if (only == null || p.uri == only) p,
+  ]);
+
+  Future<bool> _backUpTo(List<BackupPlace> places) async {
     final kj = await node.vault.read(_backupKeyName) ?? '';
-    if (!backupOn || kj.isEmpty || backingUp) return false;
+    if (kj.isEmpty || places.isEmpty || backingUp) return false;
     backingUp = true;
     notifyListeners();
+    var ok = true;
     try {
+      // Sealed once, the same file goes to each place.
       final file = await sealBackup(await node.exportArchive(), BackupKey.fromJson(jsonDecode(kj) as Map));
-      final error = await native.backupWrite(prefs.backupUri, file);
-      prefs.backupError = error == null ? '' : (error == Prefs.gone ? Prefs.gone : Prefs.failed);
-      if (error == null) prefs.lastBackup = DateTime.now().millisecondsSinceEpoch;
-      return error == null;
+      for (final p in places) {
+        final error = await native.backupWrite(p.uri, file);
+        p.error = error == null ? '' : (error == Prefs.gone ? Prefs.gone : Prefs.failed);
+        if (error == null) {
+          p.last = DateTime.now().millisecondsSinceEpoch;
+        } else {
+          ok = false;
+        }
+        notifyListeners();
+      }
     } catch (_) {
-      prefs.backupError = Prefs.failed;
-      return false;
+      for (final p in places) {
+        p.error = Prefs.failed;
+      }
+      ok = false;
     } finally {
       backingUp = false;
       notifyListeners();
       await _savePrefs();
     }
+    return ok;
   }
 
-  /// Once a day at most, and on Wi-Fi only if so set (a place on the phone
-  /// itself needs no network). A failed try waits an hour.
-  Future<void> dailyBackup() async {
+  /// Backs up to each place that is due, every [Prefs.backupEvery] days, on
+  /// Wi-Fi only if so set (a memory card needs no network). A place that
+  /// failed waits an hour.
+  Future<void> autoBackup() async {
+    if (!backupOn || prefs.backupEvery == Prefs.manual || backingUp) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (!backupOn || now - prefs.lastBackup < const Duration(days: 1).inMilliseconds) return;
-    if (now < _retryAfter || backingUp) return;
-    if (!prefs.backupLocal && prefs.backupWifiOnly && !await native.unmetered()) return;
-    if (!await backupNow()) _retryAfter = now + const Duration(hours: 1).inMilliseconds;
+    final every = Duration(days: prefs.backupEvery).inMilliseconds;
+    var due = [
+      for (final p in prefs.backupPlaces)
+        if (now - p.last >= every && now >= (_retryAfter[p.uri] ?? 0)) p,
+    ];
+    if (due.any((p) => !p.card) && prefs.backupWifiOnly && !await native.unmetered()) {
+      due = [
+        for (final p in due)
+          if (p.card) p,
+      ];
+    }
+    if (due.isEmpty) return;
+    await _backUpTo(due);
+    for (final p in due) {
+      if (p.error.isNotEmpty) _retryAfter[p.uri] = now + const Duration(hours: 1).inMilliseconds;
+    }
   }
 
-  /// Back to keeping everything on this phone only.
+  /// Back to keeping everything on this phone only: no places, no password.
+  /// The files already in those places stay.
   Future<void> turnOffBackup() async {
-    if (prefs.backupUri.isNotEmpty) await native.backupForget(prefs.backupUri);
-    prefs
-      ..backupUri = ''
-      ..backupPlace = ''
-      ..backupLocal = false
-      ..backupError = ''
-      ..lastBackup = 0;
+    for (final p in prefs.backupPlaces) {
+      await native.backupForget(p.uri);
+    }
+    prefs.backupPlaces.clear();
+    _retryAfter.clear();
     await node.vault.write(_backupKeyName, '');
+    backupPasswordSet = false;
     notifyListeners();
     await _savePrefs();
   }
@@ -420,11 +524,7 @@ class AppState extends ChangeNotifier {
     prefs = Prefs.fromJson(docs is Map ? docs['settings'] : null)
       ..terms = prefs.terms
       ..askedBackground = false
-      ..backupUri = ''
-      ..backupPlace = ''
-      ..backupLocal = false
-      ..lastBackup = 0
-      ..backupError = ''
+      ..backupPlaces = []
       ..backupAsked = false;
     await _savePrefs();
     // The same password for the backups this phone will make.

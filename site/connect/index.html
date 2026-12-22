@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reconnect on Skibo · Skibo</title>
+  <meta name="description" content="Open this link in Skibo, the messenger with no servers.">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0B1530">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Reconnect on Skibo · Skibo">
+  <meta property="og:description" content="Chats and calls that go straight from your phone to theirs. Tap to open in Skibo.">
+  <meta property="og:image" content="https://masud70.github.io/skibo/assets/social-card.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    .link-page { min-height: 100vh; display: grid; place-items: center; padding: 32px 20px; text-align: center; }
+    .link-card { max-width: 440px; width: 100%; }
+    .link-card img.logo { width: 84px; height: 84px; margin: 0 auto 22px; display: block; border-radius: 22px; }
+    .link-card h1 { font-size: clamp(28px, 7vw, 36px); line-height: 1.15; margin: 0 0 12px; text-wrap: balance; }
+    .link-card p { color: var(--muted); margin: 0 auto 26px; max-width: 380px; text-wrap: balance; }
+    .link-card .btn { width: 100%; justify-content: center; margin-bottom: 12px; }
+    .link-steps { text-align: left; color: var(--muted); margin: 26px 0 0; padding: 18px 20px 18px 40px;
+      border: 1.5px solid var(--line); border-radius: var(--radius); }
+    .link-steps li { margin: 6px 0; }
+    .link-card .note { font-size: 15px; margin-top: 18px; }
+    .link-card .notice { color: var(--text); background: var(--sky-soft); border-radius: 14px; padding: 12px 16px; }
+    button.btn { font: inherit; cursor: pointer; background: none; }
+  </style>
+</head>
+<body data-kind="connect">
+  <main class="link-page">
+    <div class="link-card">
+      <img class="logo" src="../assets/icon.svg" alt="Skibo">
+      <div id="good" hidden>
+        <h1 id="who">Reconnect on Skibo</h1>
+        <p>A contact sent this so your phones can find each other again. Tap below to open it in Skibo.</p>
+        <p id="missing" class="notice" hidden>Skibo isn’t on this phone yet. Download it first, then come back to this page.</p>
+        <p id="android-only" class="notice" hidden>Skibo is for Android phones. Open this link on your Android phone.</p>
+        <a id="open" class="btn primary big" href="#">Open in Skibo</a>
+        <button id="copy" class="btn ghost" type="button">Copy link</button>
+        <ol class="link-steps">
+          <li>No Skibo yet? <a href="https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk">Download it for Android</a> and install it.</li>
+          <li>Come back here and tap <strong>Open in Skibo</strong>.</li>
+          <li>Nothing opens? Tap <strong>Copy link</strong>, then in Skibo go to <strong>Add contact</strong> and paste it.</li>
+        </ol>
+        <p class="note">This link goes straight to Skibo on your phone. It isn’t sent to this website or anyone else.</p>
+      </div>
+      <div id="bad" hidden>
+        <h1>This link is incomplete</h1>
+        <p>Part of it is missing. Ask your friend to send it again, or to show you their QR code in Skibo.</p>
+        <a class="btn primary" href="../">About Skibo</a>
+      </div>
+      <noscript><p>Turn on JavaScript to open this link, or copy it into Skibo under Add contact.</p></noscript>
+    </div>
+  </main>
+  <script src="../link.js"></script>
+</body>
+</html>

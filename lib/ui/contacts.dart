@@ -5,7 +5,6 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app_state.dart';
 import '../core/invite.dart';
-import '../core/node.dart';
 import 'chat.dart';
 import 'widgets.dart';
 
@@ -78,7 +77,7 @@ class _AddContactScreenState extends State<AddContactScreen> {
   Invite? _inv;
   String? _err;
   bool _busy = false;
-  bool get _connecting => _text.text.contains(SkiboNode.connectScheme);
+  bool get _connecting => linkCode('connect', _text.text) != null;
 
   @override
   void initState() {
@@ -142,7 +141,7 @@ class _AddContactScreenState extends State<AddContactScreen> {
           maxLines: 6,
           onChanged: (_) => _parse(),
           decoration: InputDecoration(
-            hintText: 'skibo://add/…',
+            hintText: 'Paste the invite link',
             suffixIcon: IconButton(icon: const Icon(Icons.content_paste), tooltip: 'Paste', onPressed: _paste),
           ),
         ),

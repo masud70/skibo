@@ -818,8 +818,6 @@ class SkiboNode {
     return Invite(await myCard(), me!.token, peers.toList()).toLink();
   }
 
-  static const connectScheme = 'skibo://connect/';
-
   /// A manual rendezvous when neither phone knows the other's new address.
   /// Reuse the same signed, recipient-sealed wire format and age check as
   /// automatic signaling. Never share our own invitation token here.
@@ -833,15 +831,13 @@ class SkiboNode {
         if (c.tok != null) ...{'tok': c.tok, 'card': (await myCard()).toJson()},
       },
     );
-    return connectScheme + chunks.map((ch) => b64(ch.$2)).join('.');
+    return webLink('connect', chunks.map((ch) => b64(ch.$2)).join('.'));
   }
 
   Future<Contact> applyConnectionLink(String text) async {
     const invalid = FormatException('This connection link is invalid, expired or meant for someone else.');
-    final i = text.indexOf(connectScheme);
-    if (i < 0) throw invalid;
-    final code = text.substring(i + connectScheme.length).split(RegExp(r'\s')).first;
-    if (code.isEmpty || code.length > 16000) throw invalid;
+    final code = linkCode('connect', text);
+    if (code == null || code.isEmpty || code.length > 16000) throw invalid;
     final asm = RingAssembler(me!.xSeed, me!.x, me!.ed);
     Ring? ring;
     final chunks = code.split('.');

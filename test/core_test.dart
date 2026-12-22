@@ -101,13 +101,24 @@ void main() {
       '[2001:db8::1]:47801',
     ]);
     final link = Invite(card, 'tok', ['1.2.3.4:47801']).toLink();
-    expect(link.startsWith('skibo://add/'), isTrue);
+    // A web address, so messaging apps make it tappable; the code after "#"
+    // stays on the phone.
+    expect(link, startsWith('https://masud70.github.io/skibo/add/#'));
+    expect(link.substring(link.indexOf('#') + 1), matches(RegExp(r'^[A-Za-z0-9_-]+$')));
+    final code = link.substring(link.indexOf('#') + 1);
+    // Without "https://", as some apps show it, and the skibo:// links of 1.0.0.
+    for (final old in ['masud70.github.io/skibo/add/#$code', 'skibo://add/$code']) {
+      expect(Invite.parse('Add me: $old')?.card.name, 'Alice', reason: old);
+    }
+    expect(hasSkiboLink('see $link'), isTrue);
+    expect(hasSkiboLink('https://masud70.github.io/skibo/'), isFalse);
     final inv = Invite.parse('Add me on Skibo: $link thanks')!;
     expect(inv.card.name, 'Alice');
     expect(inv.card.ed, card.ed);
     expect(inv.card.addrs, card.addrs);
     expect(inv.peers, ['1.2.3.4:47801']);
     expect(Invite.parse('skibo://add/garbage'), isNull);
+    expect(Invite.parse('https://masud70.github.io/skibo/add/#garbage'), isNull);
     final x = randomBytes(32), y = randomBytes(32);
     expect(safetyNumber(x, y), safetyNumber(y, x));
     expect(safetyNumber(x, y).split(' ').length, 12);
@@ -264,10 +275,14 @@ void main() {
     );
 
     final update = await alice.connectionLink(bob.me!.id);
-    expect(update, startsWith(SkiboNode.connectScheme));
+    expect(update, startsWith('https://masud70.github.io/skibo/connect/#'));
+    expect(hasSkiboLink(update), isTrue);
     await expectLater(alice.applyConnectionLink(update), throwsFormatException);
     await expectLater(bob.applyConnectionLink('${update.substring(0, 45)}A'), throwsFormatException);
     expect((await bob.applyConnectionLink('Open $update now')).id, alice.me!.id);
+    // The skibo:// form of 1.0.0 still works.
+    final old = 'skibo://connect/${update.substring(update.indexOf('#') + 1)}';
+    expect((await bob.applyConnectionLink(old)).id, alice.me!.id);
     expect(bob.contacts, hasLength(1));
 
     // Bob rings Alice's doorbell with a call offer.

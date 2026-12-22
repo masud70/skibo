@@ -20,6 +20,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -87,7 +88,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         Intent.ACTION_VIEW -> intent.dataString
         Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
         else -> null
-    }?.takeIf { it.contains("skibo://") }
+    }?.takeIf { it.contains("skibo://") || it.contains("masud70.github.io/skibo/") }
 
     @Suppress("UNCHECKED_CAST")
     private fun onCall(call: MethodCall, result: MethodChannel.Result) {
@@ -206,16 +207,42 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/octet-stream")
                 .putExtra(Intent.EXTRA_TITLE, "Skibo backup.skibo"))
+                // Not EXTRA_INITIAL_URI to open on a memory card: on Xiaomi, Save then does nothing.
+            "backupDiscard" -> {
+                // A file just made on this phone, which is not a backup place: take it away again.
+                val uri = Uri.parse(call.arguments as String)
+                Thread {
+                    try {
+                        DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    } catch (_: Exception) {
+                    }
+                    forget(uri)
+                    main.post { result.success(null) }
+                }.start()
+            }
+            "backupOptions" -> result.success(mapOf("drive" to driveInstalled(), "card" to hasMemoryCard()))
+            "openStore" -> {
+                // An app's page in the Play Store, or on the web without it.
+                val pkg = call.arguments as String
+                val opened = listOf("market://details?id=$pkg", "https://play.google.com/store/apps/details?id=$pkg")
+                    .any { link ->
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
+                            activity?.startActivity(intent)
+                                ?: context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                result.success(opened)
+            }
             "backupOpen" -> pickDocument(REQUEST_BACKUP_OPEN, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*"))
             "backupWrite" -> backupWrite(Uri.parse(args["uri"] as String), args["data"] as ByteArray, result)
             "backupForget" -> {
-                try {
-                    context.contentResolver.releasePersistableUriPermission(Uri.parse(call.arguments as String),
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                } catch (_: Exception) {
-                }
+                forget(Uri.parse(call.arguments as String))
                 result.success(null)
             }
             "unmetered" -> result.success(unmetered())
@@ -326,7 +353,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 } catch (_: Exception) {
                     // Some apps grant only for now: then the daily backup will say so.
                 }
-                reply.success(mapOf("uri" to uri.toString(), "place" to placeOf(uri), "local" to isLocal(uri)))
+                reply.success(mapOf("uri" to uri.toString(), "place" to placeOf(uri), "kind" to kindOf(uri)))
             }
             REQUEST_BACKUP_OPEN -> {
                 val reply = documentReply.also { documentReply = null } ?: return
@@ -365,31 +392,82 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     /** Replaces the backup file. Null when written, else why not: "gone" (no longer allowed, or deleted) or "failed". */
     private fun backupWrite(uri: Uri, data: ByteArray, result: MethodChannel.Result) {
         Thread {
-            val error = try {
-                val out = try {
-                    context.contentResolver.openOutputStream(uri, "wt")
-                } catch (_: IllegalArgumentException) {
-                    context.contentResolver.openOutputStream(uri, "w") // some apps only replace
-                } catch (_: UnsupportedOperationException) {
-                    context.contentResolver.openOutputStream(uri, "w")
-                }
-                if (out == null) "gone" else {
-                    out.use { it.write(data) }
-                    null
-                }
-            } catch (_: SecurityException) {
-                "gone"
-            } catch (_: java.io.FileNotFoundException) {
-                "gone"
-            } catch (_: Exception) {
-                "failed"
-            }
+            val error = writeDocument(uri, data)
             main.post { result.success(error) }
         }.start()
     }
 
-    private fun isLocal(uri: Uri) = uri.authority == "com.android.externalstorage.documents" ||
-        uri.authority == "com.android.providers.downloads.documents"
+    /**
+     * Apps that keep files differ in how a file may be replaced. On the phone,
+     * "wt" (write, cut to the new length) is needed, as plain "w" may leave the
+     * old file's tail behind. Google Drive and other cloud apps refuse "wt",
+     * often with FileNotFoundException, but take "w", which on them replaces
+     * the whole file. So each is tried in turn, and only when both fail does
+     * Skibo look whether the file is still there, to tell "gone" from "failed".
+     */
+    private fun writeDocument(uri: Uri, data: ByteArray): String? {
+        for (mode in arrayOf("wt", "w")) {
+            try {
+                val out = context.contentResolver.openOutputStream(uri, mode) ?: continue
+                out.use { it.write(data) }
+                return null
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Backup: no longer allowed to write (${e.javaClass.simpleName})")
+                return "gone"
+            } catch (e: Exception) {
+                Log.w(TAG, "Backup: writing with \"$mode\" failed (${e.javaClass.simpleName}: ${e.message?.take(120)})")
+            }
+        }
+        return if (stillThere(uri)) "failed" else "gone"
+    }
+
+    /** Whether the backup file can still be seen. Unsure (say, no network) counts as there. */
+    private fun stillThere(uri: Uri): Boolean = try {
+        context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+            ?.use { it.moveToFirst() } ?: false
+    } catch (_: SecurityException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: java.io.FileNotFoundException) {
+        false
+    } catch (_: Exception) {
+        true
+    }
+
+    private fun forget(uri: Uri) {
+        try {
+            context.contentResolver.releasePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Where a chosen file is: "phone" (the phone's own storage, where Skibo
+     * already keeps everything, so not a backup), "card" (a memory card or
+     * USB drive) or "other" (Google Drive and other apps that keep files).
+     */
+    private fun kindOf(uri: Uri): String = when (uri.authority) {
+        "com.android.externalstorage.documents" ->
+            if (DocumentsContract.getDocumentId(uri).startsWith("primary:")) "phone" else "card"
+        "com.android.providers.downloads.documents", "com.android.providers.media.documents" -> "phone"
+        else -> "other"
+    }
+
+    private fun driveInstalled(): Boolean = try {
+        context.packageManager.getApplicationInfo("com.google.android.apps.docs", 0).enabled
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    /** A memory card is in the phone, ready to use. */
+    private fun hasMemoryCard(): Boolean = try {
+        context.getSystemService(android.os.storage.StorageManager::class.java).storageVolumes
+            .any { it.isRemovable && it.state == android.os.Environment.MEDIA_MOUNTED }
+    } catch (_: Exception) {
+        false
+    }
 
     /** What to call the place a backup goes, in words people know. */
     private fun placeOf(uri: Uri): String = when (uri.authority) {
@@ -481,5 +559,6 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         private const val REQUEST_BACKUP_CREATE = 7303
         private const val REQUEST_BACKUP_OPEN = 7304
         private const val MAX_BACKUP = 256 * 1024 * 1024
+        private const val TAG = "Skibo"
     }
 }

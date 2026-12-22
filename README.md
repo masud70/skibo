@@ -49,7 +49,7 @@ Android 7.0 or newer · About 16 MB · Free
 - [Getting started](#getting-started)
 - [Adding contacts](#adding-contacts)
 - [Chatting](#chatting) · [Calls](#calls) · [Strands](#strands)
-- [Backup](#backup)
+- [Storage and backup](#storage-and-backup)
 - [Your settings](#you-your-settings)
 - [Staying reachable](#staying-reachable)
 - [If two phones can't connect](#if-two-phones-cant-connect)
@@ -68,7 +68,7 @@ Android 7.0 or newer · About 16 MB · Free
 2. **Accept the terms.** They're short, in plain words, and you can read them
    again any time under **You → Terms**.
 3. **Type your name** and tap **Start**. Moving from another phone? Tap
-   **Restore a backup** instead (see [Backup](#backup)).
+   **Restore a backup** instead (see [Storage and backup](#storage-and-backup)).
 4. **Say yes when Android asks** to allow notifications and to let Skibo run
    in the background. Without these, you'll only get messages and calls while
    Skibo is open (see [Staying reachable](#staying-reachable)).
@@ -133,35 +133,48 @@ haven't seen yet. Open your own strand to see who has seen it.
 
 <br clear="right">
 
-## Backup
+## Storage and backup
 
-<img src="site/assets/screens/backup.png" width="200" align="right" alt="Backup to Google Drive">
+<img src="site/assets/screens/backup.png" width="200" align="right" alt="Storage and backup: Google Drive and a memory card">
 
-Your chats are always stored on your phone, encrypted. A backup keeps them
-safe if you lose or change phones. It's off until you turn it on, and once
-you have a contact, Skibo asks you once whether you'd like one.
+**Everything is stored on your phone.** Each message, contact and setting is
+saved there, encrypted, the moment it's sent, received or changed. That's
+where Skibo keeps your chats; there's nothing to turn on.
 
-1. Go to **You → Backup** and tap **Set up backup**.
-2. **Choose a backup password** and type it twice. You'll need it to restore,
-   and nobody can reset it for you, so keep it somewhere safe.
-3. **Choose where to keep it:** Android shows its "save to" screen. Pick
-   **Google Drive**, another storage app such as OneDrive or Dropbox, a folder
-   on the phone, or a memory card.
+**A backup is a copy somewhere else,** for when you lose or change phones. It's
+off until you turn it on, and once you have a contact, Skibo asks you once
+whether you'd like one. Under **You → Storage and backup**:
 
-Skibo then replaces that one file with a new backup **once a day**.
+1. **Set a backup password** and type it twice. You'll need it to restore, and
+   nobody can reset it for you, so keep it somewhere safe.
+2. **Add a place.** Choose **Google Drive**, **another app** that keeps files
+   (OneDrive, Dropbox and so on) or a **memory card**. On Android's "save to"
+   screen, Google Drive and other apps are under **☰** at the top left. As
+   soon as a place is added, everything on your phone is backed up there.
+   Add as many places as you like; each gets its own copy.
+3. **Choose how often:** daily (the default), weekly, monthly, or only when you
+   tap **Back up now**.
+4. **Choose the network:** **Wi-Fi only** (the default) or **Wi-Fi or mobile
+   data**. A memory card doesn't need either.
 
-- **Wi-Fi only** (on by default) waits for Wi-Fi so your mobile data isn't
-  used. Turn it off to also back up on mobile data. Places on the phone itself
-  don't need either.
-- **Back up now** saves one straight away.
-- The file is sealed with your password. Without it, nobody can open it, not
+You can also **change the password** (every place gets a new backup sealed
+with it), **remove a place**, or **turn off backup**, which forgets the places
+and the password. Backup files already made stay where they are.
+
+- A folder on the phone itself isn't offered: your chats are already there,
+  so a copy beside them wouldn't help if the phone is lost.
+- Each backup replaces the last one in its place, so it doesn't pile up.
+- A backup is sealed with your password. Without it, nobody can open it: not
   Google, not the storage app, and not the makers of Skibo.
+- **Google Drive not listed?** It has to be installed on the phone (on
+  Xiaomi phones with a second space, in the space you use Skibo in). Skibo
+  offers to open its Play Store page.
 
 **Restoring on a new phone:** install Skibo, accept the terms, then tap
 **Restore a backup** on the first screen. Choose the backup file and enter your
 password. You're the same person to your contacts, with your chats, and
-anything that hadn't been delivered is sent again. Then set up backup again on
-the new phone.
+anything that hadn't been delivered is sent again. Your password carries
+over; add a place again to keep backing up.
 
 <br clear="right">
 
@@ -190,7 +203,7 @@ the new phone.
 - **Message tone:** hear Skibo's, or tap **Choose another** to pick any sound
   from your phone.
 - **Background:** keep Skibo reachable when it's closed.
-- **Backup:** where your backup goes and when it last ran.
+- **Storage and backup:** what is saved on the phone, where backups go, how often, and over which network.
 - **Network:** how many Skibo phones yours can see right now.
 
 <br clear="right">

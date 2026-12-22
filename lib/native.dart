@@ -152,13 +152,31 @@ class Native {
   /// Android's page for the message sound, to choose another one.
   Future<void> openToneSettings() => _invoke('openToneSettings');
 
-  /// Android's "save to" screen for the backup file: Google Drive or any app
-  /// that keeps files. Null if they backed out.
-  Future<({String uri, String place, bool local})?> backupCreate() async {
+  /// Android's "save to" screen for a backup file: Google Drive, another app
+  /// that keeps files, or a memory card. Null if they backed out. Where the
+  /// file is: [kind] 'phone' (this phone's own storage), 'card' or 'other'.
+  Future<({String uri, String place, String kind})?> backupCreate() async {
     final r = await _invoke<Map>('backupCreate');
     if (r == null || r['uri'] is! String) return null;
-    return (uri: r['uri'] as String, place: r['place'] as String? ?? 'Another app', local: r['local'] == true);
+    final kind = r['kind'];
+    return (
+      uri: r['uri'] as String,
+      place: r['place'] as String? ?? 'Another app',
+      kind: kind == 'phone' || kind == 'card' ? kind as String : 'other',
+    );
   }
+
+  /// Deletes a file just made by [backupCreate] and lets it go.
+  Future<void> backupDiscard(String uri) => _invoke('backupDiscard', uri);
+
+  /// What this phone offers for backups: Google Drive installed, a memory card in it.
+  Future<({bool drive, bool card})> backupOptions() async {
+    final r = await _invoke<Map>('backupOptions');
+    return (drive: r?['drive'] != false, card: r?['card'] == true);
+  }
+
+  /// An app's page in the Play Store. False if nothing could open it.
+  Future<bool> openStore(String package) async => await _invoke<bool>('openStore', package) ?? false;
 
   /// Android's "open" screen, for restoring: the file chosen, or null.
   Future<Uint8List?> backupOpen() => _invoke<Uint8List>('backupOpen');

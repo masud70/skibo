@@ -5,9 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../core/backup.dart';
 
-/// Where chats are kept. Always on this phone, encrypted; and if a place is
-/// chosen, also a backup there once a day: Google Drive, another app that
-/// keeps files, or a folder on the phone or its memory card.
+/// Where chats are kept, and where copies of them go.
+///
+/// Everything is saved on this phone the moment it happens: that is where
+/// Skibo keeps it. A backup is a copy somewhere else, set up in order: a
+/// password first, then one or more places (Google Drive, another app that
+/// keeps files, a memory card), how often, and over which network. A place
+/// gets everything on the phone as soon as it is connected.
 class BackupScreen extends StatefulWidget {
   final AppState app;
   const BackupScreen({super.key, required this.app});
@@ -18,8 +22,29 @@ class BackupScreen extends StatefulWidget {
 
 class _BackupScreenState extends State<BackupScreen> {
   String? _busy;
+  ({bool drive, bool card}) _options = (drive: true, card: false);
+  int? _bytes;
 
   AppState get app => widget.app;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  /// What this phone offers (Google Drive, a memory card), and how much is stored.
+  void _refresh() {
+    _loadOptions();
+    app.node.store.size().then((bytes) {
+      if (mounted) setState(() => _bytes = bytes);
+    });
+  }
+
+  Future<void> _loadOptions() async {
+    final options = await app.native.backupOptions();
+    if (mounted) setState(() => _options = options);
+  }
 
   Future<void> _run(String what, Future<void> Function() job) async {
     if (_busy != null) return;
@@ -31,23 +56,16 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
-  /// A password first (the backup is useless without it), then the place.
-  Future<void> _setUp() async {
+  void _say(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  /// Step one; then straight on to step two, where.
+  Future<void> _setPassword() async {
     final pw = await askNewBackupPassword(context);
     if (pw == null || !mounted) return;
-    await _run('Getting ready…', () async {
-      await app.setBackupPassword(pw);
-      if (!await app.chooseBackupPlace()) return;
-      await _backUp();
-    });
-  }
-
-  Future<void> _backUp() async {
-    final ok = await app.backupNow();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? 'Backed up to ${app.prefs.backupPlace}' : _problem(app.prefs.backupError))),
-    );
+    await _run('Getting ready…', () => app.setBackupPassword(pw));
+    if (mounted && app.prefs.backupPlaces.isEmpty) await _addPlace();
   }
 
   Future<void> _changePassword() async {
@@ -55,9 +73,132 @@ class _BackupScreenState extends State<BackupScreen> {
     if (pw == null || !mounted) return;
     await _run('Getting ready…', () async {
       await app.setBackupPassword(pw);
-      await _backUp();
+      // The copies already made open with the old password: replace them.
+      if (app.prefs.backupPlaces.isNotEmpty) await _backUp();
     });
   }
+
+  /// Google Drive, another app or a memory card. Once chosen, the place is
+  /// connected and gets everything on this phone straight away.
+  Future<void> _addPlace() async {
+    await _loadOptions(); // Drive may have been installed meanwhile
+    if (!mounted) return;
+    final kind = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => _AddPlace(options: _options),
+    );
+    if (kind == null || !mounted) return;
+    if (kind == 'drive' && !_options.drive) return _getDrive();
+    await _run('Connecting…', () async {
+      final r = await app.addBackupPlace();
+      if (!mounted) return;
+      if (r.onPhone) {
+        _say('That’s on this phone, where your chats already are. Choose a place somewhere else.');
+      } else if (r.place != null) {
+        setState(() => _busy = 'Backing up to ${r.place!.name}…');
+        await _backUp(only: r.place!.uri);
+      }
+    });
+  }
+
+  /// Google Drive must be on this phone (and in this user space) to be chosen.
+  Future<void> _getDrive() async {
+    final get = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.add_to_drive),
+        title: const Text('Google Drive isn’t on this phone'),
+        content: const Text('Install Google Drive and sign in to it. Then come back and add it here.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Get Google Drive')),
+        ],
+      ),
+    );
+    if (get == true) await app.native.openStore('com.google.android.apps.docs');
+  }
+
+  Future<void> _backUp({String? only}) async {
+    final ok = await app.backupNow(only: only);
+    if (!mounted) return;
+    final places = [
+      for (final p in app.prefs.backupPlaces)
+        if (only == null || p.uri == only) p,
+    ];
+    if (ok) {
+      _say(places.length == 1 ? 'Backed up to ${places.single.name}' : 'Backed up to ${places.length} places');
+    } else {
+      final bad = places.where((p) => p.error.isNotEmpty).firstOrNull;
+      _say(bad == null ? _problem(Prefs.failed) : '${bad.name}: ${_problem(bad.error)}');
+    }
+    _refresh();
+  }
+
+  Future<void> _remove(BackupPlace p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(placeIcon(p)),
+        title: Text('Remove ${p.name}?'),
+        content: const Text('Skibo stops backing up there. The last backup file stays where it is.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok == true) await app.removeBackupPlace(p.uri);
+  }
+
+  Future<void> _every() async {
+    final pick = await _choose<int>('How often', app.prefs.backupEvery, const [
+      (Prefs.daily, 'Daily'),
+      (Prefs.weekly, 'Weekly'),
+      (Prefs.monthly, 'Monthly'),
+      (Prefs.manual, 'Only when I tap Back up now'),
+    ]);
+    if (pick != null) await app.setBackupEvery(pick);
+  }
+
+  Future<void> _network() async {
+    final pick = await _choose<bool>('Back up over', app.prefs.backupWifiOnly, const [
+      (true, 'Wi-Fi only'),
+      (false, 'Wi-Fi or mobile data'),
+    ]);
+    if (pick != null) await app.setBackupWifiOnly(pick);
+  }
+
+  /// One of [options], as a sheet with the current [value] marked.
+  Future<T?> _choose<T>(String title, T value, List<(T, String)> options) => showModalBottomSheet<T>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) {
+      final cs = Theme.of(ctx).colorScheme;
+      return SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(title, style: Theme.of(ctx).textTheme.titleLarge),
+            ),
+            for (final (v, label) in options)
+              ListTile(
+                leading: Icon(
+                  v == value ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: v == value ? cs.primary : cs.onSurfaceVariant,
+                ),
+                title: Text(label),
+                onTap: () => Navigator.pop(ctx, v),
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      );
+    },
+  );
 
   Future<void> _turnOff() async {
     final ok = await showDialog<bool>(
@@ -65,7 +206,10 @@ class _BackupScreenState extends State<BackupScreen> {
       builder: (ctx) => AlertDialog(
         icon: const Icon(Icons.cloud_off_outlined),
         title: const Text('Turn off backup?'),
-        content: const Text('Your chats stay on this phone. The last backup file stays where it is.'),
+        content: const Text(
+          'Skibo stops backing up and forgets your backup password. Your chats stay on this phone, '
+          'and the backup files stay where they are.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Turn off')),
@@ -76,8 +220,15 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   static String _problem(String error) => error == Prefs.gone
-      ? 'Skibo can no longer write there. Choose the place again.'
+      ? 'Skibo can no longer write there. Remove it and add it again.'
       : 'Couldn’t back up. Skibo tries again later.';
+
+  static String everyText(int days) => switch (days) {
+    Prefs.weekly => 'Weekly',
+    Prefs.monthly => 'Monthly',
+    Prefs.manual => 'When I tap',
+    _ => 'Daily',
+  };
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -85,49 +236,106 @@ class _BackupScreenState extends State<BackupScreen> {
     builder: (context, _) {
       final cs = Theme.of(context).colorScheme;
       final p = app.prefs;
-      final on = app.backupOn;
       final busy = _busy ?? (app.backingUp ? 'Backing up…' : null);
+      final ready = app.backupPasswordSet;
       return Scaffold(
-        appBar: AppBar(title: const Text('Backup')),
+        appBar: AppBar(title: const Text('Storage and backup')),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(0, 8, 0, 32),
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: _Status(app: app),
+              child: _OnThisPhone(bytes: _bytes),
+            ),
+            const _Header('Backup'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                'A copy somewhere else, for when you lose or change phones.',
+                style: TextStyle(color: cs.onSurfaceVariant),
+              ),
             ),
             if (busy != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
                 child: Row(
                   children: [
                     const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.4)),
                     const SizedBox(width: 12),
-                    Text(busy, style: TextStyle(color: cs.onSurfaceVariant)),
+                    Expanded(
+                      child: Text(busy, style: TextStyle(color: cs.onSurfaceVariant)),
+                    ),
                   ],
                 ),
               ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  icon: Icon(on ? Icons.backup_outlined : Icons.add_to_drive),
-                  label: Text(on ? 'Back up now' : 'Set up backup'),
-                  onPressed: busy != null ? null : (on ? () => _run('Backing up…', _backUp) : _setUp),
+            if (!ready) ...[
+              const _Step(
+                n: 1,
+                active: true,
+                title: 'Set a backup password',
+                text: 'You need it to restore. Skibo can’t reset it.',
+              ),
+              const _Step(
+                n: 2,
+                title: 'Choose where',
+                text: 'Google Drive, another app that keeps files, or a memory card. One or more.',
+              ),
+              const _Step(
+                n: 3,
+                title: 'Choose how often',
+                text: 'Daily, weekly or monthly, on Wi-Fi only or mobile data too.',
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.key_outlined),
+                    label: const Text('Set a backup password'),
+                    onPressed: busy != null ? null : _setPassword,
+                  ),
                 ),
               ),
-            ),
-            if (!on) ...[
-              const SizedBox(height: 12),
-              const _Places(),
             ] else ...[
-              const SizedBox(height: 8),
+              for (final place in p.backupPlaces)
+                _PlaceTile(
+                  place: place,
+                  enabled: busy == null,
+                  onBackUp: () => _run('Backing up to ${place.name}…', () => _backUp(only: place.uri)),
+                  onRemove: () => _remove(place),
+                ),
               ListTile(
-                leading: Icon(placeIcon(p.backupPlace, local: p.backupLocal)),
-                title: const Text('Place'),
-                trailing: _Value(p.backupPlace),
-                onTap: busy != null ? null : () => _run('Choosing…', () async => app.chooseBackupPlace()),
+                leading: Icon(Icons.add, color: cs.primary),
+                title: Text(
+                  p.backupPlaces.isEmpty ? 'Add a place to back up to' : 'Add another place',
+                  style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
+                ),
+                onTap: busy != null ? null : _addPlace,
+              ),
+              if (p.backupPlaces.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.backup_outlined),
+                      label: const Text('Back up now'),
+                      onPressed: busy != null ? null : () => _run('Backing up…', _backUp),
+                    ),
+                  ),
+                ),
+              const _Header('Settings'),
+              ListTile(
+                leading: const Icon(Icons.event_repeat),
+                title: const Text('How often'),
+                trailing: _Value(everyText(p.backupEvery)),
+                onTap: _every,
+              ),
+              ListTile(
+                leading: Icon(p.backupWifiOnly ? Icons.wifi : Icons.network_cell),
+                title: const Text('Back up over'),
+                trailing: _Value(p.backupWifiOnly ? 'Wi-Fi only' : 'Wi-Fi or mobile data'),
+                onTap: _network,
               ),
               ListTile(
                 leading: const Icon(Icons.key_outlined),
@@ -135,16 +343,9 @@ class _BackupScreenState extends State<BackupScreen> {
                 trailing: const _Value('Change'),
                 onTap: busy != null ? null : _changePassword,
               ),
-              SwitchListTile(
-                secondary: const Icon(Icons.wifi),
-                title: const Text('Wi-Fi only'),
-                subtitle: Text(p.backupLocal ? 'Not needed: this place is on the phone' : 'No mobile data'),
-                value: p.backupWifiOnly,
-                onChanged: p.backupLocal ? null : app.setBackupWifiOnly,
-              ),
               ListTile(
                 leading: Icon(Icons.cloud_off_outlined, color: cs.error),
-                title: Text('Turn off', style: TextStyle(color: cs.error)),
+                title: Text('Turn off backup', style: TextStyle(color: cs.error)),
                 onTap: busy != null ? null : _turnOff,
               ),
             ],
@@ -157,57 +358,41 @@ class _BackupScreenState extends State<BackupScreen> {
   );
 }
 
-/// The big card at the top: where chats are and when the last backup was.
-class _Status extends StatelessWidget {
-  final AppState app;
-  const _Status({required this.app});
+/// The top card: everything is kept on this phone, saved as it happens.
+class _OnThisPhone extends StatelessWidget {
+  final int? bytes;
+  const _OnThisPhone({required this.bytes});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final p = app.prefs;
-    final on = app.backupOn;
-    final problem = on && p.backupError.isNotEmpty;
-    final last = p.lastBackup == 0 ? 'Not yet' : 'Last backup ${whenText(p.lastBackup)}';
     return Card(
       elevation: 0,
-      color: problem ? cs.errorContainer : cs.surfaceContainerHigh,
+      color: cs.surfaceContainerHigh,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
+        padding: const EdgeInsets.fromLTRB(20, 22, 20, 20),
         child: Column(
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _Bubble(icon: Icons.smartphone, color: cs.primary),
-                if (on) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Icon(Icons.arrow_forward, color: cs.onSurfaceVariant),
-                  ),
-                  _Bubble(
-                    icon: problem ? Icons.sync_problem : placeIcon(p.backupPlace, local: p.backupLocal),
-                    color: problem ? cs.error : cs.tertiary,
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 16),
+            _Bubble(icon: Icons.smartphone, color: cs.primary),
+            const SizedBox(height: 14),
             Text(
-              on ? p.backupPlace : 'On this phone only',
+              'Saved on this phone',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 4),
             Text(
-              problem
-                  ? _BackupScreenState._problem(p.backupError)
-                  : on
-                  ? last
-                  : 'A backup keeps your chats if you lose or change phones.',
+              'Every message is saved here the moment it’s sent or received, encrypted.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: problem ? cs.onErrorContainer : cs.onSurfaceVariant),
+              style: TextStyle(color: cs.onSurfaceVariant),
             ),
+            if (bytes != null && bytes! > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${sizeText(bytes!)} on this phone',
+                style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
+              ),
+            ],
           ],
         ),
       ),
@@ -229,42 +414,135 @@ class _Bubble extends StatelessWidget {
   );
 }
 
-/// Where a backup can go, before one is set up.
-class _Places extends StatelessWidget {
-  const _Places();
+class _Header extends StatelessWidget {
+  final String text;
+  const _Header(this.text);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 24, 20, 4),
+    child: Text(
+      text,
+      style: TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w700, fontSize: 14),
+    ),
+  );
+}
+
+/// One step of setting up, before the password is set. Later steps are dimmed.
+class _Step extends StatelessWidget {
+  final int n;
+  final String title, text;
+  final bool active;
+  const _Step({required this.n, required this.title, required this.text, this.active = false});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    Widget place(IconData icon, String label) => Expanded(
-      child: Column(
-        children: [
-          Icon(icon, color: cs.onSurfaceVariant),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-          ),
-        ],
+    final dim = active ? 1.0 : 0.5;
+    return Opacity(
+      opacity: dim,
+      child: ListTile(
+        leading: CircleAvatar(
+          radius: 15,
+          backgroundColor: active ? cs.primary : cs.surfaceContainerHighest,
+          foregroundColor: active ? cs.onPrimary : cs.onSurfaceVariant,
+          child: Text('$n', style: const TextStyle(fontWeight: FontWeight.w700)),
+        ),
+        title: Text(title),
+        subtitle: Text(text),
       ),
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          place(Icons.add_to_drive, 'Google Drive'),
-          place(Icons.cloud_outlined, 'Other apps'),
-          place(Icons.smartphone, 'This phone'),
-          place(Icons.sd_card_outlined, 'Memory card'),
+  }
+}
+
+/// A connected place: when it was last backed up to, or what went wrong.
+class _PlaceTile extends StatelessWidget {
+  final BackupPlace place;
+  final bool enabled;
+  final VoidCallback onBackUp, onRemove;
+  const _PlaceTile({required this.place, required this.enabled, required this.onBackUp, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final problem = place.error.isNotEmpty;
+    return ListTile(
+      leading: Icon(problem ? Icons.sync_problem : placeIcon(place), color: problem ? cs.error : cs.primary),
+      title: Text(place.name),
+      subtitle: Text(
+        problem
+            ? _BackupScreenState._problem(place.error)
+            : place.last == 0
+            ? 'No backup yet'
+            : 'Last backup ${whenText(place.last)}',
+        style: TextStyle(color: problem ? cs.error : null),
+      ),
+      trailing: PopupMenuButton<String>(
+        tooltip: 'More for ${place.name}',
+        enabled: enabled,
+        onSelected: (v) => v == 'now' ? onBackUp() : onRemove(),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'now', child: Text('Back up now')),
+          PopupMenuItem(value: 'remove', child: Text('Remove')),
         ],
       ),
     );
   }
 }
 
-/// Three short facts, so nobody wonders who can read the backup.
+/// The sheet of places to add. Each says what happens on the next screen.
+class _AddPlace extends StatelessWidget {
+  final ({bool drive, bool card}) options;
+  const _AddPlace({required this.options});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final card = options.card;
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text('Back up to', style: Theme.of(context).textTheme.titleLarge),
+          ),
+          ListTile(
+            leading: Icon(Icons.add_to_drive, color: cs.primary),
+            title: const Text('Google Drive'),
+            subtitle: Text(
+              options.drive
+                  ? 'On the next screen, tap ☰ at the top left, then Drive, then Save.'
+                  : 'Install Google Drive first.',
+            ),
+            onTap: () => Navigator.pop(context, 'drive'),
+          ),
+          ListTile(
+            leading: Icon(Icons.cloud_outlined, color: cs.primary),
+            title: const Text('Another app'),
+            subtitle: const Text('OneDrive, Dropbox or another app that keeps files. Find it under ☰.'),
+            onTap: () => Navigator.pop(context, 'other'),
+          ),
+          ListTile(
+            enabled: card,
+            leading: Icon(Icons.sd_card_outlined, color: card ? cs.primary : null),
+            title: const Text('Memory card'),
+            subtitle: Text(
+              card
+                  ? 'On the next screen, tap ☰ at the top left, then SD card, then Save.'
+                  : 'No memory card in this phone.',
+            ),
+            onTap: () => Navigator.pop(context, 'card'),
+          ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+}
+
+/// Three short facts, so nobody wonders who can read a backup.
 class _Facts extends StatelessWidget {
   const _Facts();
 
@@ -278,9 +556,9 @@ class _Facts extends StatelessWidget {
     );
     return Column(
       children: [
-        fact(Icons.lock_outline, 'Encrypted with your password'),
-        fact(Icons.event_repeat, 'Once a day'),
-        fact(Icons.visibility_off_outlined, 'Nobody else can open it'),
+        fact(Icons.lock_outline, 'Backups are encrypted with your password'),
+        fact(Icons.visibility_off_outlined, 'Nobody else can open them'),
+        fact(Icons.swap_horiz, 'Each backup replaces the last one in its place'),
       ],
     );
   }
@@ -311,12 +589,18 @@ class _Value extends StatelessWidget {
   }
 }
 
-IconData placeIcon(String place, {required bool local}) => switch (place) {
-  'Google Drive' => Icons.add_to_drive,
-  'Memory card' => Icons.sd_card_outlined,
-  _ when local => Icons.folder_outlined,
-  _ => Icons.cloud_outlined,
-};
+IconData placeIcon(BackupPlace place) => place.card
+    ? Icons.sd_card_outlined
+    : place.name.startsWith('Google Drive')
+    ? Icons.add_to_drive
+    : Icons.cloud_outlined;
+
+/// "820 KB", "2.4 MB".
+String sizeText(int bytes) {
+  if (bytes < 1000 * 1000) return '${(bytes / 1000).ceil()} KB';
+  if (bytes < 1000 * 1000 * 1000) return '${(bytes / 1000 / 1000).toStringAsFixed(1)} MB';
+  return '${(bytes / 1000 / 1000 / 1000).toStringAsFixed(1)} GB';
+}
 
 /// "today 09:14", "yesterday" or "3 days ago".
 String whenText(int ms, {DateTime? now}) {
