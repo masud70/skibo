@@ -1,0 +1,474 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../app_state.dart';
+import 'contacts.dart';
+import 'network.dart';
+import 'photos.dart';
+import 'terms.dart';
+import 'widgets.dart';
+
+/// Shown under You; the same as `version:` in pubspec.yaml.
+const kVersion = '1.0.0';
+
+/// The You tab: your profile, who can reach you, how Skibo looks, and what it
+/// needs from Android to reach you.
+class SettingsScreen extends StatelessWidget {
+  final AppState app;
+
+  /// Shown as a tab (no back button) rather than a page of its own.
+  final bool tab;
+  const SettingsScreen({super.key, required this.app, this.tab = false});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([app, app.permissions, app.changes]),
+    builder: (context, _) {
+      final p = app.permissions.value;
+      final node = app.node;
+      final me = node.me!;
+      final cs = Theme.of(context).colorScheme;
+      final blocked = node.contacts.values.where((c) => c.blocked).length;
+      final peers = node.started ? node.dht.peers.length : 0;
+      return Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !tab,
+          title: Text(tab ? 'You' : 'Settings', style: const TextStyle(fontWeight: FontWeight.w800)),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 32),
+          children: [
+            // ------------------------------------------------------ profile
+            const SizedBox(height: 8),
+            Center(
+              child: GestureDetector(
+                onTap: () => _photo(context),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Avatar(name: me.name, seed: me.id, size: 112, photo: node.myPhoto),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: Material(
+                        color: cs.primary,
+                        shape: CircleBorder(side: BorderSide(color: cs.surface, width: 3)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.photo_camera_outlined,
+                            size: 20,
+                            color: cs.onPrimary,
+                            semanticLabel: 'Change profile photo',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Center(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _rename(context),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          me.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(Icons.edit_outlined, size: 20, color: cs.onSurfaceVariant, semanticLabel: 'Change name'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _Row(
+              icon: Icons.qr_code_2,
+              title: 'Invite code',
+              onTap: () => _push(context, InviteScreen(app: app)),
+            ),
+
+            // ------------------------------------------------------ privacy
+            const _Header('Privacy'),
+            _Row(
+              icon: Icons.chat_bubble_outline,
+              title: 'Messages',
+              value: _who(app.prefs.messagesFrom),
+              onTap: () => _choose(
+                context,
+                title: 'Who can message me',
+                value: app.prefs.messagesFrom,
+                onPick: app.setMessagesFrom,
+              ),
+            ),
+            _Row(
+              icon: Icons.call_outlined,
+              title: 'Calls',
+              value: _who(app.prefs.callsFrom),
+              onTap: () =>
+                  _choose(context, title: 'Who can call me', value: app.prefs.callsFrom, onPick: app.setCallsFrom),
+            ),
+            _Row(
+              icon: Icons.block,
+              title: 'Blocked',
+              value: blocked == 0 ? 'None' : '$blocked',
+              onTap: () => _push(context, BlockedScreen(app: app)),
+            ),
+            _Row(icon: Icons.link_off, title: 'Reset invite link', onTap: () => _resetInvite(context)),
+
+            // --------------------------------------------------- appearance
+            const _Header('Appearance'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Row(
+                children: [
+                  for (final l in kLooks) ...[
+                    if (l != kLooks.first) const SizedBox(width: 12),
+                    Expanded(
+                      child: _LookCard(app: app, look: l),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+            // ------------------------------------------------ notifications
+            const _Header('Notifications'),
+            _Check(
+              icon: Icons.notifications_outlined,
+              title: 'Notifications',
+              ok: p['notifications'],
+              action: 'Turn on',
+              onAction: app.askNotifications,
+            ),
+            if (p['fullScreen'] == false)
+              _Check(
+                icon: Icons.phone_locked_outlined,
+                title: 'Lock-screen calls',
+                ok: false,
+                action: 'Allow',
+                onAction: app.native.openFullScreenSettings,
+              ),
+            SwitchListTile(
+              secondary: const Icon(Icons.visibility_outlined),
+              title: const Text('Message text'),
+              value: app.prefs.previews,
+              onChanged: app.setPreviews,
+            ),
+            // Skibo keeps running so calls ring while it is closed, with no
+            // notification for it: Android allows that once it may skip
+            // battery optimization.
+            SwitchListTile(
+              secondary: Icon(
+                Icons.wifi_tethering,
+                color: app.prefs.reachable && p['battery'] == false ? cs.error : null,
+              ),
+              title: const Text('Background'),
+              subtitle: app.prefs.reachable && p['battery'] == false
+                  ? Text('Needs permission', style: TextStyle(color: cs.error))
+                  : null,
+              value: app.prefs.reachable && p['battery'] != false,
+              onChanged: (on) async {
+                await app.setReachable(on);
+                if (on && p['battery'] == false) await app.askBackground();
+              },
+            ),
+            _Row(icon: Icons.tune, title: 'Sounds', onTap: app.native.openNotificationSettings),
+
+            // ---------------------------------------------------------- more
+            const _Header('More'),
+            _Row(
+              icon: Icons.hub_outlined,
+              iconColor: peers == 0 ? cs.error : null,
+              title: 'Network',
+              value: peers == 0 ? 'Searching' : 'Connected',
+              onTap: () => _push(context, NetworkScreen(app: app)),
+            ),
+            _Row(icon: Icons.gavel_outlined, title: 'Terms', onTap: () => _push(context, const TermsScreen())),
+            ListTile(
+              leading: const SkiboMark(size: 32, tile: true),
+              title: const Text('Skibo'),
+              trailing: Text(kVersion, style: TextStyle(color: cs.onSurfaceVariant)),
+              onTap: () => showAboutDialog(
+                context: context,
+                applicationName: 'Skibo',
+                applicationVersion: kVersion,
+                applicationIcon: const SkiboMark(size: 48, tile: true),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
+  void _push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
+
+  static String _who(String v) => v == Prefs.known ? 'My contacts' : 'Everyone';
+
+  Future<void> _choose(
+    BuildContext context, {
+    required String title,
+    required String value,
+    required Future<void> Function(String) onPick,
+  }) async {
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        Widget option(String v, String label) => ListTile(
+          leading: Icon(
+            v == value ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+            color: v == value ? cs.primary : cs.onSurfaceVariant,
+          ),
+          title: Text(label),
+          onTap: () => Navigator.pop(ctx, v),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Text(title, style: Theme.of(ctx).textTheme.titleLarge),
+              ),
+              option(Prefs.everyone, 'Everyone'),
+              option(Prefs.known, 'My contacts'),
+              const SizedBox(height: 12),
+            ],
+          ),
+        );
+      },
+    );
+    if (pick != null) await onPick(pick);
+  }
+
+  Future<void> _photo(BuildContext context) async {
+    final from = await askPhotoSource(context, title: 'Profile photo', canRemove: app.node.myPhoto != null);
+    if (from == null || !context.mounted) return;
+    if (from == PhotoChoice.remove) {
+      await app.setPhoto(null);
+      return;
+    }
+    // Picked large enough to zoom into, then cropped to the circle and sent small.
+    final picked = await pickPhoto(context, from, maxSide: 1600, quality: 92);
+    if (picked == null || !context.mounted) return;
+    final png = await cropPhoto(context, picked);
+    if (png == null) return;
+    await app.setPhoto(await app.native.jpeg(png, quality: 82) ?? png);
+  }
+
+  Future<void> _resetInvite(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reset your invite link?'),
+        content: const Text('Links you shared stop working. Your contacts stay.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await app.resetInvite();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Your old invite links no longer work')));
+    }
+  }
+
+  Future<void> _rename(BuildContext context) async {
+    final ctl = TextEditingController(text: app.node.me!.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Your name'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: ctl,
+              autofocus: true,
+              maxLength: 40,
+              textCapitalization: TextCapitalization.words,
+              onSubmitted: (v) => Navigator.pop(ctx, v),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Save')),
+        ],
+      ),
+    );
+    ctl.dispose();
+    if (name != null && name.trim().isNotEmpty) await app.rename(name);
+  }
+}
+
+/// One of the two looks, shown as a little chat in its own colours.
+class _LookCard extends StatelessWidget {
+  final AppState app;
+  final Look look;
+  const _LookCard({required this.app, required this.look});
+
+  @override
+  Widget build(BuildContext context) {
+    final on = app.prefs.theme == look.id;
+    final cs = Theme.of(context).colorScheme;
+    final preview = skiboTheme(look.id);
+    void pick() => app.setTheme(look.id);
+    Widget bubble(Color c, double w) => Container(
+      width: w,
+      height: 18,
+      decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(9)),
+    );
+    return Semantics(
+      button: true,
+      selected: on,
+      label: '${look.name} look',
+      onTap: pick,
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: pick,
+        child: Column(
+          children: [
+            Container(
+              height: 128,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: preview.colorScheme.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: on ? cs.primary : cs.outlineVariant, width: on ? 2.5 : 1),
+              ),
+              child: Theme(
+                data: preview,
+                child: Builder(
+                  builder: (context) {
+                    final (theirs, _) = theirColors(context);
+                    final (mine, _) = mineColors(context);
+                    return Stack(
+                      children: [
+                        const Positioned.fill(child: ChatBackdrop()),
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SkiboLogo(height: 15),
+                              const Spacer(),
+                              bubble(theirs, 64),
+                              const SizedBox(height: 6),
+                              Align(alignment: Alignment.centerRight, child: bubble(mine, 80)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(on ? Icons.check_circle : Icons.circle_outlined, size: 18, color: on ? cs.primary : cs.outline),
+                const SizedBox(width: 6),
+                Text(look.name, style: TextStyle(fontWeight: on ? FontWeight.w700 : FontWeight.w500)),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Header extends StatelessWidget {
+  final String text;
+  const _Header(this.text);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 24, 20, 4),
+    child: Text(
+      text,
+      style: TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w700, fontSize: 14),
+    ),
+  );
+}
+
+/// Something Android must allow: a red icon and a button while it is off.
+/// [ok] null: not known yet.
+class _Check extends StatelessWidget {
+  final IconData icon;
+  final String title, action;
+  final bool? ok;
+  final Future<void> Function() onAction;
+  const _Check({
+    required this.icon,
+    required this.title,
+    required this.ok,
+    required this.action,
+    required this.onAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final needed = ok == false;
+    return ListTile(
+      leading: Icon(icon, color: needed ? cs.error : null),
+      title: Text(title),
+      trailing: needed
+          ? FilledButton.tonal(
+              style: FilledButton.styleFrom(minimumSize: const Size(64, 40)),
+              onPressed: onAction,
+              child: Text(action),
+            )
+          : Text(ok == null ? '' : 'On', style: TextStyle(color: cs.onSurfaceVariant)),
+    );
+  }
+}
+
+/// A setting: its name, and its value on the right.
+class _Row extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final String title;
+  final String? value;
+  final VoidCallback onTap;
+  const _Row({required this.icon, required this.title, required this.onTap, this.value, this.iconColor});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return ListTile(
+      leading: Icon(icon, color: iconColor),
+      title: Text(title),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (value != null) Text(value!, style: TextStyle(color: cs.onSurfaceVariant)),
+          const SizedBox(width: 4),
+          Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+        ],
+      ),
+      onTap: onTap,
+    );
+  }
+}

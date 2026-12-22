@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shown while Skibo starts, before Android 12: the bird on midnight. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/skibo_window"/>
+    <item android:drawable="@drawable/splash_mark" android:gravity="center"
+        android:width="288dp" android:height="288dp"/>
+</layer-list>

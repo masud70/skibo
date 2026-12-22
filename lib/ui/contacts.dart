@@ -1,0 +1,539 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../app_state.dart';
+import '../core/invite.dart';
+import '../core/node.dart';
+import 'chat.dart';
+import 'widgets.dart';
+
+class InviteScreen extends StatelessWidget {
+  final AppState app;
+  const InviteScreen({super.key, required this.app});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('My invite code')),
+      body: FutureBuilder<String>(
+        future: app.node.inviteLink(),
+        builder: (context, snap) {
+          final link = snap.data;
+          if (link == null) return const Center(child: CircularProgressIndicator());
+          if (!kReleaseMode) debugPrint('skibo invite: $link');
+          return ListView(padding: const EdgeInsets.all(24), children: [
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: cs.outlineVariant)),
+                child: QrImageView(data: link, size: 260, backgroundColor: Colors.white,
+                    errorCorrectionLevel: QrErrorCorrectLevel.L),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(app.node.me!.name, textAlign: TextAlign.center,
+                style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Text('Let a friend scan this with their phone camera, or send them the link. '
+                'Anyone with it can add you, so share it only with people you trust.',
+                textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              icon: const Icon(Icons.ios_share),
+              label: const Text('Share invite link'),
+              onPressed: () => app.native.share('Add me on Skibo, the messenger with no servers:\n$link'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(64, 52)),
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy link'),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: link));
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Invite link copied')));
+              },
+            ),
+          ]);
+        },
+      ),
+    );
+  }
+}
+
+class AddContactScreen extends StatefulWidget {
+  final AppState app;
+  final String? initial;
+  const AddContactScreen({super.key, required this.app, this.initial});
+  @override
+  State<AddContactScreen> createState() => _AddContactScreenState();
+}
+
+class _AddContactScreenState extends State<AddContactScreen> {
+  late final _text = TextEditingController(text: widget.initial ?? '');
+  Invite? _inv;
+  String? _err;
+  bool _busy = false;
+  bool get _connecting => _text.text.contains(SkiboNode.connectScheme);
+
+  @override
+  void initState() {
+    super.initState();
+    _parse();
+  }
+
+  void _parse() => setState(() {
+        _inv = Invite.parse(_text.text);
+        _err = _text.text.trim().isNotEmpty && _inv == null && !_connecting
+            ? 'That doesn’t look like a Skibo link.' : null;
+      });
+
+  Future<void> _paste() async {
+    final d = await Clipboard.getData(Clipboard.kTextPlain);
+    if (d?.text != null) {
+      _text.text = d!.text!;
+      _parse();
+    }
+  }
+
+  Future<void> _add() async {
+    setState(() => _busy = true);
+    try {
+      final c = _connecting
+          ? await widget.app.node.applyConnectionLink(_text.text)
+          : await widget.app.node.addFromInvite(_text.text);
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => ChatScreen(app: widget.app, cid: c.id)));
+    } on FormatException catch (e) {
+      setState(() {
+        _err = e.message;
+        _busy = false;
+      });
+    } catch (e) {
+      setState(() {
+        _err = 'Could not add this contact: $e';
+        _busy = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final inv = _inv;
+    return Scaffold(
+      appBar: AppBar(title: Text(_connecting ? 'Reconnect' : 'Add a contact')),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        Text(_connecting
+            ? 'Use this encrypted link to update a contact’s address or finish an invitation you sent. '
+              'Keep both phones in Skibo while they connect.'
+            : 'Paste a Skibo invite or connection link. You can also scan an invite with your phone camera.',
+            style: t.bodyLarge?.copyWith(color: cs.onSurfaceVariant)),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _text,
+          minLines: 3,
+          maxLines: 6,
+          onChanged: (_) => _parse(),
+          decoration: InputDecoration(
+            hintText: 'skibo://add/…',
+            suffixIcon: IconButton(icon: const Icon(Icons.content_paste), tooltip: 'Paste', onPressed: _paste),
+          ),
+        ),
+        if (_err != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_err!, style: TextStyle(color: cs.error))),
+        if (inv != null) ...[
+          const SizedBox(height: 16),
+          Card(
+            child: ListTile(
+              leading: Avatar(name: inv.card.name, seed: inv.card.id),
+              title: Text(inv.card.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Skibo invite'),
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: (inv == null && !_connecting) || _busy ? null : _add,
+          child: Text(_busy ? 'Connecting…' : _connecting ? 'Reconnect' : inv == null ? 'Add' : 'Add ${inv.card.name}'),
+        ),
+        const SizedBox(height: 28),
+        const Divider(),
+        TextButton.icon(
+          icon: const Icon(Icons.qr_code_2),
+          label: const Text('Show my code instead'),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => InviteScreen(app: widget.app))),
+        ),
+      ]),
+    );
+  }
+}
+
+class ContactScreen extends StatefulWidget {
+  final AppState app;
+  final String cid;
+  const ContactScreen({super.key, required this.app, required this.cid});
+  @override
+  State<ContactScreen> createState() => _ContactScreenState();
+}
+
+class _ContactScreenState extends State<ContactScreen> {
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([widget.app, widget.app.changes]),
+        builder: (context, _) => _build(context),
+      );
+
+  Widget _build(BuildContext context) {
+    final app = widget.app;
+    final node = app.node;
+    final c = node.contacts[widget.cid];
+    if (c == null) return const Scaffold();
+    final t = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    final groups = node.safetyNumberWith(widget.cid).split(' ');
+    final since = day(c.added);
+    return Scaffold(
+      appBar: AppBar(),
+      body: ListView(padding: const EdgeInsets.fromLTRB(24, 0, 24, 32), children: [
+        Center(child: Avatar(name: c.name, seed: c.id, size: 104, photo: node.photos[c.id])),
+        const SizedBox(height: 14),
+        Text(c.name, textAlign: TextAlign.center, style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 2),
+        Text(
+            c.blocked
+                ? 'Blocked'
+                : '${c.known ? 'Contact' : 'Added you'} since ${since == 'Today' || since == 'Yesterday' ? since.toLowerCase() : since}',
+            textAlign: TextAlign.center,
+            style: t.bodyMedium?.copyWith(color: c.blocked ? cs.error : cs.onSurfaceVariant)),
+        if (!c.blocked) ...[
+          const SizedBox(height: 20),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            _Action(icon: Icons.chat_bubble_outline, label: 'Message', onTap: () => Navigator.of(context).maybePop()),
+            _Action(icon: Icons.call_outlined, label: 'Voice', onTap: () => _call(false)),
+            _Action(icon: Icons.videocam_outlined, label: 'Video', onTap: () => _call(true)),
+          ]),
+        ],
+        if (!c.known && !c.blocked) ...[
+          const SizedBox(height: 20),
+          RequestCard(app: app, cid: c.id),
+        ],
+        const SizedBox(height: 28),
+        Text('Safety number', style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        Text('Compare these numbers with ${c.name} in person. If they match, nobody is in the middle of your conversation.',
+            style: t.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: cs.surfaceContainer, borderRadius: BorderRadius.circular(16)),
+          child: GridView.count(
+            crossAxisCount: 4,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            childAspectRatio: 2.2,
+            children: [
+              for (final g in groups)
+                Center(child: Text(g, style: const TextStyle(fontFamily: 'monospace', fontSize: 17, letterSpacing: 1))),
+            ],
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Marked as verified'),
+          subtitle: const Text('Turn on after you have compared the numbers'),
+          value: c.verified,
+          onChanged: (v) async {
+            await node.setVerified(widget.cid, v);
+            setState(() {});
+          },
+        ),
+        const SizedBox(height: 12),
+        const Divider(),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.block, color: c.blocked ? null : cs.error),
+          title: Text(c.blocked ? 'Unblock ${c.name}' : 'Block ${c.name}',
+              style: TextStyle(color: c.blocked ? null : cs.error)),
+          subtitle: Text(c.blocked
+              ? 'They can message and call you again'
+              : 'No messages, calls or strands from them. They are not told.'),
+          onTap: () => c.blocked ? app.setBlocked(c.id, false) : confirmBlock(context, app, c.id),
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.delete_outline, color: cs.error),
+          title: Text('Delete contact', style: TextStyle(color: cs.error)),
+          subtitle: const Text('Removes them and your conversation from this phone'),
+          onTap: () async {
+            if (await confirmDelete(context, app, c.id) && context.mounted) {
+              Navigator.of(context).popUntil((r) => r.isFirst);
+            }
+          },
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _call(bool video) async {
+    final err = await widget.app.rtc!.startCall(widget.cid, video: video);
+    if (err != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+  }
+}
+
+class _Action extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const _Action({required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Material(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: SizedBox(
+            width: 92,
+            height: 68,
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, color: cs.primary),
+              const SizedBox(height: 6),
+              Text(label, style: TextStyle(fontSize: 13, color: cs.onSurface)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// For someone who added me with my invite: accept them, or block them.
+class RequestCard extends StatelessWidget {
+  final AppState app;
+  final String cid;
+  const RequestCard({super.key, required this.app, required this.cid});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = app.node.contacts[cid];
+    if (c == null) return const SizedBox.shrink();
+    final cs = Theme.of(context).colorScheme;
+    final held = app.prefs.messagesFrom == Prefs.known, quiet = app.prefs.callsFrom == Prefs.known;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+      decoration: BoxDecoration(color: cs.surfaceContainer, borderRadius: BorderRadius.circular(16)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(Icons.person_add_alt, size: 20, color: cs.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('${c.name} added you with your invite link',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+            held || quiet
+                ? 'Until you accept, ${[if (held) 'their messages don’t notify you', if (quiet) 'their calls don’t ring'].join(' and ')}, '
+                    'and they don’t see your strands.'
+                : 'Accept to share your strands with them. Replying accepts too.',
+            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13.5)),
+        const SizedBox(height: 4),
+        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: cs.error),
+            onPressed: () => confirmBlock(context, app, cid),
+            child: const Text('Block'),
+          ),
+          const SizedBox(width: 4),
+          FilledButton.tonal(
+            style: FilledButton.styleFrom(minimumSize: const Size(64, 40)),
+            onPressed: () => app.accept(cid),
+            child: const Text('Accept'),
+          ),
+        ]),
+      ]),
+    );
+  }
+}
+
+/// The long-press menu for a contact, wherever they are listed.
+Future<void> contactActions(BuildContext context, AppState app, String cid) async {
+  final c = app.node.contacts[cid];
+  if (c == null) return;
+  final pick = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: Avatar(name: c.name, seed: c.id, photo: app.node.photos[c.id], size: 40),
+          title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+        ),
+        const Divider(),
+        if (!c.known && !c.blocked)
+          ListTile(leading: const Icon(Icons.check), title: const Text('Accept'), onTap: () => Navigator.pop(ctx, 'accept')),
+        ListTile(
+            leading: const Icon(Icons.person_outline), title: const Text('View contact'),
+            onTap: () => Navigator.pop(ctx, 'view')),
+        ListTile(
+          leading: const Icon(Icons.block),
+          title: Text(c.blocked ? 'Unblock' : 'Block'),
+          onTap: () => Navigator.pop(ctx, c.blocked ? 'unblock' : 'block'),
+        ),
+        ListTile(
+          leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
+          title: Text('Delete', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+          onTap: () => Navigator.pop(ctx, 'delete'),
+        ),
+      ]),
+    ),
+  );
+  if (!context.mounted) return;
+  switch (pick) {
+    case 'accept':
+      await app.accept(cid);
+    case 'view':
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ContactScreen(app: app, cid: cid)));
+    case 'block':
+      await confirmBlock(context, app, cid);
+    case 'unblock':
+      await app.setBlocked(cid, false);
+    case 'delete':
+      await confirmDelete(context, app, cid);
+  }
+}
+
+Future<bool> confirmBlock(BuildContext context, AppState app, String cid) async {
+  final c = app.node.contacts[cid];
+  if (c == null) return false;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('Block ${c.name}?'),
+      content: Text('${c.name} can no longer reach this phone: no messages, calls or strands, and '
+          'Skibo stops answering their phone. They are not told. You can unblock them in Settings.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Block'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return false;
+  await app.setBlocked(cid, true);
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${c.name} is blocked')));
+  }
+  return true;
+}
+
+Future<bool> confirmDelete(BuildContext context, AppState app, String cid) async {
+  final c = app.node.contacts[cid];
+  if (c == null) return false;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('Delete ${c.name}?'),
+      content: Text('This removes ${c.name} and your whole conversation from this phone. It cannot be undone. '
+          'If they still have your invite link, they can add you again: block them to stop that.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return false;
+  await app.deleteContact(cid);
+  return true;
+}
+
+/// People who added me, waiting for an answer (with "only my contacts").
+class RequestsScreen extends StatelessWidget {
+  final AppState app;
+  const RequestsScreen({super.key, required this.app});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([app, app.changes]),
+        builder: (context, _) {
+          final list = app.node.contacts.values.where(app.isRequest).toList()
+            ..sort((a, b) => b.added.compareTo(a.added));
+          final cs = Theme.of(context).colorScheme;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Message requests')),
+            body: ListView(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                child: Text('These people added you with your invite link. Their messages wait here without '
+                    'notifying you. Accept to move them to Chats.',
+                    style: TextStyle(color: cs.onSurfaceVariant)),
+              ),
+              for (final c in list)
+                ListTile(
+                  leading: Avatar(name: c.name, seed: c.id, photo: app.node.photos[c.id], size: 48),
+                  title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(c.lastText ?? 'No messages yet', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onTap: () => Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => ChatScreen(app: app, cid: c.id))),
+                  onLongPress: () => contactActions(context, app, c.id),
+                ),
+              if (list.isEmpty)
+                const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('No requests'))),
+            ]),
+          );
+        },
+      );
+}
+
+class BlockedScreen extends StatelessWidget {
+  final AppState app;
+  const BlockedScreen({super.key, required this.app});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([app, app.changes]),
+        builder: (context, _) {
+          final list = app.node.contacts.values.where((c) => c.blocked).toList();
+          final cs = Theme.of(context).colorScheme;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Blocked')),
+            body: ListView(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                child: Text('Skibo ignores these people: no messages, calls or strands reach you, and '
+                    'your phone does not answer theirs.',
+                    style: TextStyle(color: cs.onSurfaceVariant)),
+              ),
+              for (final c in list)
+                ListTile(
+                  leading: Avatar(name: c.name, seed: c.id, photo: app.node.photos[c.id], size: 44),
+                  title: Text(c.name),
+                  trailing: TextButton(onPressed: () => app.setBlocked(c.id, false), child: const Text('Unblock')),
+                  onLongPress: () => contactActions(context, app, c.id),
+                ),
+              if (list.isEmpty)
+                const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('Nobody is blocked'))),
+            ]),
+          );
+        },
+      );
+}

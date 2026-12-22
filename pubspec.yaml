@@ -1,0 +1,29 @@
+name: skibo
+description: "Skibo: a private messenger that runs without servers"
+publish_to: 'none'
+
+# Shown in the app under You (kVersion in lib/ui/settings.dart).
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  flutter_webrtc: ^1.8.0
+  cryptography: ^2.9.0
+  crypto: ^3.0.8
+  flutter_secure_storage: ^11.2.0
+  path_provider: ^2.1.7
+  qr_flutter: ^4.1.0
+  image_picker: ^1.2.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

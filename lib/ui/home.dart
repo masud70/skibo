@@ -1,0 +1,303 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../app_state.dart';
+import '../core/node.dart';
+import '../rtc/rtc.dart';
+import 'calls.dart';
+import 'chat.dart';
+import 'contacts.dart';
+import 'network.dart';
+import 'settings.dart';
+import 'strands.dart';
+import 'widgets.dart';
+
+/// Skibo's four tabs: Chats, Strands, Calls and You.
+class HomeScreen extends StatefulWidget {
+  final AppState app;
+  const HomeScreen({super.key, required this.app});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = widget.app;
+    return ListenableBuilder(
+      listenable: Listenable.merge([app, app.changes]),
+      builder: (context, _) {
+        final node = app.node;
+        final unread = node.contacts.values
+            .where((c) => !c.blocked && !app.isRequest(c))
+            .fold<int>(0, (n, c) => n + (c.unread > 0 ? 1 : 0));
+        final fresh = node.strandOwners.any((o) => node.strandsOf(o).any((s) => !node.strandSeen(o, s.id)));
+        final me = node.me!;
+        return Scaffold(
+          body: IndexedStack(
+            index: _tab,
+            children: [
+              ChatsTab(app: app),
+              StrandsTab(app: app),
+              CallsTab(app: app),
+              SettingsScreen(app: app, tab: true),
+            ],
+          ),
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: _tab,
+            onDestinationSelected: (i) => setState(() => _tab = i),
+            destinations: [
+              NavigationDestination(
+                icon: Badge(
+                  isLabelVisible: unread > 0,
+                  label: Text('$unread'),
+                  child: const Icon(Icons.forum_outlined),
+                ),
+                selectedIcon: Badge(
+                  isLabelVisible: unread > 0,
+                  label: Text('$unread'),
+                  child: const Icon(Icons.forum),
+                ),
+                label: 'Chats',
+              ),
+              NavigationDestination(
+                icon: Badge(isLabelVisible: fresh, smallSize: 9, child: const Icon(Icons.web_stories_outlined)),
+                selectedIcon: Badge(isLabelVisible: fresh, smallSize: 9, child: const Icon(Icons.web_stories)),
+                label: 'Strands',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.call_outlined),
+                selectedIcon: Icon(Icons.call),
+                label: 'Calls',
+              ),
+              NavigationDestination(
+                icon: Avatar(name: me.name, seed: me.id, size: 26, photo: node.myPhoto),
+                label: 'You',
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+void push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
+
+class ChatsTab extends StatelessWidget {
+  final AppState app;
+  const ChatsTab({super.key, required this.app});
+
+  @override
+  Widget build(BuildContext context) {
+    final rtc = app.rtc!;
+    return ListenableBuilder(
+      listenable: Listenable.merge([app, app.changes, rtc, app.permissions]),
+      builder: (context, _) {
+        final node = app.node;
+        final all = node.contacts.values.where((c) => !c.blocked).toList()
+          ..sort((a, b) => (b.lastTs == 0 ? b.added : b.lastTs).compareTo(a.lastTs == 0 ? a.added : a.lastTs));
+        final requests = all.where(app.isRequest).toList();
+        final chats = all.where((c) => !app.isRequest(c)).toList();
+        final peers = node.started ? node.dht.peers.length : 0;
+        final cs = Theme.of(context).colorScheme;
+        return Scaffold(
+          appBar: AppBar(
+            // The app icon in its own colours, then the name.
+            title: const Row(
+              children: [
+                ExcludeSemantics(child: SkiboMark(size: 34, tile: true)),
+                SizedBox(width: 12),
+                SkiboWordmark(height: 26),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: peers == 1 ? 'Network: 1 Skibo device' : 'Network: $peers Skibo devices',
+                onPressed: () => push(context, NetworkScreen(app: app)),
+                icon: Semantics(
+                  label: peers == 1 ? 'Network, 1 Skibo device' : 'Network, $peers Skibo devices',
+                  excludeSemantics: true,
+                  child: Badge(
+                    label: Text('$peers'),
+                    backgroundColor: peers > 0 ? cs.primary : cs.error,
+                    textColor: peers > 0 ? cs.onPrimary : cs.onError,
+                    child: const Icon(Icons.hub_outlined),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'My invite code',
+                icon: const Icon(Icons.qr_code_2),
+                onPressed: () => push(context, InviteScreen(app: app)),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+          body: Column(
+            children: [
+              if (app.error != null) MaterialBanner(content: Text(app.error!), actions: const [SizedBox.shrink()]),
+              if (app.permissions.value['notifications'] == false && app.prefs.notificationBanner)
+                MaterialBanner(
+                  leading: Icon(Icons.notifications_off_outlined, color: cs.error),
+                  content: const Text(
+                    "Notifications are off. You won't know when a message or call "
+                    'arrives while Skibo is closed.',
+                  ),
+                  actions: [
+                    TextButton(onPressed: app.hideNotificationBanner, child: const Text('Not now')),
+                    TextButton(onPressed: app.askNotifications, child: const Text('Turn on')),
+                  ],
+                ),
+              Expanded(
+                child: all.isEmpty
+                    ? _Empty(app: app)
+                    : ListView(
+                        padding: const EdgeInsets.only(bottom: 88),
+                        children: [
+                          if (requests.isNotEmpty)
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                              leading: CircleAvatar(
+                                radius: 26,
+                                backgroundColor: cs.secondaryContainer,
+                                child: Icon(Icons.mark_email_unread_outlined, color: cs.onSecondaryContainer),
+                              ),
+                              title: const Text('Message requests', style: TextStyle(fontWeight: FontWeight.w600)),
+                              subtitle: Text(
+                                requests.length == 1
+                                    ? '${requests.first.name} added you'
+                                    : '${requests.length} people added you',
+                              ),
+                              trailing: Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+                              onTap: () => push(context, RequestsScreen(app: app)),
+                            ),
+                          for (final c in chats) ChatTile(app: app, c: c, state: rtc.stateOf(c.id)),
+                        ],
+                      ),
+              ),
+            ],
+          ),
+          floatingActionButton: FloatingActionButton(
+            heroTag: 'add-contact',
+            tooltip: 'Add contact',
+            onPressed: () => push(context, AddContactScreen(app: app)),
+            child: const Icon(Icons.person_add_alt_1),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// One conversation in a list. Long press for more.
+class ChatTile extends StatelessWidget {
+  final AppState app;
+  final Contact c;
+  final LinkState state;
+  const ChatTile({super.key, required this.app, required this.c, required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final node = app.node;
+    final unread = c.unread > 0;
+    final strands = node.strandsOf(c.id);
+    final ring = strands.isEmpty
+        ? StrandRing.none
+        : strands.any((s) => !node.strandSeen(c.id, s.id))
+        ? StrandRing.fresh
+        : StrandRing.seen;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: Semantics(
+        button: strands.isNotEmpty,
+        label: strands.isEmpty ? null : 'View ${c.name}’s strand',
+        onTap: strands.isEmpty ? null : () => push(context, StrandViewer(app: app, owners: [c.id])),
+        excludeSemantics: true,
+        child: GestureDetector(
+          onTap: strands.isEmpty ? null : () => push(context, StrandViewer(app: app, owners: [c.id])),
+          child: Avatar(
+            name: c.name,
+            seed: c.id,
+            photo: node.photos[c.id],
+            ring: ring,
+            online: state == LinkState.online,
+            size: 52,
+          ),
+        ),
+      ),
+      title: Text(
+        c.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600),
+      ),
+      subtitle: Text(
+        c.lastText ?? (c.known ? 'Say hello' : 'Added you with your invite'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: unread ? cs.onSurface : cs.onSurfaceVariant),
+      ),
+      trailing: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text(
+            when(context, c.lastTs),
+            style: TextStyle(fontSize: 12, color: unread ? cs.primary : cs.onSurfaceVariant),
+          ),
+          const SizedBox(height: 4),
+          if (unread)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(color: cs.primary, borderRadius: BorderRadius.circular(10)),
+              child: Text(
+                '${c.unread}',
+                style: TextStyle(color: cs.onPrimary, fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            ),
+        ],
+      ),
+      onTap: () => push(context, ChatScreen(app: app, cid: c.id)),
+      onLongPress: () => contactActions(context, app, c.id),
+    );
+  }
+}
+
+class _Empty extends StatelessWidget {
+  final AppState app;
+  const _Empty({required this.app});
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SkiboMark(size: 76, tile: true),
+            const SizedBox(height: 24),
+            Text('No one here yet', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Text(
+              'Skibo only connects people who invite each other. Show your code to a friend, '
+              'or open an invite link you received.',
+              textAlign: TextAlign.center,
+              style: t.bodyLarge?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              icon: const Icon(Icons.qr_code_2),
+              label: const Text('Show my invite code'),
+              onPressed: () => push(context, InviteScreen(app: app)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

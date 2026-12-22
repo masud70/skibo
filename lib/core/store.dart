@@ -1,0 +1,106 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'bytes.dart';
+import 'crypto.dart';
+
+/// Where secrets live: Android Keystore in the app, memory in tests.
+abstract class Vault {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+}
+
+class MemoryVault implements Vault {
+  final _m = <String, String>{};
+  @override
+  Future<String?> read(String key) async => _m[key];
+  @override
+  Future<void> write(String key, String value) async => _m[key] = value;
+}
+
+/// Everything on disk is encrypted with a random key kept in the [Vault].
+class Store {
+  final Directory dir;
+  late Uint8List _key;
+  final _chains = <String, Future<void>>{};
+
+  Store(this.dir);
+
+  Future<void> open(Vault vault) async {
+    await dir.create(recursive: true);
+    var k = await vault.read('storage_key');
+    if (k == null) {
+      k = b64(randomBytes(32));
+      await vault.write('storage_key', k);
+    }
+    _key = unb64(k);
+  }
+
+  File _f(String name) => File('${dir.path}/$name');
+
+  Future<dynamic> readDoc(String name) async {
+    final f = _f('$name.enc');
+    if (!await f.exists()) return null;
+    try {
+      return jsonDecode(utf8.decode(
+          await Crypto.open(_key, await f.readAsBytes(), ad: utf8b(name))));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Writes are serialized per document and replace the file atomically.
+  Future<void> writeDoc(String name, Object? json) {
+    final prev = _chains[name] ?? Future.value();
+    final next = prev.then((_) async {
+      final data = await Crypto.seal(_key, utf8.encode(jsonEncode(json)), ad: utf8b(name));
+      final tmp = _f('$name.enc.tmp');
+      await tmp.writeAsBytes(data, flush: true);
+      await tmp.rename(_f('$name.enc').path);
+    });
+    _chains[name] = next.catchError((_) {});
+    return next;
+  }
+
+  /// Removes a document, after any write to it still under way.
+  Future<void> deleteDoc(String name) {
+    final prev = _chains[name] ?? Future.value();
+    final next = prev.then((_) async {
+      final f = _f('$name.enc');
+      if (await f.exists()) await f.delete();
+    });
+    _chains[name] = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> append(String log, Map<String, dynamic> json) {
+    final prev = _chains['log:$log'] ?? Future.value();
+    final next = prev.then((_) async {
+      final line = b64(await Crypto.seal(_key, utf8.encode(jsonEncode(json)), ad: utf8b(log)));
+      await _f('$log.log').writeAsString('$line\n', mode: FileMode.append, flush: true);
+    });
+    _chains['log:$log'] = next.catchError((_) {});
+    return next;
+  }
+
+  Future<List<Map<String, dynamic>>> readLog(String log) async {
+    final f = _f('$log.log');
+    if (!await f.exists()) return [];
+    final out = <Map<String, dynamic>>[];
+    for (final line in await f.readAsLines()) {
+      if (line.isEmpty) continue;
+      try {
+        out.add(jsonDecode(utf8.decode(
+            await Crypto.open(_key, unb64(line), ad: utf8b(log)))) as Map<String, dynamic>);
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  Future<void> deleteLog(String log) async {
+    final f = _f('$log.log');
+    if (await f.exists()) await f.delete();
+  }
+}

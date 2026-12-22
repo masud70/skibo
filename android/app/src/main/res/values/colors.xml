@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Midnight, the default look: behind the splash and the Flutter UI, so nothing flashes. -->
+    <color name="skibo_window">#0B1530</color>
+</resources>
