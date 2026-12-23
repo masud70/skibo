@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:skibo_link/google_drive.dart';
+import 'package:skibo_link/skibo_link.dart' show LinkNetwork;
 
 import 'core/backup.dart';
 import 'core/invite.dart';
@@ -97,6 +99,18 @@ class Prefs {
   /// The one-time "back up your chats?" question was shown.
   bool backupAsked;
 
+  /// When two of my contacts cannot reach each other directly, this phone
+  /// passes their sealed packets on (on Wi-Fi, with enough battery).
+  bool helpContacts;
+
+  /// Messages for contacts who cannot be reached may wait, sealed, in the
+  /// user's own Google Drive ([mailboxAccount] says whose).
+  bool mailbox;
+  String mailboxAccount;
+
+  /// The mailbox was turned off, but its files could not be removed yet.
+  bool mailboxLeft;
+
   Prefs({
     this.reachable = true,
     this.previews = true,
@@ -111,6 +125,10 @@ class Prefs {
     this.backupWifiOnly = true,
     this.backupEvery = daily,
     this.backupAsked = false,
+    this.helpContacts = true,
+    this.mailbox = false,
+    this.mailboxAccount = '',
+    this.mailboxLeft = false,
   }) : backupPlaces = backupPlaces ?? [];
 
   Map<String, dynamic> toJson() => {
@@ -120,7 +138,8 @@ class Prefs {
     'msgFrom': messagesFrom, 'callFrom': callsFrom, 'theme': theme, //
     'terms': terms, 'askedBg': askedBackground, 'ring': ringtone, //
     'bkPlaces': [for (final p in backupPlaces) p.toJson()],
-    'bkWifi': backupWifiOnly, 'bkEvery': backupEvery, 'bkAsked': backupAsked,
+    'bkWifi': backupWifiOnly, 'bkEvery': backupEvery, 'bkAsked': backupAsked, //
+    'help': helpContacts, 'box': mailbox, 'boxAcct': mailboxAccount, 'boxLeft': mailboxLeft, //
   };
 
   static Prefs fromJson(Object? j) => j is Map
@@ -138,6 +157,10 @@ class Prefs {
           backupWifiOnly: j['bkWifi'] != false,
           backupEvery: const [daily, weekly, monthly, manual].contains(j['bkEvery']) ? j['bkEvery'] as int : daily,
           backupAsked: j['bkAsked'] == true,
+          helpContacts: j['help'] != false,
+          mailbox: j['box'] == true,
+          mailboxAccount: j['boxAcct'] is String ? j['boxAcct'] as String : '',
+          mailboxLeft: j['boxLeft'] == true,
         )
       : Prefs();
 
@@ -188,18 +211,20 @@ class AppState extends ChangeNotifier {
   AppState._(this.node) {
     node.events.listen(_onEvent);
     native.links.listen(_onLink);
-    native.networkChanges.listen((_) => _onNetworkChange());
+    native.networkChanges.listen(_onNetworkChange);
     native.opens.listen(_onOpen);
     native.callActions.listen(_onCallAction);
     native.replies.listen(_onReply);
     native.reads.listen(_onRead);
+    native.wakes.listen((_) => unawaited(_onWake()));
   }
 
   /// An app around [node] and [rtc] that are already running.
   @visibleForTesting
-  factory AppState.running(SkiboNode node, Rtc rtc) {
+  factory AppState.running(SkiboNode node, Rtc rtc, {GoogleDrive Function(AppState app)? drive}) {
     final app = AppState._(node)..rtc = rtc;
     app._wireRtc(rtc);
+    if (drive != null) app._startMailbox(drive(app));
     return app;
   }
 
@@ -279,7 +304,6 @@ class AppState extends ChangeNotifier {
   Future<void> deleteContact(String cid) async {
     _notifyTimers.remove(cid)?.cancel();
     _notified.remove(cid);
-    rtc?.disconnect(cid);
     await node.deleteContact(cid);
     await native.forget(cid);
     notifyListeners();
@@ -325,26 +349,168 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// I looked at a contact's strand: tell them, the first time.
+  /// I looked at a strand.
   Future<void> viewStrand(String owner, String id) async {
-    if (owner.isEmpty) return;
-    if (await node.markStrandSeen(owner, id)) rtc?.strandSeen(owner, id);
+    if (owner.isNotEmpty) await node.markStrandSeen(owner, id);
   }
 
   Future<void> _startNetwork() async {
     await native.multicastLock();
+    node.link.helpContacts = prefs.helpContacts;
+    await refreshPhone();
     try {
       await node.start();
     } catch (e) {
       error = 'Skibo could not open its network port: $e';
     }
-    final r = rtc = Rtc(node)..start();
+    _startMailbox(GoogleDrive(owner: node.me!.id, token: mailboxToken, onTrouble: mailboxTold));
+    final r = rtc = Rtc(node);
     _wireRtc(r);
+    r.start();
+    await node.link.setForeground(foreground);
+    // How full the battery is: a phone running low helps nobody else.
+    _phoneTimer ??= Timer.periodic(const Duration(minutes: 2), (_) => unawaited(refreshPhone()));
     await native.reachable(prefs.reachable);
     await native.setRingtone(prefs.ringtone);
     // The daily backup: looked at every half hour, and a minute after start.
-    _backupTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(autoBackup()));
+    _backupTimer ??= Timer.periodic(const Duration(minutes: 30), (_) {
+      unawaited(autoBackup());
+      unawaited(tidyMailbox());
+    });
     _backupSoon ??= Timer(const Duration(minutes: 1), () => unawaited(autoBackup()));
+  }
+
+  // ----------------------------------------------------------------- mailbox
+
+  GoogleDrive? _drive;
+
+  /// Why my Google Drive takes nothing at the moment. Null: it works.
+  DriveTrouble? mailboxTrouble;
+
+  /// It is being turned on or off.
+  bool mailboxBusy = false;
+
+  /// Contacts' files are read in any case: that needs no Google account.
+  void _startMailbox(GoogleDrive drive) {
+    _drive = drive;
+    node.link.useDrive(drive, on: prefs.mailbox);
+    unawaited(tidyMailbox());
+  }
+
+  String? _token;
+  DateTime _tokenAt = DateTime(0);
+
+  /// What [GoogleDrive] signs its requests with. Asks the user nothing.
+  @visibleForTesting
+  Future<String?> mailboxToken({String? bad}) async {
+    final had = _token;
+    if (had != null && bad != had && DateTime.now().difference(_tokenAt) < const Duration(minutes: 50)) return had;
+    final account = prefs.mailboxAccount;
+    final r = await native.driveToken(account: account.isEmpty ? null : account, bad: bad);
+    _token = r.token;
+    _tokenAt = DateTime.now();
+    if (r.token == null && r.error != 'ask') throw DriveException(_troubleOf(r.error), r.error);
+    return r.token;
+  }
+
+  static DriveTrouble _troubleOf(String error) => switch (error) {
+    'unregistered' => DriveTrouble.setup,
+    'offline' || 'failed' => DriveTrouble.unreachable,
+    _ => DriveTrouble.signIn,
+  };
+
+  @visibleForTesting
+  void mailboxTold(DriveTrouble? why) {
+    if (why == mailboxTrouble) return;
+    mailboxTrouble = why;
+    notifyListeners();
+  }
+
+  /// Lets messages wait in the user's Google Drive, or signs in again. Null
+  /// once it works, else why not, in words for the user ('' if they only
+  /// changed their mind).
+  Future<String?> turnOnMailbox() async {
+    final d = _drive;
+    if (d == null || mailboxBusy) return '';
+    mailboxBusy = true;
+    notifyListeners();
+    final again = prefs.mailbox && prefs.mailboxAccount.isNotEmpty;
+    try {
+      final r = await native.driveToken(ask: true, account: again ? prefs.mailboxAccount : null);
+      if (r.token == null) return _whyNoMailbox(r.error, r.code);
+      _token = r.token;
+      _tokenAt = DateTime.now();
+      if (!again) {
+        prefs.mailboxAccount = await d.account() ?? '';
+        await d.clear(); // what an earlier installation may have left
+      }
+      await d.check();
+      prefs
+        ..mailbox = true
+        ..mailboxLeft = false;
+      mailboxTrouble = null;
+      node.link.useDrive(d, on: true);
+      return null;
+    } on DriveException catch (e) {
+      node.log?.call('$e');
+      return _whyNoMailbox(e.why.name);
+    } finally {
+      mailboxBusy = false;
+      notifyListeners();
+      await _savePrefs();
+    }
+  }
+
+  static String _whyNoMailbox(String why, [String code = '']) => switch (why) {
+    'cancelled' => '',
+    'unregistered' || 'setup' => 'Google doesn’t know this app yet. Its maker has to register it with Google first.',
+    'missing' => 'This needs Google Play services, which this phone doesn’t have.',
+    'offline' || 'unreachable' => 'Google can’t be reached just now. Try again later.',
+    'full' => 'This Google Drive is full.',
+    'sharing' => 'This Google account can’t share files by link. Try another account.',
+    'signIn' || 'ask' => 'Skibo needs your permission to keep its files in your Drive.',
+    _ => 'Google said no${code.isEmpty ? '' : ' ($code)'}. Try again later.',
+  };
+
+  /// Nothing waits in Drive any more, and what lies there goes, along with
+  /// Skibo's permission.
+  Future<void> turnOffMailbox() async {
+    if (mailboxBusy) return;
+    prefs
+      ..mailbox = false
+      ..mailboxLeft = true;
+    mailboxTrouble = null;
+    node.link.useDrive(_drive, on: false);
+    mailboxBusy = true;
+    notifyListeners();
+    await _savePrefs();
+    await tidyMailbox();
+    mailboxBusy = false;
+    notifyListeners();
+  }
+
+  /// Removes the files of a mailbox that was turned off. Without a way to
+  /// Google, again in half an hour.
+  @visibleForTesting
+  Future<void> tidyMailbox() async {
+    final d = _drive;
+    if (d == null || prefs.mailbox || !prefs.mailboxLeft) return;
+    try {
+      await d.clear();
+    } on DriveException catch (e) {
+      node.log?.call('the mailbox is still there: $e');
+      // Without the permission there is nothing more to be done.
+      if (e.why != DriveTrouble.signIn) return;
+    }
+    if (prefs.mailbox) return; // turned on again meanwhile
+    if (prefs.mailboxAccount.isNotEmpty) await native.driveRevoke(prefs.mailboxAccount);
+    _token = null;
+    prefs
+      ..mailboxLeft = false
+      ..mailboxAccount = '';
+    mailboxTrouble = null;
+    notifyListeners();
+    await _savePrefs();
   }
 
   // ------------------------------------------------------------------ backup
@@ -543,6 +709,13 @@ class AppState extends ChangeNotifier {
     await native.reachable(on);
   }
 
+  /// See [Prefs.helpContacts].
+  Future<void> setHelpContacts(bool on) async {
+    prefs.helpContacts = node.link.helpContacts = on;
+    notifyListeners();
+    await _savePrefs();
+  }
+
   Future<void> setPreviews(bool on) async {
     prefs.previews = on;
     notifyListeners();
@@ -640,8 +813,9 @@ class AppState extends ChangeNotifier {
           unawaited(native.hideCall());
         }
         unawaited(refreshPermissions());
-        unawaited(lookAround());
+        unawaited(_inFront(true));
       case AppLifecycleState.hidden || AppLifecycleState.paused:
+        unawaited(_inFront(false));
         final s = _call;
         if (s != null && _phase == 'ringing' && !_callShown) {
           _callShown = true;
@@ -654,43 +828,90 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Back in the foreground: networks may have changed, so look around again.
-  Future<void> lookAround() async {
-    if (rtc == null || !node.networkStarted) return;
-    await node.dht.ensureOpen();
-    final joining = node.rejoin();
-    rtc?.kick();
-    await joining;
-    rtc?.refreshAddresses();
+  /// On screen, Skibo looks for contacts more often, and keeps more links open.
+  Future<void> _inFront(bool on) async {
+    if (rtc == null) return;
+    if (on) await refreshPhone();
+    await node.link.setForeground(on);
   }
 
-  Timer? _netSettle;
+  /// The phone woke up for a moment: did someone ring?
+  Future<void> _onWake() async {
+    try {
+      if (rtc != null) await node.link.wake().timeout(const Duration(seconds: 20));
+    } catch (_) {
+      // No network just now. There is a next time.
+    } finally {
+      await native.awake();
+    }
+  }
 
-  /// Wi-Fi to mobile data (or back): addresses changed, so old paths are dead.
-  /// Wait for the new network to settle, then rejoin and reconnect.
-  void _onNetworkChange() {
+  /// Looks now whether someone rang, whatever the rhythm (the refresh button).
+  Future<void> lookAround() async {
+    if (rtc == null) return;
+    await refreshPhone();
+    await node.link.look();
+  }
+
+  /// How this network carries IPv6: see [PhoneState.v6].
+  String ipv6 = 'unknown';
+
+  /// This phone is on Wi-Fi, not on mobile data.
+  bool onWifi = false;
+
+  /// Android switched IPv6 off on this Wi-Fi after a router hiccup, and keeps
+  /// it off until Wi-Fi reconnects. Phones on other networks can't reach this
+  /// one meanwhile: it can't send IPv6, and IPv4 can't get past both routers.
+  bool get ipv6Lost => ipv6 == 'lost';
+
+  Timer? _phoneTimer;
+
+  /// Tells the links which network this phone is on and how its battery is.
+  /// [moved]: it is another network than before, or connected anew.
+  Future<void> refreshPhone({bool moved = false}) async {
+    final s = await native.phoneState();
+    node.link.setPower(percent: s.battery, charging: s.charging);
+    if (s.v6 != ipv6 || s.wifi != onWifi) {
+      ipv6 = s.v6;
+      onWifi = s.wifi;
+      node.log?.call('this network: ${s.wifi ? 'Wi-Fi' : 'mobile data'}, IPv6 ${s.v6}');
+      notifyListeners();
+    }
+    await node.link.setNetwork(LinkNetwork(wifi: s.wifi, interface: s.interface, stable: s.stable), changed: moved);
+  }
+
+  /// Opens the Wi-Fi switch: turning Wi-Fi off and on brings IPv6 back.
+  Future<void> openWifi() => native.openWifi();
+
+  Timer? _netSettle;
+  NetworkChange? _pendingChange;
+
+  /// Android may announce the interface, routes and addresses separately.
+  /// A passive address update must never replace a pending full rejoin.
+  void _onNetworkChange(NetworkChange change) {
+    if (rtc == null) return;
+    if (_pendingChange == NetworkChange.route && change == NetworkChange.addresses) return;
+    _pendingChange = change;
     _netSettle?.cancel();
-    _netSettle = Timer(const Duration(seconds: 2), () async {
-      node.log?.call('network changed');
-      if (rtc == null || !node.networkStarted) return;
-      await node.dht.ensureOpen();
-      final joining = node.rejoin(networkChanged: true);
-      rtc?.kick(fresh: true);
-      await joining;
-      rtc?.refreshAddresses();
+    final route = change == NetworkChange.route;
+    _netSettle = Timer(Duration(milliseconds: route ? 1000 : 250), () async {
+      _pendingChange = null;
+      if (route) node.log?.call('network changed');
+      await refreshPhone(moved: route);
     });
   }
 
   // ------------------------------------------------------------------ messages
 
   /// ChatScreen reports itself, so the chat on screen does not also notify.
+  /// Its contact comes first for a link, too.
   void enterChat(String cid) {
-    _openChat = cid;
+    node.link.openChat = _openChat = cid;
     if (_chatVisible) _seen(cid);
   }
 
   void leaveChat(String cid) {
-    if (_openChat == cid) _openChat = null;
+    if (_openChat == cid) node.link.openChat = _openChat = null;
   }
 
   /// Something changed in the chat on screen. It counts as read only if the
@@ -751,8 +972,6 @@ class AppState extends ChangeNotifier {
     _notified.remove(cid);
     await node.sendText(cid, t);
     await node.markRead(cid);
-    final rtc = this.rtc;
-    if (rtc != null && !rtc.isOnline(cid)) unawaited(rtc.connect(cid));
   }
 
   void _onRead(String cid) {

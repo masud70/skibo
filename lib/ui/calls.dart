@@ -11,28 +11,17 @@ class CallsTab extends StatelessWidget {
   final AppState app;
   const CallsTab({super.key, required this.app});
 
-  Future<List<(String, Msg)>> _load() async {
-    final node = app.node;
-    final calls = <(String, Msg)>[];
-    for (final c in node.contacts.values.where((c) => !c.blocked).toList()) {
-      for (final m in await node.messages(c.id)) {
-        if (m.kind == 'call') calls.add((c.id, m));
-      }
-    }
-    calls.sort((a, b) => b.$2.ts.compareTo(a.$2.ts));
-    return calls;
-  }
-
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Calls', style: TextStyle(fontWeight: FontWeight.w800))),
         body: ListenableBuilder(
-          listenable: Listenable.merge([app, app.changes]),
+          listenable: Listenable.merge([app, app.changes, app.rtc]),
           builder: (context, _) => FutureBuilder<List<(String, Msg)>>(
-            future: _load(),
+            future: app.node.calls(),
             builder: (context, snap) {
-              final calls = snap.data;
-              if (calls == null) return const SizedBox.shrink();
+              final all = snap.data;
+              if (all == null) return const SizedBox.shrink();
+              final calls = [for (final e in all) if (app.node.contacts[e.$1]?.blocked == false) e];
               if (calls.isEmpty) return const _NoCalls();
               return ListView.builder(
                 padding: const EdgeInsets.only(bottom: 24),
@@ -94,13 +83,17 @@ class _CallTile extends StatelessWidget {
       ]),
       trailing: IconButton(
         tooltip: m.video ? 'Video call ${c.name}' : 'Call ${c.name}',
-        icon: Icon(m.video ? Icons.videocam_outlined : Icons.call_outlined, color: cs.primary),
-        onPressed: () async {
-          final err = await app.rtc!.startCall(cid, video: m.video);
-          if (err != null && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
-          }
-        },
+        icon: Icon(m.video ? Icons.videocam_outlined : Icons.call_outlined),
+        color: cs.primary,
+        // Grey while no call can get through.
+        onPressed: !(app.rtc?.status(cid).canCall ?? false)
+            ? null
+            : () async {
+                final err = await app.rtc!.startCall(cid, video: m.video);
+                if (err != null && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                }
+              },
       ),
       onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatScreen(app: app, cid: cid))),
     );

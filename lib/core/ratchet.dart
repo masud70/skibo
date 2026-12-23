@@ -1,8 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'bytes.dart';
-import 'crypto.dart';
+import 'package:skibo_link/core.dart';
 
 /// Double Ratchet (Signal's design) with one Skibo-specific change: a
 /// "dual start", so either side can send first with no key server.

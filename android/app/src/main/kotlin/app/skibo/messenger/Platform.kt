@@ -10,21 +10,26 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.system.OsConstants
 import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.net.Inet6Address
 
 /**
  * Everything Skibo needs from Android, on one channel ("skibo/platform"):
@@ -43,6 +48,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     private var lock: WifiManager.MulticastLock? = null
     private var permissionReply: MethodChannel.Result? = null
     private var batteryReply: MethodChannel.Result? = null
+    private val drive = Drive(context)
     /** A call brought Skibo over a locked screen. */
     private var overLock = false
     val notes = Notes(context)
@@ -103,6 +109,18 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "multicastLock" -> result.success(multicastLock())
+            "phoneState" -> result.success(phoneState())
+            "awake" -> {
+                WakeUp.done()
+                result.success(null)
+            }
+            "openWifi" -> {
+                // Android 10 and later let no app turn Wi-Fi off and on; this
+                // panel puts the switch one tap away.
+                val panel = if (Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_WIFI) else null
+                openSettings(panel ?: Intent(Settings.ACTION_WIFI_SETTINGS), Intent(Settings.ACTION_WIFI_SETTINGS))
+                result.success(null)
+            }
             "share" -> {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -246,6 +264,9 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "unmetered" -> result.success(unmetered())
+            "driveToken" -> drive.token(activity, args["account"] as? String, args["bad"] as? String,
+                args["ask"] == true) { result.success(it) }
+            "driveRevoke" -> drive.revoke(call.arguments as String) { result.success(null) }
             "requestNotifications" -> requestNotifications(result)
             "requestBattery" -> requestBattery(result)
             "openNotificationSettings" -> {
@@ -338,6 +359,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
 
     fun onActivityResult(code: Int, ok: Boolean, data: Intent?) {
         when (code) {
+            Drive.REQUEST -> drive.onResult(data)
             REQUEST_BATTERY -> {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                 batteryReply?.success(pm.isIgnoringBatteryOptimizations(context.packageName))
@@ -492,18 +514,64 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
-    private fun openSettings(intent: Intent) {
+    private fun openSettings(intent: Intent, fallback: Intent? = null) {
         try {
             val a = activity
             if (a != null) a.startActivity(intent)
             else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
             try {
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                context.startActivity((fallback ?: Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (_: Exception) {
             }
         }
+    }
+
+    /**
+     * What connections to other phones depend on: the network in use, and the
+     * battery (a phone running low passes nothing on for others).
+     *
+     * "v6" says whether this network carries IPv6 out to the internet: "ok",
+     * "none" (it has no IPv6 at all), or "lost": the phone holds global IPv6
+     * addresses but no IPv6 default route. Android does that on Wi-Fi after
+     * the router misses a reachability check ("loss of IPv6 default router")
+     * and keeps it that way until Wi-Fi reconnects.
+     *
+     * "stable" are the IPv6 addresses that stay for days. Android also makes
+     * temporary ones, a new one every day, which are no good for a note that
+     * says where this phone is.
+     */
+    private fun phoneState(): Map<String, Any?> {
+        val battery = context.getSystemService(BatteryManager::class.java)
+        val state = mutableMapOf<String, Any?>(
+            "v6" to "unknown",
+            "wifi" to false,
+            "battery" to (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } ?: 100),
+            "charging" to battery.isCharging,
+        )
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val net = cm?.activeNetwork
+        val lp = net?.let { cm.getLinkProperties(it) }
+        val caps = net?.let { cm.getNetworkCapabilities(it) }
+        if (lp == null || caps == null) return state
+        val global = lp.linkAddresses.filter {
+            val a = it.address
+            a is Inet6Address && (a.address[0].toInt() and 0xE0) == 0x20
+        }
+        val passing = OsConstants.IFA_F_TEMPORARY or OsConstants.IFA_F_DEPRECATED or OsConstants.IFA_F_TENTATIVE
+        val route = lp.routes.any { it.isDefaultRoute && it.destination.address is Inet6Address }
+        state["v6"] = when {
+            route -> "ok"
+            global.isNotEmpty() -> "lost"
+            else -> "none"
+        }
+        state["wifi"] = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        // A VPN's own addresses are of no use to anyone else.
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) state["interface"] = lp.interfaceName
+        state["stable"] = global.filter { it.flags and passing == 0 }.mapNotNull { it.address.hostAddress }
+        return state
     }
 
     /** A call may be answered from the lock screen, and only then. */
@@ -529,25 +597,62 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         false
     }
 
-    /** Tells Dart when the default network changes, so Skibo rejoins at once.
-     *  Android first reports the network Skibo started on: that is no change. */
+    /** The default network can keep its ID while acquiring new addresses or
+     *  routes. Ignore unrelated changes such as DNS and signal strength. */
     private fun watchNetwork() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        fun routeOf(p: LinkProperties) = Triple(
+            p.interfaceName, p.linkAddresses.map { it.address to it.prefixLength }.toSet(), p.routes.toSet()
+        )
         try {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                private var current: Network? = null
-                private var reported = false
+                // Skip an initial replay of the current network, but handle
+                // the first network after Skibo was started offline.
+                private var current = cm.activeNetwork
+                private var route = current?.let { cm.getLinkProperties(it) }?.let(::routeOf)
+                private var blocked = false
 
                 override fun onAvailable(network: Network) {
                     if (network == current) return
                     current = network
-                    if (reported) invoke("network")
-                    reported = true
+                    route = null
+                    blocked = false
+                    invoke("network")
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (network != current) return
+                    val next = routeOf(linkProperties)
+                    if (next != route) invoke("network")
+                    route = next
+                }
+
+                override fun onBlockedStatusChanged(network: Network, isBlocked: Boolean) {
+                    if (network != current) return
+                    if (blocked && !isBlocked) invoke("network")
+                    blocked = isBlocked
                 }
 
                 override fun onLost(network: Network) {
                     if (network == current) current = null
                 }
+            })
+        } catch (_: Exception) {
+        }
+
+        // A cellular address may appear while a Wi-Fi chat is still open.
+        // Share it over that link before the handover. This passive callback
+        // never requests mobile data or binds traffic to a particular SIM.
+        try {
+            val mobile = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(mobile, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = invoke("addresses")
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    invoke("addresses")
+                override fun onLost(network: Network) = invoke("addresses")
             })
         } catch (_: Exception) {
         }

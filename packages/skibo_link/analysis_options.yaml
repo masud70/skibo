@@ -1,0 +1,10 @@
+include: package:flutter_lints/flutter.yaml
+
+formatter:
+  # The code is written with lines up to about 120 characters.
+  page_width: 120
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**

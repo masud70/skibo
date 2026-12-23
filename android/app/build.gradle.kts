@@ -81,4 +81,6 @@ flutter {
 dependencies {
     // NotificationCompat: message, call and ongoing-call notifications.
     implementation("androidx.core:core:1.16.0")
+    // Google's own sign-in, for the mailbox in the user's Google Drive (Drive.kt).
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
 }

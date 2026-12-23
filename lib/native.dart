@@ -2,16 +2,50 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+/// A route change needs a fresh connection attempt. A secondary interface
+/// change only needs a new address list sent over existing links.
+enum NetworkChange { route, addresses }
+
+/// How this phone stands right now, as far as connections depend on it.
+class PhoneState {
+  /// Whether this network carries IPv6 to the internet: 'ok', 'none' (no
+  /// IPv6 here), 'lost' (Android switched it off after a router hiccup,
+  /// until Wi-Fi reconnects) or 'unknown'.
+  final String v6;
+
+  /// On Wi-Fi or Ethernet, not mobile data.
+  final bool wifi;
+
+  /// The network interface in use ('wlan0'), and its IPv6 addresses that
+  /// stay the same for days.
+  final String? interface;
+  final List<String> stable;
+
+  /// The battery, in percent, and whether it is charging.
+  final int battery;
+  final bool charging;
+
+  const PhoneState({
+    this.v6 = 'unknown',
+    this.wifi = false,
+    this.interface,
+    this.stable = const [],
+    this.battery = 100,
+    this.charging = false,
+  });
+}
+
 /// What Skibo needs from Android itself (android/.../Platform.kt): links,
 /// network changes, notifications, ringing, and staying reachable.
 class Native {
   static const _ch = MethodChannel('skibo/platform');
   final _links = StreamController<String>.broadcast();
-  final _network = StreamController<void>.broadcast();
+  final _network = StreamController<NetworkChange>.broadcast();
   final _opens = StreamController<String>.broadcast();
   final _calls = StreamController<String>.broadcast();
   final _replies = StreamController<(String, String)>.broadcast();
   final _reads = StreamController<String>.broadcast();
+  final _wakes = StreamController<void>.broadcast();
 
   Native() {
     _ch.setMethodCallHandler((call) async {
@@ -20,7 +54,9 @@ class Native {
         case 'link' when a is String:
           _links.add(a);
         case 'network':
-          _network.add(null);
+          _network.add(NetworkChange.route);
+        case 'addresses':
+          _network.add(NetworkChange.addresses);
         case 'open' when a is String:
           _opens.add(a);
         case 'call' when a is String:
@@ -29,6 +65,8 @@ class Native {
           _replies.add((a['cid'] as String, a['text'] as String));
         case 'read' when a is String:
           _reads.add(a);
+        case 'wake':
+          _wakes.add(null);
       }
     });
   }
@@ -36,8 +74,7 @@ class Native {
   /// Invite and connection links from a QR scan, a browser or a share.
   Stream<String> get links => _links.stream;
 
-  /// The phone moved to another network (or got one back).
-  Stream<void> get networkChanges => _network.stream;
+  Stream<NetworkChange> get networkChanges => _network.stream;
 
   /// A notification was tapped: open this chat ('' for none).
   Stream<String> get opens => _opens.stream;
@@ -50,6 +87,11 @@ class Native {
 
   /// "Mark as read" on a message notification.
   Stream<String> get reads => _reads.stream;
+
+  /// Every quarter of an hour while the phone sleeps: time to look whether
+  /// someone rang. Android waits for [awake], at most half a minute.
+  Stream<void> get wakes => _wakes.stream;
+  Future<void> awake() => _invoke('awake');
 
   Future<T?> _invoke<T>(String method, [Object? args]) async {
     try {
@@ -67,6 +109,21 @@ class Native {
   /// Android drops Wi-Fi multicast unless an app holds this lock; Skibo needs
   /// it to find other Skibo phones on the same network.
   Future<void> multicastLock() => _invoke('multicastLock');
+
+  Future<PhoneState> phoneState() async {
+    final r = await _invoke<Map>('phoneState') ?? const {};
+    return PhoneState(
+      v6: r['v6'] as String? ?? 'unknown',
+      wifi: r['wifi'] == true,
+      interface: r['interface'] as String?,
+      stable: [...(r['stable'] as List? ?? const []).whereType<String>()],
+      battery: r['battery'] as int? ?? 100,
+      charging: r['charging'] == true,
+    );
+  }
+
+  /// The Wi-Fi switch (a panel over Skibo where Android has one).
+  Future<void> openWifi() => _invoke('openWifi');
 
   Future<void> share(String text) => _invoke('share', text);
 
@@ -190,4 +247,27 @@ class Native {
   Future<bool> unmetered() async => await _invoke<bool>('unmetered') ?? false;
 
   Future<void> openFullScreenSettings() => _invoke('openFullScreenSettings');
+
+  /// Google's permission to keep files in the user's own Drive: a token that
+  /// lasts an hour, or why there is none. That is 'ask' (the user has to say
+  /// yes first), 'cancelled', 'unregistered' (Google does not know this app),
+  /// 'missing' (no Google on this phone), 'offline' or 'failed'.
+  ///
+  /// [bad]: a token Google no longer takes. With [ask], the user is asked if
+  /// need be, and chooses the account unless [account] says which.
+  Future<({String? token, String error, String code})> driveToken({
+    String? account,
+    String? bad,
+    bool ask = false,
+  }) async {
+    final r = await _invoke<Map>('driveToken', {'account': account, 'bad': bad, 'ask': ask});
+    return (
+      token: r?['token'] as String?,
+      error: r?['error'] as String? ?? (r == null ? 'missing' : ''),
+      code: r?['code'] as String? ?? '',
+    );
+  }
+
+  /// Gives that permission back.
+  Future<void> driveRevoke(String account) => _invoke('driveRevoke', account);
 }

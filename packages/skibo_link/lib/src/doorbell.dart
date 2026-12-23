@@ -7,9 +7,9 @@ import 'crypto.dart';
 /// Unlinkable rotating doorbells.
 ///
 /// Each user has a secret doorbell seed that only their contacts know. Every
-/// 10 minutes it derives a new 20-byte DHT key. Devices storing a ring see a
-/// random key, a sealed blob from an anonymous ephemeral key, and nothing
-/// else: they can't tell whose doorbell it is, or who is ringing.
+/// 10 minutes it derives a new 20-byte key. A home device that keeps a ring
+/// sees a random key, a sealed blob from an anonymous ephemeral key, and
+/// nothing else: it can't tell whose doorbell it is, or who is ringing.
 const doorbellEpochSeconds = 600;
 const ringMaxAge = Duration(minutes: 10);
 const _chunk = 700;
@@ -35,8 +35,8 @@ class Ring {
   String get type => msg['t'] as String? ?? '';
 }
 
-/// Seals [msg] to the recipient and splits it into DHT-sized chunks.
-/// Each chunk is (vid, bytes).
+/// Seals [msg] to the recipient and splits it into chunks that fit into one
+/// packet each: (ID, bytes).
 Future<List<(String, Uint8List)>> buildRing({
   required Uint8List myEdSeed,
   required Uint8List myEd,

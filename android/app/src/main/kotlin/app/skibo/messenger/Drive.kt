@@ -1,0 +1,129 @@
+package app.skibo.messenger
+
+import android.accounts.Account
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+
+/**
+ * Google's permission to keep files in the user's own Drive, for the mailbox.
+ * Google Play services ask the user and hand out tokens that last an hour;
+ * Skibo never sees a password. The permission covers only the files Skibo
+ * makes itself.
+ *
+ * Google knows an app by its package name and signing certificate. Its maker
+ * enters both in the Google Cloud Console once (docs/google-drive.md), so no
+ * key or ID is in here.
+ */
+class Drive(private val context: Context) {
+    private var waiting: ((Map<String, String>) -> Unit)? = null
+
+    /**
+     * Answers with a "token", or with an "error": "ask" (the user has to say
+     * yes first), "cancelled", "unregistered" (Google does not know this app),
+     * "missing" (no Google on this phone), "offline" or "failed".
+     *
+     * [bad] is a token Google no longer takes. With [ask], the user may be asked.
+     */
+    fun token(activity: Activity?, account: String?, bad: String?, ask: Boolean, done: (Map<String, String>) -> Unit) {
+        if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS) {
+            return done(error("missing"))
+        }
+        if (bad == null) return authorize(activity, account, ask, done)
+        Identity.getAuthorizationClient(context).clearToken(ClearTokenRequest.builder().setToken(bad).build())
+            .addOnCompleteListener { authorize(activity, account, ask, done) }
+    }
+
+    private fun authorize(activity: Activity?, account: String?, ask: Boolean, done: (Map<String, String>) -> Unit) {
+        val request = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(SCOPE)))
+        if (account != null) request.setAccount(Account(account, "com.google"))
+        // Someone with two Google accounts chooses which one.
+        else if (ask) request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+        val client = if (activity != null) Identity.getAuthorizationClient(activity) else Identity.getAuthorizationClient(context)
+        client.authorize(request.build())
+            .addOnSuccessListener { r ->
+                val question = r.pendingIntent
+                when {
+                    question == null -> done(reply(r))
+                    !ask || activity == null -> done(error("ask"))
+                    else -> {
+                        waiting?.invoke(error("cancelled"))
+                        waiting = done
+                        try {
+                            @Suppress("DEPRECATION")
+                            activity.startIntentSenderForResult(question.intentSender, REQUEST, null, 0, 0, 0)
+                        } catch (e: Exception) {
+                            waiting = null
+                            done(reason(e))
+                        }
+                    }
+                }
+            }
+            .addOnFailureListener { done(reason(it)) }
+    }
+
+    /** The user answered Google's question. */
+    fun onResult(data: Intent?) {
+        val done = waiting.also { waiting = null } ?: return
+        if (data == null) return done(error("cancelled"))
+        done(
+            try {
+                reply(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data))
+            } catch (e: Exception) {
+                reason(e)
+            }
+        )
+    }
+
+    /** Gives the permission back: Google then no longer lists Skibo. */
+    fun revoke(account: String, done: () -> Unit) {
+        val request = RevokeAccessRequest.builder()
+            .setAccount(Account(account, "com.google"))
+            .setScopes(listOf(Scope(SCOPE)))
+            .build()
+        Identity.getAuthorizationClient(context).revokeAccess(request).addOnCompleteListener { done() }
+    }
+
+    private fun reply(r: AuthorizationResult): Map<String, String> {
+        val token = r.accessToken
+        return when {
+            // The box for Drive was left empty.
+            SCOPE !in r.grantedScopes -> error("cancelled")
+            token == null -> error("failed")
+            else -> mapOf("token" to token)
+        }
+    }
+
+    private fun reason(e: Exception): Map<String, String> {
+        val code = (e as? ApiException)?.statusCode
+        // Google puts a number of its own in brackets: [28444] stands for an
+        // app that is not set up in the Cloud Console.
+        val more = Regex("\\[(\\d+)]").find(e.message.orEmpty())?.groupValues?.get(1)
+        Log.w("Skibo", "Google Drive: ${e.javaClass.simpleName} $code ${more ?: ""}")
+        val why = when {
+            code == CommonStatusCodes.DEVELOPER_ERROR || more == "28444" -> "unregistered"
+            code == CommonStatusCodes.NETWORK_ERROR || code == CommonStatusCodes.TIMEOUT -> "offline"
+            code == CommonStatusCodes.CANCELED -> "cancelled"
+            else -> "failed"
+        }
+        return error(why) + mapOf("code" to listOfNotNull(code, more).joinToString("/"))
+    }
+
+    private fun error(why: String) = mapOf("error" to why)
+
+    companion object {
+        const val REQUEST = 7305
+        private const val SCOPE = "https://www.googleapis.com/auth/drive.file"
+    }
+}

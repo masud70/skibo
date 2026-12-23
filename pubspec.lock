@@ -589,6 +589,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.1"
+  skibo_link:
+    dependency: "direct main"
+    description:
+      path: "packages/skibo_link"
+      relative: true
+    source: path
+    version: "2.0.0"
   sky_engine:
     dependency: transitive
     description: flutter

@@ -6,11 +6,21 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../app_state.dart';
 import '../core/invite.dart';
 import 'chat.dart';
+import 'status.dart';
 import 'widgets.dart';
 
-class InviteScreen extends StatelessWidget {
+class InviteScreen extends StatefulWidget {
   final AppState app;
   const InviteScreen({super.key, required this.app});
+  @override
+  State<InviteScreen> createState() => _InviteScreenState();
+}
+
+class _InviteScreenState extends State<InviteScreen> {
+  AppState get app => widget.app;
+
+  /// Made once: the code must not change while someone is scanning it.
+  late final _link = app.node.inviteLink();
 
   @override
   Widget build(BuildContext context) {
@@ -19,7 +29,7 @@ class InviteScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('My invite code')),
       body: FutureBuilder<String>(
-        future: app.node.inviteLink(),
+        future: _link,
         builder: (context, snap) {
           final link = snap.data;
           if (link == null) return const Center(child: CircularProgressIndicator());
@@ -27,10 +37,12 @@ class InviteScreen extends StatelessWidget {
           return ListView(padding: const EdgeInsets.all(24), children: [
             Center(
               child: Container(
+                // As large as there is room for: easier to scan.
+                constraints: const BoxConstraints(maxWidth: 380),
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(24),
                     border: Border.all(color: cs.outlineVariant)),
-                child: QrImageView(data: link, size: 260, backgroundColor: Colors.white,
+                child: QrImageView(data: link, padding: EdgeInsets.zero, backgroundColor: Colors.white,
                     errorCorrectionLevel: QrErrorCorrectLevel.L),
               ),
             ),
@@ -184,7 +196,7 @@ class ContactScreen extends StatefulWidget {
 class _ContactScreenState extends State<ContactScreen> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([widget.app, widget.app.changes]),
+        listenable: Listenable.merge([widget.app, widget.app.changes, widget.app.rtc]),
         builder: (context, _) => _build(context),
       );
 
@@ -197,6 +209,7 @@ class _ContactScreenState extends State<ContactScreen> {
     final cs = Theme.of(context).colorScheme;
     final groups = node.safetyNumberWith(widget.cid).split(' ');
     final since = day(c.added);
+    final calls = app.rtc?.status(c.id).canCall ?? false;
     return Scaffold(
       appBar: AppBar(),
       body: ListView(padding: const EdgeInsets.fromLTRB(24, 0, 24, 32), children: [
@@ -211,11 +224,13 @@ class _ContactScreenState extends State<ContactScreen> {
             textAlign: TextAlign.center,
             style: t.bodyMedium?.copyWith(color: c.blocked ? cs.error : cs.onSurfaceVariant)),
         if (!c.blocked) ...[
-          const SizedBox(height: 20),
+          const SizedBox(height: 6),
+          Center(child: LinkLine(app: app, c: c)),
+          const SizedBox(height: 18),
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             _Action(icon: Icons.chat_bubble_outline, label: 'Message', onTap: () => Navigator.of(context).maybePop()),
-            _Action(icon: Icons.call_outlined, label: 'Voice', onTap: () => _call(false)),
-            _Action(icon: Icons.videocam_outlined, label: 'Video', onTap: () => _call(true)),
+            _Action(icon: Icons.call_outlined, label: 'Voice', onTap: calls ? () => _call(false) : null),
+            _Action(icon: Icons.videocam_outlined, label: 'Video', onTap: calls ? () => _call(true) : null),
           ]),
         ],
         if (!c.known && !c.blocked) ...[
@@ -288,12 +303,15 @@ class _ContactScreenState extends State<ContactScreen> {
 class _Action extends StatelessWidget {
   final IconData icon;
   final String label;
-  final VoidCallback onTap;
+
+  /// Null: not possible right now, and grey.
+  final VoidCallback? onTap;
   const _Action({required this.icon, required this.label, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final off = onTap == null ? cs.onSurface.withValues(alpha: 0.38) : null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Material(
@@ -306,9 +324,9 @@ class _Action extends StatelessWidget {
             width: 92,
             height: 68,
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, color: cs.primary),
+              Icon(icon, color: off ?? cs.primary),
               const SizedBox(height: 6),
-              Text(label, style: TextStyle(fontSize: 13, color: cs.onSurface)),
+              Text(label, style: TextStyle(fontSize: 13, color: off ?? cs.onSurface)),
             ]),
           ),
         ),

@@ -39,11 +39,18 @@ class Crypto {
     return Uint8List.fromList(out.toBytes().sublist(0, len));
   }
 
-  static Future<SimpleKeyPair> _edKp(List<int> seed) async =>
-      _edCache[hex(seed)] ??= await _ed.newKeyPairFromSeed(seed);
+  // Places in the phone book change every day, so old keys must go again.
+  static Future<SimpleKeyPair> _edKp(List<int> seed) async {
+    final k = hex(seed), had = _edCache.remove(k);
+    if (_edCache.length > 64) _edCache.remove(_edCache.keys.first);
+    return _edCache[k] = had ?? await _ed.newKeyPairFromSeed(seed);
+  }
 
-  static Future<SimpleKeyPair> _xKp(List<int> seed) async =>
-      _xCache[hex(seed)] ??= await _x.newKeyPairFromSeed(seed);
+  static Future<SimpleKeyPair> _xKp(List<int> seed) async {
+    final k = hex(seed), had = _xCache.remove(k);
+    if (_xCache.length > 64) _xCache.remove(_xCache.keys.first);
+    return _xCache[k] = had ?? await _x.newKeyPairFromSeed(seed);
+  }
 
   static Future<Uint8List> edPub(List<int> seed) async =>
       Uint8List.fromList((await (await _edKp(seed)).extractPublicKey()).bytes);
@@ -94,6 +101,15 @@ class Crypto {
     return Uint8List.fromList(
         await _aead.decrypt(box, secretKey: SecretKey(key), aad: ad));
   }
+
+  /// For a key that is used once: no nonce to send. ciphertext || tag(16)
+  static Future<Uint8List> sealOnce(List<int> key, List<int> plain, {List<int> ad = const []}) async {
+    final box = await _aead.encrypt(plain, secretKey: SecretKey(key), nonce: Uint8List(24), aad: ad);
+    return concat([box.cipherText, box.mac.bytes]);
+  }
+
+  static Future<Uint8List> openOnce(List<int> key, List<int> data, {List<int> ad = const []}) =>
+      open(key, concat([Uint8List(24), data]), ad: ad);
 
   /// Anonymous sealed box: only the holder of [toPub] can open it,
   /// and the sealed bytes reveal nothing about who made them.

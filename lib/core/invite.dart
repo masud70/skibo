@@ -1,36 +1,59 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'bytes.dart';
-import 'crypto.dart';
+import 'package:skibo_link/skibo_link.dart';
 
 /// A person's public card: everything a contact needs to reach them.
 class PeerCard {
   final String name;
   final Uint8List ed; // Ed25519 identity key: the permanent ID
   final Uint8List x; // X25519 key for sealing and sessions
-  final Uint8List doorbell; // secret that derives their rotating doorbell keys
-  final List<String> addrs; // their device's current network addresses
+  final Uint8List doorbell; // secret by which their contacts find and ring them
+  final List<String> addrs; // where their device was when they made the card
 
-  PeerCard(this.name, this.ed, this.x, this.doorbell, this.addrs);
+  /// When [doorbell] was made, in ms. Of two cards, the newer one counts.
+  final int bellAt;
+
+  PeerCard(this.name, this.ed, this.x, this.doorbell, this.addrs, {this.bellAt = 0});
 
   String get id => b64(ed);
 
-  Map<String, dynamic> toJson() => {
-        'n': name,
-        'e': b64(ed),
-        'x': b64(x),
-        'd': b64(doorbell),
-        'a': addrs,
-      };
+  PeerCard copyWith({String? name, Uint8List? doorbell, int? bellAt}) =>
+      PeerCard(name ?? this.name, ed, x, doorbell ?? this.doorbell, addrs, bellAt: bellAt ?? this.bellAt);
 
-  static PeerCard fromJson(Map j) => PeerCard(
-        (j['n'] as String? ?? '').trim().isEmpty ? 'Someone' : j['n'] as String,
-        unb64(j['e']),
-        unb64(j['x']),
-        unb64(j['d']),
-        List<String>.from(j['a'] ?? const []),
-      );
+  Map<String, dynamic> toJson() => {
+    'n': name,
+    'e': b64(ed),
+    'x': b64(x),
+    'd': b64(doorbell),
+    if (addrs.isNotEmpty) 'a': addrs,
+    if (bellAt > 0) 'da': bellAt,
+  };
+
+  static PeerCard fromJson(Map j) {
+    final name = (j['n'] as String? ?? '').trim();
+    return PeerCard(
+      name.isEmpty ? 'Someone' : (name.length > 60 ? name.substring(0, 60) : name),
+      unb64(j['e']),
+      unb64(j['x']),
+      unb64(j['d']),
+      List<String>.from(j['a'] ?? const []),
+      bellAt: j['da'] ?? 0,
+    );
+  }
+
+  /// A card that came from outside. Null if anything about it is wrong.
+  static PeerCard? tryParse(Object? j) {
+    if (j is! Map) return null;
+    try {
+      final c = fromJson(j);
+      if (c.ed.length != 32 || c.x.length != 32 || c.doorbell.length != 32) return null;
+      if (c.addrs.length > 16 || c.addrs.any((a) => parseAddr(a) == null)) return null;
+      return c.bellAt < 0 ? null : c;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// Skibo's website. Links people send each other are addresses on it, as
@@ -57,31 +80,54 @@ String? linkCode(String kind, String text) {
 bool hasSkiboLink(String text) => linkCode('add', text) != null || linkCode('connect', text) != null;
 
 /// An invite link carries the inviter's card, a token proving they handed it
-/// out, and a few peers: the way into the network with no bootstrap server.
+/// out, and a way into the public phone book: a few of its members.
 class Invite {
   final PeerCard card;
   final String token;
-  final List<String> peers;
 
-  Invite(this.card, this.token, this.peers);
+  /// Members of the public phone book, packed (see SkiboLink.membersForInvite).
+  final String members;
+
+  /// The inviter's signature: without it, someone who passes the link on could
+  /// put a key of their own in it and read what is written to the inviter.
+  /// Null: made by Skibo 1.0, which did not sign.
+  final Uint8List? sig;
+
+  Invite(this.card, this.token, {this.members = '', this.sig});
+
+  static Uint8List _signed(PeerCard c, String token) =>
+      concat([utf8b('skibo/invite/v2'), c.x, c.doorbell, u64be(c.bellAt), utf8b(token)]);
+
+  static Future<Invite> make(Uint8List edSeed, PeerCard card, String token, {String members = ''}) async =>
+      Invite(card, token, members: members, sig: await Crypto.sign(edSeed, _signed(card, token)));
+
+  /// Whether everything in it is from the person it names.
+  Future<bool> genuine() async => sig != null && await Crypto.verify(card.ed, _signed(card, token), sig!);
 
   String toLink() {
-    final j = {...card.toJson(), 'v': 1, 't': token, 'p': peers};
+    final j = {
+      ...card.toJson(), 'v': 2, 't': token, //
+      if (members.isNotEmpty) 'm': members,
+      if (sig != null) 'sg': b64(sig!),
+    };
     return webLink('add', b64(deflate(utf8.encode(jsonEncode(j)))));
   }
 
   /// Accepts the bare link or any text that contains it.
   static Invite? parse(String text) {
     final code = linkCode('add', text);
-    if (code == null) return null;
+    if (code == null || code.length > 8000) return null;
     try {
       final j = jsonDecode(utf8.decode(inflate(unb64(code)))) as Map;
-      if (j['v'] != 1) return null;
-      final c = PeerCard.fromJson(j);
-      if (c.ed.length != 32 || c.x.length != 32 || c.doorbell.length != 32) {
-        return null;
-      }
-      return Invite(c, j['t'] as String, List<String>.from(j['p'] ?? const []));
+      if (j['v'] != 1 && j['v'] != 2) return null;
+      final c = PeerCard.tryParse(j);
+      if (c == null) return null;
+      return Invite(
+        c,
+        j['t'] as String,
+        members: j['m'] as String? ?? '',
+        sig: j['sg'] == null ? null : unb64(j['sg'] as String),
+      );
     } catch (_) {
       return null;
     }

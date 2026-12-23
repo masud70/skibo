@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../rtc/rtc.dart';
+import 'status.dart';
 import 'widgets.dart';
 
 /// Shows the call screen above everything else while a call exists.
@@ -83,10 +84,14 @@ class _CallScreenState extends State<CallScreen> {
                   shadows: shadow)),
         ]);
         // How the call is going: just above the buttons, so nothing else moves when it changes.
+        final way = wayText(node, s.kind, s.kind == PathKind.contact ? rtc.status(s.cid).via : null);
         final chips = [
           if (s.video && s.phase == 'active' && s.peerCamOff)
             const _Chip(icon: Icons.videocam_off_outlined, text: 'Camera off'),
-          if (s.path.isNotEmpty && !showRemote) _Chip(icon: Icons.lock_outline, text: s.path),
+          if (s.reconnecting)
+            const _Chip(icon: Icons.sync, text: 'Reconnecting…')
+          else if (way != null && !showRemote)
+            _Chip(icon: Icons.lock_outline, text: way),
         ];
         return Material(
           color: kCallDark,

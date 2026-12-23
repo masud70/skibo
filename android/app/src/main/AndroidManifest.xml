@@ -101,6 +101,8 @@
                 android:value="Skibo has no servers and no push service. This service keeps a direct peer-to-peer connection open so that messages and calls from the user's contacts can arrive."/>
         </service>
         <receiver android:name=".NotificationReceiver" android:exported="false"/>
+        <!-- A look every quarter of an hour whether someone rang while the phone slept. -->
+        <receiver android:name=".WakeReceiver" android:exported="false"/>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

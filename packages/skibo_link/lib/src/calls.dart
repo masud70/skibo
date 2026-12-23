@@ -1,0 +1,393 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+
+import 'bytes.dart';
+import 'links.dart';
+import 'paths.dart';
+import 'times.dart';
+
+/// How a call ended, from this phone's side.
+abstract final class CallResult {
+  static const ok = 'ok', // talked
+      missed = 'missed', // rang here, nobody answered
+      declined = 'declined', // turned down (here, or by them for my call)
+      cancelled = 'cancelled', // I hung up before they answered
+      noAnswer = 'noanswer', // I rang until it gave up
+      busy = 'busy', // they were on another call
+      failed = 'failed', // no path, or no microphone
+      silenced = 'silenced'; // held back by my settings
+}
+
+/// Why a call could not start.
+enum CallProblem {
+  inCall,
+
+  /// No link to them came up.
+  unreachable,
+
+  /// The contact whose phone passes our packets on is helping with another
+  /// call, or cannot right now.
+  helperBusy,
+  noMicrophone,
+}
+
+class CallSession extends ChangeNotifier {
+  final String cid;
+  final String id;
+  final bool video;
+  final bool outgoing;
+  String phase; // calling | ringing | connecting | active | ended
+  RTCPeerConnection? pc;
+  MediaStream? local;
+  MediaStream? remote;
+  final localR = RTCVideoRenderer();
+  final remoteR = RTCVideoRenderer();
+  bool muted = false, camOff = false, speaker = false, remoteSet = false;
+
+  /// The other phone turned its camera off: show who it is, not black video.
+  bool peerCamOff = false;
+
+  /// The way the call runs, once it does.
+  final way = Way();
+  PathKind? kind;
+
+  /// The path broke; WebRTC is looking for another one.
+  bool reconnecting = false;
+  DateTime? started;
+  String? offerSdp;
+  Timer? ringTimer;
+
+  /// This side said no to the incoming call (it is not a missed call).
+  bool declined = false;
+  final pendingIce = <RTCIceCandidate>[];
+
+  CallSession(this.cid, this.id, this.video, this.outgoing, this.phase);
+
+  void set(String p) {
+    phase = p;
+    notifyListeners();
+  }
+
+  void changed() => notifyListeners();
+}
+
+/// Calls: sound and picture on a WebRTC connection of their own, agreed over
+/// the link. Only possible while there is a link.
+class Calls {
+  final Links links;
+  final LinkTimes t;
+  final current = ValueNotifier<CallSession?>(null);
+
+  /// Whether this contact's calls may ring here. One that may not is reported
+  /// as silenced and left unanswered: to the caller it rings out.
+  bool Function(String id) allowed = (_) => true;
+
+  /// A call over a contact's phone needs that phone's yes, and says when it
+  /// is over.
+  Future<bool> Function(String id, bool on)? lane;
+
+  /// Every call ends here, whether it took place or not.
+  void Function(String id, {required bool out, required bool video, required String result, required int secs})? onEnd;
+
+  Calls(this.links, this.t);
+
+  /// Starts a call to a linked contact. Returns what stood in the way, or null.
+  Future<CallProblem?> start(String id, {required bool video}) async {
+    if (current.value != null) return CallProblem.inCall;
+    if (!links.isOnline(id)) return CallProblem.unreachable;
+    final s = CallSession(id, newId(8), video, true, 'calling');
+    current.value = s;
+    if (links.kindOf(id) == PathKind.contact && !(await lane?.call(id, true) ?? false)) {
+      await _end(s, CallResult.failed);
+      return CallProblem.helperBusy;
+    }
+    try {
+      await s.localR.initialize();
+      await s.remoteR.initialize();
+      s.local = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': video ? {'facingMode': 'user'} : false,
+      });
+    } catch (e) {
+      await _end(s, CallResult.failed);
+      return CallProblem.noMicrophone;
+    }
+    if (s.phase == 'ended') return null; // hung up meanwhile
+    s.localR.srcObject = s.local;
+    final pc = s.pc = await links.create(id);
+    _wire(s);
+    for (final track in s.local!.getTracks()) {
+      await pc.addTrack(track, s.local!);
+    }
+    final offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    links.send(id, {'k': 'call-offer', 'id': s.id, 'sdp': offer.sdp, 'video': video});
+    s.speaker = video;
+    unawaited(Helper.setSpeakerphoneOn(video));
+    s.ringTimer = Timer(t.s(40), () {
+      if (s.phase == 'calling') hangup(timedOut: true);
+    });
+    s.changed();
+    return null;
+  }
+
+  void _wire(CallSession s) {
+    final pc = s.pc!;
+    void kind() {
+      final k = links.kindOfWay(s.cid, s.way);
+      if (k == s.kind) return;
+      s
+        ..kind = k
+        ..changed();
+    }
+
+    links.watch(pc, s.way, kind);
+    pc.onIceCandidate = (c) {
+      if (c.candidate == null) return;
+      links.send(s.cid, {'k': 'call-ice', 'id': s.id, 'c': c.candidate, 'm': c.sdpMid, 'i': c.sdpMLineIndex});
+    };
+    pc.onTrack = (e) {
+      if (e.streams.isEmpty) return;
+      s.remote = e.streams.first;
+      s.remoteR.srcObject = s.remote;
+      s.changed();
+    };
+    pc.onConnectionState = (st) {
+      if (s.phase == 'ended') return;
+      final again = st == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected && s.started != null;
+      if (s.reconnecting != again) {
+        s
+          ..reconnecting = again
+          ..changed();
+      }
+      if (st == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        kind();
+        if (s.phase == 'active') return;
+        s.started = DateTime.now();
+        s.set('active');
+      } else if (st == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        _end(s, s.started == null ? CallResult.failed : null);
+      }
+    };
+  }
+
+  /// The paths to a contact changed: the call may run another way now.
+  void refresh(String id) {
+    final s = current.value;
+    if (s == null || s.cid != id || s.phase != 'active') return;
+    final k = links.kindOfWay(id, s.way);
+    if (k == s.kind) return;
+    s
+      ..kind = k
+      ..changed();
+  }
+
+  /// A 'call-' message over the link. True if it was one.
+  Future<bool> onLink(String id, Map<String, dynamic> m) async {
+    switch (m['k']) {
+      case 'call-offer':
+        await _onOffer(id, m);
+      case 'call-answer':
+        await _onAnswer(id, m);
+      case 'call-ice':
+        await _onIce(id, m);
+      case 'call-end':
+        await _onEnd(id, m);
+      case 'call-cam':
+        final s = _mine(id, m);
+        if (s != null) {
+          s.peerCamOff = m['off'] == true;
+          s.changed();
+        }
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  /// The call this message is about, if it comes from the one I talk to.
+  CallSession? _mine(String id, Map<String, dynamic> m) {
+    final s = current.value;
+    return s != null && s.id == m['id'] && s.cid == id ? s : null;
+  }
+
+  Future<void> _onOffer(String id, Map<String, dynamic> m) async {
+    if (m['id'] is! String || m['sdp'] is! String) return;
+    if (current.value != null) {
+      links.send(id, {'k': 'call-end', 'id': m['id'], 'r': 'busy'});
+      return;
+    }
+    if (!allowed(id)) {
+      onEnd?.call(id, out: false, video: m['video'] == true, result: CallResult.silenced, secs: 0);
+      return;
+    }
+    final s = CallSession(id, m['id'] as String, m['video'] == true, false, 'ringing')..offerSdp = m['sdp'] as String;
+    current.value = s;
+    await s.localR.initialize();
+    await s.remoteR.initialize();
+    // The app itself rings. The caller gives up after 40 s and says so; stop
+    // a little later in case that word never arrives.
+    s.ringTimer = Timer(t.s(45), () {
+      if (s.phase == 'ringing') _end(s, CallResult.missed);
+    });
+  }
+
+  Future<void> accept({required bool withVideo}) async {
+    final s = current.value;
+    if (s == null || s.phase != 'ringing') return;
+    s.ringTimer?.cancel();
+    s.set('connecting');
+    try {
+      s.local = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': s.video && withVideo ? {'facingMode': 'user'} : false,
+      });
+    } catch (_) {
+      links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': 'declined'});
+      await _end(s, CallResult.failed);
+      return;
+    }
+    if (s.phase == 'ended') return _stop(s); // they hung up meanwhile
+    s.localR.srcObject = s.local;
+    s.camOff = s.video && !withVideo;
+    s.changed();
+    final pc = s.pc = await links.create(s.cid);
+    _wire(s);
+    for (final track in s.local!.getTracks()) {
+      await pc.addTrack(track, s.local!);
+    }
+    await pc.setRemoteDescription(RTCSessionDescription(s.offerSdp, 'offer'));
+    s.remoteSet = true;
+    final ans = await pc.createAnswer();
+    await pc.setLocalDescription(ans);
+    links.send(s.cid, {'k': 'call-answer', 'id': s.id, 'sdp': ans.sdp});
+    if (s.camOff) links.send(s.cid, {'k': 'call-cam', 'id': s.id, 'off': true});
+    for (final c in s.pendingIce) {
+      await pc.addCandidate(c);
+    }
+    s.pendingIce.clear();
+    s.speaker = s.video;
+    unawaited(Helper.setSpeakerphoneOn(s.video));
+  }
+
+  Future<void> decline() async {
+    final s = current.value;
+    if (s == null) return;
+    s.declined = true;
+    links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': 'declined'});
+    await _end(s, CallResult.declined);
+  }
+
+  /// Ends the call. [timedOut]: nobody answered in time, as opposed to the
+  /// caller giving up.
+  Future<void> hangup({bool timedOut = false}) async {
+    final s = current.value;
+    if (s == null) return;
+    final unanswered = s.phase == 'calling';
+    links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': unanswered ? 'missed' : 'hangup'});
+    await _end(s, unanswered ? (timedOut ? CallResult.noAnswer : CallResult.cancelled) : null);
+  }
+
+  Future<void> _onAnswer(String id, Map<String, dynamic> m) async {
+    final s = _mine(id, m);
+    if (s == null || !s.outgoing || s.remoteSet || s.pc == null || m['sdp'] is! String) return;
+    s.ringTimer?.cancel();
+    s.set('connecting');
+    await s.pc!.setRemoteDescription(RTCSessionDescription(m['sdp'] as String, 'answer'));
+    s.remoteSet = true;
+    for (final c in s.pendingIce) {
+      await s.pc!.addCandidate(c);
+    }
+    s.pendingIce.clear();
+  }
+
+  Future<void> _onIce(String id, Map<String, dynamic> m) async {
+    final s = _mine(id, m);
+    if (s == null) return;
+    final c = RTCIceCandidate(m['c'] as String?, m['m'] as String?, m['i'] as int?);
+    if (s.pc != null && s.remoteSet) {
+      await s.pc!.addCandidate(c);
+    } else {
+      s.pendingIce.add(c);
+    }
+  }
+
+  Future<void> _onEnd(String id, Map<String, dynamic> m) async {
+    final s = _mine(id, m);
+    if (s == null) return;
+    await _end(s, switch (m['r']) {
+      'busy' => CallResult.busy,
+      'declined' => s.outgoing ? CallResult.declined : CallResult.missed,
+      'missed' => CallResult.missed,
+      _ => null,
+    });
+  }
+
+  /// Ends the call and reports it. [result] null: it ended normally, so with
+  /// the time talked, or if it never connected, as cancelled or missed.
+  Future<void> _end(CallSession s, String? result) async {
+    if (s.phase == 'ended') return;
+    s.ringTimer?.cancel();
+    final start = s.started;
+    if (s.outgoing && (s.kind == PathKind.contact || links.kindOf(s.cid) == PathKind.contact)) {
+      unawaited(lane?.call(s.cid, false) ?? Future.value());
+    }
+    s.set('ended');
+    if (current.value == s) current.value = null;
+    await _stop(s);
+    final secs = start == null ? 0 : DateTime.now().difference(start).inSeconds;
+    final r = result ?? (start != null ? CallResult.ok : (s.outgoing ? CallResult.cancelled : CallResult.missed));
+    onEnd?.call(s.cid, out: s.outgoing, video: s.video, result: r, secs: r == CallResult.ok ? secs : 0);
+  }
+
+  Future<void> _stop(CallSession s) async {
+    try {
+      for (final track in s.local?.getTracks() ?? const <MediaStreamTrack>[]) {
+        await track.stop();
+      }
+      await s.local?.dispose();
+      final pc = s.pc;
+      if (pc != null) await Links.release(pc);
+      s.localR.srcObject = null;
+      s.remoteR.srcObject = null;
+      await s.localR.dispose();
+      await s.remoteR.dispose();
+    } catch (_) {}
+  }
+
+  void toggleMute() {
+    final s = current.value;
+    if (s == null) return;
+    s.muted = !s.muted;
+    for (final track in s.local?.getAudioTracks() ?? const <MediaStreamTrack>[]) {
+      track.enabled = !s.muted;
+    }
+    s.changed();
+  }
+
+  void toggleCamera() {
+    final s = current.value;
+    if (s == null) return;
+    s.camOff = !s.camOff;
+    for (final track in s.local?.getVideoTracks() ?? const <MediaStreamTrack>[]) {
+      track.enabled = !s.camOff;
+    }
+    links.send(s.cid, {'k': 'call-cam', 'id': s.id, 'off': s.camOff});
+    s.changed();
+  }
+
+  Future<void> switchCamera() async {
+    final tracks = current.value?.local?.getVideoTracks();
+    if (tracks != null && tracks.isNotEmpty) await Helper.switchCamera(tracks.first);
+  }
+
+  Future<void> toggleSpeaker() async {
+    final s = current.value;
+    if (s == null) return;
+    s.speaker = !s.speaker;
+    await Helper.setSpeakerphoneOn(s.speaker);
+    s.changed();
+  }
+}

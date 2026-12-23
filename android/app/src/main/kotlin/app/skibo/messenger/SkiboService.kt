@@ -103,6 +103,7 @@ class SkiboService : Service() {
         fun setReachable(context: Context, on: Boolean) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_REACHABLE, on).apply()
             refresh(context)
+            WakeUp.plan(context)
         }
 
         fun call(context: Context, active: Boolean, video: Boolean, name: String, cid: String) {

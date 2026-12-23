@@ -1,0 +1,102 @@
+// Mail by Google Drive, and a new doorbell secret.
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skibo_link/skibo_link.dart';
+
+import 'sim.dart';
+import 'support.dart';
+import 'world.dart';
+
+void main() {
+  late World w;
+  setUp(() => w = World());
+  tearDown(() async {
+    final all = [for (final p in w.phones) ...p.log]
+      ..sort((a, b) => int.parse(a.split(' ').first) - int.parse(b.split(' ').first));
+    printOnFailure(all.join('\n'));
+    await w.close();
+  });
+
+  Future<void> linked(Phone a, Phone b) =>
+      until(() => a.linkedTo(b) && b.linkedTo(a), what: 'a link ${a.host.name} – ${b.host.name}');
+
+  test('on a network where nothing else gets out, mail goes by Drive at once, and word of it comes back', () async {
+    final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());
+    w.friends([a, b]);
+    for (final p in [a, b]) {
+      p.link.useDrive(p.drive, on: true);
+    }
+    await Future.wait([a.on(), b.on()]);
+    await linked(a, b);
+    await until(() => FakeDrive.files.length >= 2 && a.host.docs['drive'] != null, what: 'the files');
+    await ms(100);
+    // Anna checks in at a hotel.
+    await a.move(Net.blocked());
+    final m = await a.send(b, 'the Wi-Fi here lets nothing through');
+    await until(() => a.drive.writes > 0, what: 'the message to lie in Drive', ms: 3000);
+    expect(a.sent, contains(m));
+    expect(a.status(b).phase, isNot(LinkPhase.active));
+    await until(() => b.got.any((g) => g.$2 == m), what: 'the message', ms: 13000);
+    await until(() => a.delivered.contains(m), what: 'word that it arrived', ms: 5000);
+    expect(a.status(b).phase, LinkPhase.messagesOnly);
+    // An answer is quicker: both look more often now.
+    final since = Stopwatch()..start();
+    final r = await b.send(a, 'poor you');
+    await until(() => a.got.any((g) => g.$2 == r), what: 'the answer', ms: 5000);
+    // ignore: avoid_print
+    print('an answer by Drive took ${since.elapsedMilliseconds / 100} s');
+    expect([for (final g in b.got) g.$2], [m]);
+    await a.move(Net.home());
+    await linked(a, b);
+  });
+
+  test('someone without Drive reads what lies in mine; when I turn it off, they stop', () async {
+    final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());
+    w.friends([a, b]);
+    a.link.useDrive(a.drive, on: true);
+    b.link.useDrive(b.drive, on: false);
+    await Future.wait([a.on(), b.on()]);
+    await linked(a, b);
+    await until(() => '${b.host.docs['drive']}'.contains('file_'), what: 'Ben to know the file');
+    await ms(100);
+    await a.move(Net.blocked());
+    final m = await a.send(b, 'can you read this?');
+    await until(() => b.got.any((g) => g.$2 == m), what: 'the message', ms: 15000);
+    expect(b.drive.writes, 0);
+    expect(a.delivered, isEmpty, reason: 'there is no way back yet');
+    await a.move(Net.home());
+    await until(() => a.delivered.contains(m), what: 'delivery', ms: 6000);
+    expect(b.got, hasLength(1));
+    await linked(a, b); // the mail may have been quicker
+    a.link.useDrive(a.drive, on: false);
+    await until(() => !'${b.host.docs['drive']}'.contains('file_'), what: 'Ben to forget the file');
+  });
+
+  test('after a new secret, the old place no longer says where I am, but still takes rings', () async {
+    final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());
+    final x = await w.phone('Xaver', Net.home());
+    w.friends([a, b]);
+    w.friends([a, x]);
+    await Future.wait([a.on(), b.on(), x.on()]);
+    await Future.wait([linked(a, b), linked(a, x)]);
+    a.host.people[x.id]!.blocked = true;
+    a.link.forget(x.id);
+    await a.changeBell();
+    await b.link.stop();
+    await ms(500);
+    // Xaver has the old secret. He finds nobody there any more.
+    final note = await x.link.bell.read(x.host.people[a.id]!);
+    expect(note?.at.isEmpty ?? true, isTrue);
+    expect(x.linkedTo(a), isFalse);
+    // Anna moves. Ben, who was away, only has the old secret as well, and is
+    // elsewhere: he can still ring her.
+    await a.move(Net.home());
+    await ms(300);
+    final b2 = await w.phone('Ben again', Net.mobile(ipv6: V6.replies));
+    b2.host.me = b.host.me;
+    b2.host.meet(a.host).bell = a.host.me.oldBells.first;
+    await b2.on(wifi: false);
+    await until(() => b2.linkedTo(a), what: 'Ben to get through');
+    await ms(3000);
+    expect(x.linkedTo(a), isFalse);
+  });
+}

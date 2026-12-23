@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import 'package:material_ui/material_ui.dart' show InkWell, MaterialApp, NavigationBar;
+import 'package:material_ui/material_ui.dart'
+    show Icon, IconButton, Icons, InkWell, ListTile, MaterialApp, NavigationBar, SwitchListTile, Theme;
 import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/invite.dart';
@@ -18,13 +20,16 @@ import 'package:skibo/ui/call.dart';
 import 'package:skibo/ui/chat.dart';
 import 'package:skibo/ui/contacts.dart';
 import 'package:skibo/ui/home.dart';
+import 'package:skibo/ui/network.dart';
 import 'package:skibo/ui/onboarding.dart';
 import 'package:skibo/ui/photos.dart';
-import 'package:skibo/ui/settings.dart' show kVersion;
+import 'package:skibo/ui/settings.dart' show SettingsScreen, kVersion;
 import 'package:skibo/ui/skibo_logo_paths.dart';
 import 'package:skibo/ui/strands.dart';
 import 'package:skibo/ui/terms.dart';
 import 'package:skibo/ui/widgets.dart';
+import 'package:skibo_link/google_drive.dart';
+import 'package:skibo_link/skibo_link.dart' show LinkNetwork, SkiboLink;
 
 // AppState between the engine and Android: what it tells Android to show,
 // ring and hold, and what it does with notification buttons. Android is the
@@ -32,8 +37,72 @@ import 'package:skibo/ui/widgets.dart';
 
 const _channel = MethodChannel('skibo/platform');
 
+/// The links as the app sees them. How they come about is not its concern:
+/// the tests say how things stand with each contact.
+class _Link extends SkiboLink {
+  _Link(super.host) : super(port: 0, lan: false);
+  final states = <String, LinkStatus>{};
+  final networks = <(LinkNetwork, bool)>[];
+  final retried = <String>[], opened = <String?>[];
+  final front = <bool>[];
+  int looks = 0, wakes = 0;
+  bool? driveOn;
+
+  /// Everyone else is offline.
+  @override
+  LinkStatus status(String id) => states[id] ?? const LinkStatus(LinkPhase.offline);
+
+  void set(String id, LinkPhase phase, {PathKind? kind, String? via, Duration? next}) {
+    states[id] = LinkStatus(phase, kind: kind, via: via, nextTry: next == null ? null : DateTime.now().add(next));
+    notifyListeners();
+  }
+
+  @override
+  Future<void> setNetwork(LinkNetwork net, {bool changed = false}) async => networks.add((net, changed));
+  @override
+  Future<void> setForeground(bool on) async => front.add(on);
+  @override
+  Future<void> look() async => looks++;
+  @override
+  Future<void> wake() async => wakes++;
+  @override
+  void retry(String id) => retried.add(id);
+  @override
+  set openChat(String? id) => opened.add(id);
+  @override
+  void useDrive(LinkDrive? drive, {required bool on}) => driveOn = on;
+}
+
+/// A Google Drive that does as it is told.
+class _Drive extends GoogleDrive {
+  _Drive(AppState app) : super(owner: 'me', token: app.mailboxToken, onTrouble: app.mailboxTold);
+  final done = <String>[];
+  DriveTrouble? trouble;
+
+  Future<T> _do<T>(String what, T answer) async {
+    final why = await token() == null ? DriveTrouble.signIn : trouble;
+    onTrouble!(why);
+    if (why != null) throw DriveException(why, what);
+    done.add(what);
+    return answer;
+  }
+
+  @override
+  Future<String?> account() => _do('account', 'me@example.com');
+  @override
+  Future<void> clear() => _do('clear', null);
+  @override
+  Future<void> check() => _do('check', null);
+}
+
 class _Node extends SkiboNode {
   _Node() : super(Store(Directory.systemTemp.createTempSync('skibo_app_test')), MemoryVault());
+
+  late final links = _Link(this);
+  @override
+  SkiboLink get link => links;
+  @override
+  set link(SkiboLink l) {} // the real ones stay out of this
 
   final incoming = StreamController<KEvent>.broadcast();
   final _msgs = <String, List<Msg>>{};
@@ -46,6 +115,13 @@ class _Node extends SkiboNode {
 
   @override
   Future<List<Msg>> messages(String cid) async => _msgs[cid] ??= [];
+
+  @override
+  Future<List<(String, Msg)>> calls() async => [
+    for (final e in _msgs.entries)
+      for (final m in e.value.reversed)
+        if (m.kind == 'call') (e.key, m),
+  ];
 
   @override
   Future<Msg> sendText(String cid, String text) async {
@@ -104,14 +180,7 @@ class _Node extends SkiboNode {
 
 class _Rtc extends Rtc {
   _Rtc(super.node);
-  final connects = <String>[];
   final actions = <String>[];
-
-  @override
-  Future<void> connect(String cid, {bool retry = false}) async => connects.add(cid);
-
-  @override
-  bool isOnline(String cid) => false;
 
   @override
   Future<void> accept({required bool withVideo}) async {
@@ -128,7 +197,7 @@ class _Rtc extends Rtc {
   }
 
   @override
-  Future<void> hangup({bool timedOut = false}) async {
+  Future<void> hangup() async {
     actions.add('hangup');
     end(call.value!);
   }
@@ -153,6 +222,12 @@ class _Stream implements MediaStream {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+/// How well one colour stands out on another, as WCAG counts it: 1 to 21.
+double contrast(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (max(x, y) + 0.05) / (min(x, y) + 0.05);
 }
 
 void main() {
@@ -277,7 +352,6 @@ void main() {
       await fromAndroid('reply', {'cid': rosa, 'text': '  On my way  '});
       expect(node.sent, [(rosa, 'On my way')]);
       expect(node.contacts[rosa]!.unread, 0);
-      expect(rtc.connects, [rosa]);
     });
 
     test('"Mark as read" and taps on notifications', () async {
@@ -357,6 +431,89 @@ void main() {
         (odd.messagesFrom, odd.callsFrom, odd.theme, odd.previews),
         (Prefs.everyone, Prefs.everyone, Prefs.midnight, false),
       );
+    });
+  });
+
+  group('network changes', () {
+    Map<String, Object?> phone = {};
+    setUp(() async {
+      await settle(20); // what coming to the front started
+      phone = {
+        'v6': 'ok', 'wifi': true, 'interface': 'wlan0', 'stable': ['2001:db8::5'], 'battery': 80, 'charging': false, //
+      };
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return c.method == 'phoneState' ? phone : null;
+      });
+      node.links
+        ..networks.clear()
+        ..front.clear();
+    });
+
+    test('new addresses are told to the links, and no connection starts over', () async {
+      await fromAndroid('addresses', null);
+      await fromAndroid('addresses', null);
+      await settle(350);
+      final (net, changed) = node.links.networks.single;
+      expect(changed, isFalse);
+      expect((net.wifi, net.interface, net.stable.single), (true, 'wlan0', '2001:db8::5'));
+    });
+
+    test('each route change asks Android about the network it uses now', () async {
+      phone['v6'] = 'lost';
+      await fromAndroid('network', null);
+      await settle(1100);
+      expect((app.ipv6Lost, app.onWifi), (true, true));
+      phone.addAll({'v6': 'ok', 'wifi': false, 'interface': 'rmnet0'}); // out of the house
+      await fromAndroid('network', null);
+      await settle(1100);
+      expect((app.ipv6Lost, app.onWifi), (false, false));
+      expect([for (final (n, changed) in node.links.networks) (n.wifi, n.interface, changed)], [
+        (true, 'wlan0', true),
+        (false, 'rmnet0', true),
+      ]);
+    });
+
+    test('what Android says in several pieces about one change is one change', () async {
+      await fromAndroid('addresses', null);
+      await fromAndroid('network', null);
+      await fromAndroid('network', null);
+      await fromAndroid('addresses', null);
+      await settle(1100);
+      expect([for (final (_, changed) in node.links.networks) changed], [true]);
+    });
+
+    test('a phone low on battery helps nobody else, unless it is charging', () async {
+      expect(node.link.helpContacts, isTrue);
+      for (final (battery, charging) in [(20, false), (20, true), (80, false)]) {
+        phone.addAll({'battery': battery, 'charging': charging});
+        await app.refreshPhone();
+        expect(node.link.helping, battery > 30 || charging, reason: '$battery %, charging: $charging');
+      }
+      await app.setHelpContacts(false);
+      expect(node.link.helping, isFalse);
+      expect(Prefs.fromJson(await node.store.readDoc('settings')).helpContacts, isFalse);
+      expect(Prefs.fromJson({'reachable': true}).helpContacts, isTrue, reason: 'on, until someone turns it off');
+    });
+
+    test('woken up for a moment, it looks for rings and lets the phone sleep again', () async {
+      go(AppLifecycleState.paused);
+      calls.clear();
+      await fromAndroid('wake');
+      expect(node.links.wakes, 1);
+      expect(methods(), ['awake']);
+    });
+
+    test('the links know what is on screen: Skibo or another app, and whose chat', () async {
+      app.enterChat(rosa);
+      go(AppLifecycleState.paused);
+      await settle(20);
+      go(AppLifecycleState.resumed);
+      await settle(20);
+      app.leaveChat(rosa);
+      expect(node.links.front, [false, true]);
+      expect(node.links.opened, [rosa, null]);
+      expect(node.links.networks, hasLength(1), reason: 'back on screen, it asks which network this is');
     });
   });
 
@@ -489,12 +646,13 @@ void main() {
 
   group('chat screen', () {
     // A phone-sized screen: 400 × 860 logical pixels, bubbles up to 312 wide.
-    Future<void> open(WidgetTester tester, {bool h24 = true}) async {
+    Future<void> open(WidgetTester tester, {bool h24 = true, String look = Look.midnight}) async {
       tester.view.physicalSize = const Size(1000, 2150);
       tester.view.devicePixelRatio = 2.5;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
         MaterialApp(
+          theme: skiboTheme(look),
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: h24),
             child: child!,
@@ -536,6 +694,7 @@ void main() {
     testWidgets('a call sits on the side of whoever made it, with how long it lasted', (tester) async {
       node.called(rosa, out: true, secs: 136);
       node.called(rosa, out: false, result: CallResult.missed);
+      node.links.set(rosa, LinkPhase.active, kind: PathKind.ipv6);
       await open(tester);
       final width = tester.getSize(find.byType(ChatScreen)).width;
       Rect edges(String text) =>
@@ -547,6 +706,79 @@ void main() {
       expect(edges('Missed voice call').right, lessThan(width - 40));
       expect(find.text('2 min 16 sec'), findsOneWidget);
       expect(find.text('Tap to call back'), findsOneWidget);
+      // Without a connection there is nothing to tap.
+      node.links.set(rosa, LinkPhase.messagesOnly, next: const Duration(minutes: 2));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Tap to call back'), findsNothing);
+      expect(find.text('Call back once connected'), findsOneWidget);
+      final call = find.ancestor(of: find.text('Missed voice call'), matching: find.byType(InkWell)).first;
+      expect(tester.widget<InkWell>(call).onTap, isNull);
+    });
+
+    testWidgets('ticks: waiting, sent and delivered are grey, seen is blue; both easy to see', (tester) async {
+      const all = ['pending', 'sent', 'delivered', 'seen'];
+      for (final st in all) {
+        node.wrote(rosa, 'This is $st', st: st);
+      }
+      for (final look in kLooks) {
+        await open(tester, look: look.id);
+        final ticks = [
+          for (final st in all)
+            tester.widget<Icon>(find.descendant(of: bubble('This is $st'), matching: find.byType(Icon))),
+        ];
+        expect([for (final t in ticks) t.icon], [Icons.schedule, Icons.done, Icons.done_all, Icons.done_all]);
+        expect([for (final t in ticks) t.semanticLabel], ['Waiting to send', 'Sent', 'Delivered', 'Seen']);
+        final grey = ticks[2].color!, blue = ticks[3].color!;
+        expect({for (final t in ticks.take(3)) t.color}, {grey});
+        expect(HSLColor.fromColor(grey).saturation, lessThan(0.15), reason: look.name);
+        expect(HSLColor.fromColor(blue).saturation, greaterThan(0.6), reason: look.name);
+        expect(HSLColor.fromColor(blue).hue, inInclusiveRange(190, 235), reason: look.name);
+        final (mine, _) = mineColors(tester.element(bubble('This is seen')));
+        for (final c in [grey, blue]) {
+          expect(contrast(c, mine), greaterThan(3), reason: '${look.name}: $c on $mine');
+        }
+      }
+    });
+
+    testWidgets('no connection: call buttons are grey, and a line says why and what comes next', (tester) async {
+      bool can(String tooltip) =>
+          tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton))).onPressed !=
+          null;
+      Future<void> now(LinkPhase phase, {PathKind? kind, String? via, Duration? next}) async {
+        node.links.set(rosa, phase, kind: kind, via: via, next: next);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      const soon = Duration(minutes: 2);
+      await open(tester);
+      for (final (phase, next, head, line) in [
+        (LinkPhase.offline, soon, 'Offline', 'Not reachable now. Next try in 2 min.'),
+        (LinkPhase.messagesOnly, soon, 'Messages only', 'Calls need a connection. Next try in 2 min.'),
+        (LinkPhase.connecting, null, 'Connecting…', null),
+        (LinkPhase.resting, null, 'Connects when you chat', null),
+      ]) {
+        await now(phase, next: next);
+        expect((can('Voice call'), can('Video call')), (false, false), reason: '$phase');
+        expect(find.textContaining(head, findRichText: true), findsWidgets, reason: '$phase');
+        expect(find.text('Try now'), line == null ? findsNothing : findsOneWidget, reason: '$phase');
+        if (line != null) expect(find.text(line), findsOneWidget);
+      }
+      await now(LinkPhase.offline, next: soon);
+      await tester.tap(find.text('Try now'));
+      expect(node.links.retried, [rosa]);
+
+      for (final (kind, via, way) in [
+        (PathKind.sameWifi, null, 'Same Wi-Fi'),
+        (PathKind.ipv6, null, 'Direct, IPv6'),
+        (PathKind.ipv4, null, 'Direct, IPv4'),
+        (PathKind.contact, sam, 'Through Sam'),
+      ]) {
+        await now(LinkPhase.active, kind: kind, via: via);
+        expect((can('Voice call'), can('Video call')), (true, true), reason: '$kind');
+        expect(find.textContaining(way, findRichText: true), findsOneWidget, reason: '$kind');
+        expect(find.text('Try now'), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('long press copies the text', (tester) async {
@@ -607,6 +839,138 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a chat says when Android switched IPv6 off on this Wi-Fi, and opens Wi-Fi', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      app.ipv6 = 'lost';
+      await show(tester, ChatScreen(app: app, cid: sam));
+      expect(find.textContaining('Android switched off IPv6 on this Wi-Fi'), findsOneWidget);
+      await tester.tap(find.text('Open Wi-Fi'));
+      await tester.pump();
+      expect(named('openWifi'), hasLength(1));
+      // Wi-Fi off and on: the next look finds IPv6 working again.
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return c.method == 'phoneState' ? {'v6': 'ok', 'wifi': true} : null;
+      });
+      await tester.runAsync(app.refreshPhone);
+      await tester.pump();
+      expect(find.textContaining('Android switched off IPv6'), findsNothing);
+    });
+
+    testWidgets('the network screen: each contact, connected or not and how; a tap opens the chat', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      final blocked = node.add('Blocked Bo', 7), request = node.add('Request Ray', 8);
+      final mina = node.add('Mina', 3), leo = node.add('Leo', 4), noor = node.add('Noor', 5), ivo = node.add('Ivo', 6);
+      node.contacts[blocked]!.blocked = true;
+      node.contacts[request]!.known = false;
+      app.prefs.messagesFrom = Prefs.known;
+      const soon = Duration(minutes: 4);
+      node.links
+        ..set(rosa, LinkPhase.active, kind: PathKind.contact, via: mina)
+        ..set(sam, LinkPhase.connecting)
+        ..set(mina, LinkPhase.active, kind: PathKind.sameWifi)
+        ..set(leo, LinkPhase.messagesOnly, next: soon)
+        ..set(noor, LinkPhase.offline, next: soon)
+        ..set(ivo, LinkPhase.resting);
+      for (final look in kLooks) {
+        await show(tester, NetworkScreen(app: app), look: look.id);
+        expect(find.text('Connected'), findsOneWidget);
+        expect(find.text('contacts online'), findsOneWidget);
+        expect(find.text('This phone is on mobile data'), findsOneWidget);
+        expect(find.byType(ListTile), findsNWidgets(6));
+        String line(String name) {
+          final tile = find.ancestor(of: find.text(name), matching: find.byType(ListTile));
+          return tester
+              .widgetList<Text>(find.descendant(of: tile, matching: find.byType(Text)))
+              .map((t) => t.data ?? t.textSpan!.toPlainText())
+              .firstWhere((t) => t != name && t.length > 2);
+        }
+
+        expect(
+          {for (final n in ['Mina', 'Rosa', 'Sam', 'Leo', 'Noor', 'Ivo']) n: line(n)},
+          {
+            'Mina': 'Active now · Same Wi-Fi',
+            'Rosa': 'Active now · Through Mina',
+            'Sam': 'Connecting…',
+            'Leo': 'Messages only · Next try in 4 min',
+            'Noor': 'Offline · Next try in 4 min',
+            'Ivo': 'Connects when you chat',
+          },
+        );
+        // In this order, too: the best connected first.
+        final tops = [
+          for (final n in ['Mina', 'Rosa', 'Sam', 'Leo', 'Noor', 'Ivo']) tester.getTopLeft(find.text(n)).dy,
+        ];
+        expect(tops, [...tops]..sort());
+        for (final other in ['Blocked Bo', 'Request Ray', 'Skibo device']) {
+          expect(find.textContaining(other), findsNothing);
+        }
+        final active =
+            (tester.widget<Text>(find.text('Active now · Same Wi-Fi')).textSpan! as TextSpan).children!.first as TextSpan;
+        final cs = Theme.of(tester.element(find.text('Rosa'))).colorScheme;
+        expect(active.style!.color, isNot(cs.onSurfaceVariant));
+        // Readable on the card in both looks (WCAG AA for small text).
+        expect(contrast(active.style!.color!, cs.surfaceContainer), greaterThan(4.5));
+      }
+      await tester.ensureVisible(find.text('Look again'));
+      await tester.tap(find.text('Look again'));
+      await tester.pumpAndSettle();
+      expect(node.links.looks, 1);
+      expect(node.links.retried, unorderedEquals([sam, leo, noor, ivo]), reason: 'all who are not connected');
+      await tester.ensureVisible(find.text('Rosa'));
+      await tester.tap(find.text('Rosa'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.widget<ChatScreen>(find.byType(ChatScreen)).cid, rosa);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox()); // stops the screens' timers
+    });
+
+    testWidgets('calls start only where one can get through: in the list of calls and on a contact', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      node.called(rosa, out: true, secs: 75);
+      node.called(sam, out: false, result: CallResult.missed);
+      node.links.set(rosa, LinkPhase.active, kind: PathKind.ipv4);
+      await show(tester, HomeScreen(app: app));
+      await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Calls')));
+      await tester.pumpAndSettle();
+      bool can(String who) =>
+          tester.widget<IconButton>(find.ancestor(of: find.byTooltip('Call $who'), matching: find.byType(IconButton))).onPressed !=
+          null;
+      expect((can('Rosa'), can('Sam')), (true, false));
+      node.links.set(sam, LinkPhase.active, kind: PathKind.sameWifi);
+      await tester.pumpAndSettle();
+      expect(can('Sam'), isTrue);
+
+      for (final phase in [LinkPhase.active, LinkPhase.messagesOnly]) {
+        node.links.set(sam, phase);
+        await show(tester, ContactScreen(app: app, cid: sam));
+        for (final label in ['Voice', 'Video']) {
+          final tap = find.ancestor(of: find.text(label), matching: find.byType(InkWell)).first;
+          expect(tester.widget<InkWell>(tap).onTap != null, phase == LinkPhase.active, reason: '$label, $phase');
+        }
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('under You: who is online, and the switch to help contacts', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      node.links.set(rosa, LinkPhase.active, kind: PathKind.ipv6);
+      await show(tester, HomeScreen(app: app));
+      await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('You')));
+      await tester.pumpAndSettle();
+      final help = find.widgetWithText(SwitchListTile, 'Help my contacts connect');
+      await tester.scrollUntilVisible(help, 200, scrollable: find.byType(Scrollable).last);
+      await Scrollable.ensureVisible(tester.element(help), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(find.text('1 online'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(help).value, isTrue);
+      await tester.tap(help);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(help).value, isFalse);
+      expect((app.prefs.helpContacts, node.link.helpContacts), (false, false));
+    });
+
     testWidgets('setup starts with the terms; accepting them leads to the identity', (tester) async {
       await show(
         tester,
@@ -637,15 +1001,29 @@ void main() {
       final name = nameAt(), photo = photoAt();
       expect(name.dy, lessThan(photo.dy - 100), reason: 'the name comes first, then the picture');
 
-      s.path = 'Direct connection';
+      s.kind = PathKind.ipv6;
       s.started = DateTime.now();
       s.set('active');
       await tester.pump();
-      expect(find.text('Direct connection'), findsOneWidget);
+      expect(find.text('Direct, IPv6'), findsOneWidget);
       expect(find.text('0:00'), findsOneWidget);
       expect(nameAt(), name);
       expect(photoAt(), photo);
-      expect(tester.getTopLeft(find.text('Direct connection')).dy, greaterThan(photo.dy + 68));
+      expect(tester.getTopLeft(find.text('Direct, IPv6')).dy, greaterThan(photo.dy + 68));
+      // On the way to another network, the call goes on and says so.
+      s
+        ..reconnecting = true
+        ..changed();
+      await tester.pump();
+      expect((find.text('Reconnecting…').evaluate().length, find.text('Direct, IPv6').evaluate().length), (1, 0));
+      s
+        ..reconnecting = false
+        ..kind = PathKind.contact
+        ..changed();
+      node.links.set(rosa, LinkPhase.active, kind: PathKind.contact, via: sam);
+      await tester.pump();
+      expect(find.text('Through Sam'), findsOneWidget);
+      expect(photoAt(), photo);
       // Each button carries its name for screen readers.
       final handle = tester.ensureSemantics();
       expect(
@@ -746,8 +1124,9 @@ void main() {
       await show(tester, HomeScreen(app: app));
       await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('You')));
       await tester.pump(const Duration(milliseconds: 400));
+      await tester.scrollUntilVisible(find.text('Clear sky'), 200, scrollable: find.byType(Scrollable).last);
       await tester.ensureVisible(find.text('Clear sky'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Clear sky'));
       await tester.pump();
       expect(app.prefs.theme, Prefs.clearSky);
@@ -766,6 +1145,127 @@ void main() {
         expect(box.contains(r.topLeft) && box.contains(r.bottomRight), isTrue, reason: '$r in $box');
       }
     }
+  });
+
+  group('Google Drive mailbox', () {
+    late _Drive drive;
+    late Map<String, String> answer; // what Google says
+    setUp(() async {
+      answer = {'token': 't1'};
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return c.method == 'driveToken' ? answer : null;
+      });
+      app = AppState.running(node, rtc, drive: (a) => drive = _Drive(a));
+    });
+
+    Map asked(int i) => named('driveToken')[i].arguments as Map;
+
+    test('turned on: Google asks the user, all is tried once, then mail may wait there', () async {
+      expect(node.links.driveOn, isFalse, reason: 'contacts’ files are read, nothing of mine lies there');
+      expect(await app.turnOnMailbox(), isNull);
+      expect(asked(0), {'account': null, 'bad': null, 'ask': true});
+      expect(named('driveToken'), hasLength(1), reason: 'that token is good for an hour');
+      expect(drive.done, ['account', 'clear', 'check']);
+      expect((node.links.driveOn, app.prefs.mailbox, app.prefs.mailboxAccount), (true, true, 'me@example.com'));
+      final saved = Prefs.fromJson(app.prefs.toJson());
+      expect((saved.mailbox, saved.mailboxAccount, saved.mailboxLeft), (true, 'me@example.com', false));
+      // Google no longer takes the token: a new one, without asking the user.
+      answer = {'token': 't2'};
+      expect(await app.mailboxToken(bad: 't1'), 't2');
+      expect(asked(1), {'account': 'me@example.com', 'bad': 't1', 'ask': false});
+      expect(await app.mailboxToken(bad: 't1'), 't2', reason: 'someone else already got the new one');
+      expect(named('driveToken'), hasLength(2));
+    });
+
+    test('whatever goes wrong is said in words, and it stays off', () async {
+      for (final (error, words) in [
+        ('cancelled', ''),
+        ('unregistered', 'Google doesn’t know this app yet'),
+        ('missing', 'Google Play services'),
+        ('offline', 'can’t be reached'),
+        ('failed', 'Google said no (8/123)'),
+      ]) {
+        answer = {'error': error, if (error == 'failed') 'code': '8/123'};
+        final why = await app.turnOnMailbox();
+        words.isEmpty ? expect(why, '') : expect(why, contains(words));
+        expect((app.prefs.mailbox, node.links.driveOn, app.mailboxBusy), (false, false, false), reason: error);
+      }
+      answer = {'token': 't1'};
+      for (final (trouble, words) in [
+        (DriveTrouble.full, 'Drive is full'),
+        (DriveTrouble.sharing, 'Try another account'),
+        (DriveTrouble.setup, 'Google doesn’t know this app yet'),
+        (DriveTrouble.unreachable, 'can’t be reached'),
+      ]) {
+        drive.trouble = trouble;
+        expect(await app.turnOnMailbox(), contains(words));
+        expect((app.prefs.mailbox, node.links.driveOn), (false, false), reason: '$trouble');
+      }
+    });
+
+    test('turned off: the files go and the permission is given back, later if there is no network now', () async {
+      await app.turnOnMailbox();
+      drive.done.clear();
+      drive.trouble = DriveTrouble.unreachable;
+      await app.turnOffMailbox();
+      expect((app.prefs.mailbox, app.prefs.mailboxLeft, node.links.driveOn), (false, true, false));
+      expect(named('driveRevoke'), isEmpty);
+      drive.trouble = null;
+      await app.tidyMailbox();
+      expect(drive.done, ['clear']);
+      expect(named('driveRevoke').single.arguments, 'me@example.com');
+      expect((app.prefs.mailboxLeft, app.prefs.mailboxAccount), (false, ''));
+      await app.tidyMailbox();
+      expect(drive.done, ['clear'], reason: 'nothing is left to do');
+    });
+
+    testWidgets('the switch: on, the account, permission needed again, off', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      tester.view.physicalSize = const Size(1000, 2150);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(home: SettingsScreen(app: app)));
+      final box = find.widgetWithText(SwitchListTile, 'Google Drive mailbox');
+      await tester.scrollUntilVisible(box, 200, scrollable: find.byType(Scrollable).last);
+      await Scrollable.ensureVisible(tester.element(box), alignment: 0.5);
+      await tester.pumpAndSettle();
+      Future<void> flip() async {
+        await tester.runAsync(() async {
+          await tester.tap(box);
+          await settle(50);
+        });
+        await tester.pumpAndSettle();
+      }
+
+      bool on() => tester.widget<SwitchListTile>(box).value;
+      expect(on(), isFalse);
+      expect(find.textContaining('waits sealed in your own Google Drive'), findsOneWidget);
+      await flip();
+      expect(on(), isTrue);
+      expect(find.text('The mailbox is ready'), findsOneWidget);
+      expect(find.textContaining('me@example.com'), findsOneWidget);
+
+      // Google stops taking the token, and wants the user to say yes again.
+      app.mailboxTold(DriveTrouble.signIn);
+      await tester.pumpAndSettle();
+      expect(on(), isFalse);
+      expect(find.text('Needs your permission again'), findsOneWidget);
+      drive.done.clear();
+      await flip();
+      expect(on(), isTrue);
+      expect(named('driveToken').last.arguments, {'account': 'me@example.com', 'bad': null, 'ask': true});
+      expect(drive.done, ['check'], reason: 'the files contacts know of stay');
+
+      app.mailboxTold(DriveTrouble.unreachable); // passes by itself
+      await tester.pumpAndSettle();
+      expect(on(), isTrue);
+      await flip();
+      expect(on(), isFalse);
+      expect(app.prefs.mailbox, isFalse);
+      expect(drive.done, ['check', 'clear']);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('backup', () {

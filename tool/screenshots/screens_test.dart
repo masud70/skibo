@@ -20,7 +20,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:skibo/app_state.dart';
-import 'package:skibo/core/dht.dart';
 import 'package:skibo/core/invite.dart';
 import 'package:skibo/core/node.dart';
 import 'package:skibo/core/store.dart';
@@ -46,27 +45,13 @@ final _nineFortyOne = () {
 int _ago(int minutes) => _nineFortyOne - minutes * 60000;
 int _real(int minutes) => DateTime.now().millisecondsSinceEpoch - minutes * 60000;
 
-/// Other phones on the network, for the "connected" badge. Documentation
-/// addresses: nothing real.
-class _Dht extends Dht {
-  @override
-  List<Peer> get peers => [
-    for (var i = 1; i <= 7; i++) Peer(Uint8List(20)..[0] = i, InternetAddress('192.0.2.$i'), 47801),
-  ];
-}
-
 class _Node extends SkiboNode {
   _Node() : super(Store(Directory.systemTemp.createTempSync('skibo_shots')), MemoryVault());
 
-  final _dht = _Dht();
   final msgs = <String, List<Msg>>{};
   final strands = <String, List<Strand>>{};
   final seen = <String>{};
 
-  @override
-  bool get started => true;
-  @override
-  Dht get dht => _dht;
   @override
   Stream<KEvent> get events => const Stream.empty();
   @override
@@ -92,13 +77,12 @@ class _Node extends SkiboNode {
   }
 }
 
+/// How things stand with each contact: everyone else is at rest.
 class _Rtc extends Rtc {
   _Rtc(super.node);
-  final online = <String>{};
+  final ways = <String, LinkStatus>{};
   @override
-  LinkState stateOf(String cid) => online.contains(cid) ? LinkState.online : LinkState.offline;
-  @override
-  Future<void> connect(String cid, {bool retry = false}) async {}
+  LinkStatus status(String cid) => ways[cid] ?? const LinkStatus(LinkPhase.resting);
 }
 
 Future<void> _fonts() async {
@@ -186,13 +170,18 @@ void main() {
         secs: 754,
       ),
       Msg('2', false, _ago(9), 'Is it true there’s no server in between?', 'text', 'received'),
-      Msg('3', true, _ago(8), 'None at all. Your phone talks straight to mine.', 'text', 'delivered'),
+      Msg('3', true, _ago(8), 'None at all. Your phone talks straight to mine.', 'text', 'seen'),
       Msg('4', false, _ago(6), 'So nobody else can read this?', 'text', 'received'),
-      Msg('5', true, _ago(5), 'Only you and me. Not even Skibo.', 'text', 'delivered'),
+      Msg('5', true, _ago(5), 'Only you and me. Not even Skibo.', 'text', 'seen'),
       Msg('6', false, _ago(3), 'Love that', 'text', 'received'),
       Msg('7', false, _ago(2), 'Call you tonight?', 'text', 'received'),
     ];
-    rtc = _Rtc(node)..online.addAll([amara, leo, priya]);
+    rtc = _Rtc(node)
+      ..ways.addAll({
+        amara: const LinkStatus(LinkPhase.active, kind: PathKind.sameWifi),
+        leo: const LinkStatus(LinkPhase.active, kind: PathKind.ipv6),
+        priya: const LinkStatus(LinkPhase.active, kind: PathKind.ipv4),
+      });
     app = AppState.running(node, rtc)
       ..prefs.backupAsked = true
       ..prefs.terms = kTermsVersion;
@@ -281,7 +270,7 @@ void main() {
 
   testWidgets('call', (tester) async {
     final s = CallSession(leo, 'c1', false, true, 'calling')
-      ..path = 'Direct connection'
+      ..kind = PathKind.ipv6
       ..started = DateTime.now().subtract(const Duration(minutes: 4, seconds: 12));
     s.set('active');
     await shot(tester, 'call', CallScreen(app: app, s: s));

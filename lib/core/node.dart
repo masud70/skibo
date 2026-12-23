@@ -1,250 +1,44 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
-import 'bytes.dart';
-import 'crypto.dart';
-import 'dht.dart';
-import 'doorbell.dart';
+import 'package:skibo_link/skibo_link.dart';
+
 import 'invite.dart';
+import 'models.dart';
 import 'ratchet.dart';
 import 'store.dart';
 
-class Identity {
-  String name;
-  final Uint8List edSeed, xSeed, ed, x, doorbell;
+export 'models.dart';
 
-  /// Proves an invite came from me. A new one turns old invite links off.
-  String token;
-
-  Identity(this.name, this.edSeed, this.xSeed, this.ed, this.x, this.doorbell, this.token);
-
-  static Future<Identity> create(String name) async {
-    final es = randomBytes(32), xs = randomBytes(32);
-    return Identity(name, es, xs, await Crypto.edPub(es), await Crypto.xPub(xs),
-        randomBytes(32), newId(9));
-  }
-
-  String get id => b64(ed);
-
-  Map<String, dynamic> toJson() => {
-        'n': name, 'es': b64(edSeed), 'xs': b64(xSeed), 'e': b64(ed), //
-        'x': b64(x), 'd': b64(doorbell), 't': token,
-      };
-
-  static Identity fromJson(Map j) => Identity(j['n'], unb64(j['es']), unb64(j['xs']),
-      unb64(j['e']), unb64(j['x']), unb64(j['d']), j['t']);
-}
-
-class Contact {
-  PeerCard card;
-  List<String> addrs;
-  int added;
-  bool verified;
-  String? lastText;
-  int lastTs;
-  int unread;
-
-  /// The invite token we used to add them, kept until they answer. While it is
-  /// set, every ring to them carries it, so an invite still lands if their
-  /// phone was off when we added them.
-  String? tok;
-
-  /// Someone I chose: I added them, accepted them or wrote to them. A person
-  /// who added me with my invite is not known until then, and the privacy
-  /// settings can hold their messages and calls back.
-  bool known;
-
-  /// Nothing from them is answered, read or rung: no knock, link, message,
-  /// call or strand. They are not told.
-  bool blocked;
-
-  /// The last time they were blocked, and unblocked. Messages written in
-  /// between wait on their phone; when they arrive, they are dropped.
-  int blockedAt, unblockedAt;
-
-  /// The version of their profile photo held on this phone ('' for none).
-  String photoV;
-
-  /// Which session we write in: 0 at first. When either phone restores a
-  /// backup, both start over in a new session numbered by the time of the
-  /// restore (see [SkiboNode.importArchive]).
-  int epoch;
-
-  Contact(this.card, this.addrs,
-      {int? added, this.verified = false, this.lastText, this.lastTs = 0, this.unread = 0, this.tok,
-      this.known = true, this.blocked = false, this.photoV = '', this.blockedAt = 0, this.unblockedAt = 0,
-      this.epoch = 0})
-      : added = added ?? DateTime.now().millisecondsSinceEpoch;
-
-  String get id => card.id;
-  String get name => card.name;
-
-  Map<String, dynamic> toJson() => {
-        'c': card.toJson(), 'a': addrs, 'ad': added, 'v': verified, //
-        'lt': lastText, 'ls': lastTs, 'u': unread, if (tok != null) 'tk': tok,
-        'k': known, 'b': blocked, 'pv': photoV,
-        if (blockedAt > 0) ...{'ba': blockedAt, 'ua': unblockedAt},
-        if (epoch > 0) 'ep': epoch,
-      };
-
-  static Contact fromJson(Map j) => Contact(
-      PeerCard.fromJson(j['c']), List<String>.from(j['a'] ?? const []),
-      added: j['ad'], verified: j['v'] ?? false, lastText: j['lt'],
-      lastTs: j['ls'] ?? 0, unread: j['u'] ?? 0, tok: j['tk'],
-      known: j['k'] ?? true, blocked: j['b'] ?? false, photoV: j['pv'] ?? '',
-      blockedAt: j['ba'] ?? 0, unblockedAt: j['ua'] ?? 0, epoch: j['ep'] ?? 0);
-}
-
-/// How a call ended, from this phone's side.
-abstract final class CallResult {
-  static const ok = 'ok', // talked; [Msg.secs] says how long
-      missed = 'missed', // rang here, nobody answered
-      declined = 'declined', // turned down (here, or by them for my call)
-      cancelled = 'cancelled', // I hung up before they answered
-      noAnswer = 'noanswer', // I rang until it gave up
-      busy = 'busy', // they were on another call
-      failed = 'failed', // no direct path, or no microphone
-      silenced = 'silenced'; // an unknown caller, held back by my settings
-}
-
-class Msg {
-  final String id;
-
-  /// Mine. For a call: I made it.
-  final bool out;
-  final int ts;
-  final String text;
-  final String kind; // text | call
-  String st; // pending | sent | delivered | received
-
-  /// Calls only: a video call, how it ended ([CallResult]) and for how long.
-  final bool video;
-  final String result;
-  final int secs;
-
-  Msg(this.id, this.out, this.ts, this.text, this.kind, this.st,
-      {this.video = false, this.result = CallResult.ok, this.secs = 0});
-
-  /// A call, written out for the chat list and notifications.
-  static String callText({required bool out, required bool video, required String result, int secs = 0}) {
-    final kind = video ? 'Video call' : 'Voice call', lower = video ? 'video call' : 'voice call';
-    return switch (result) {
-      CallResult.ok => secs > 0 ? '$kind · ${talkTime(secs)}' : kind,
-      CallResult.missed => 'Missed $lower',
-      CallResult.declined => out ? '$kind · Declined' : 'Declined $lower',
-      CallResult.cancelled => '$kind · Cancelled',
-      CallResult.noAnswer => '$kind · No answer',
-      CallResult.busy => '$kind · Busy',
-      CallResult.failed => '$kind · Couldn’t connect',
-      CallResult.silenced => 'Silenced $lower',
-      _ => kind,
-    };
-  }
-
-  /// 45 sec, 2 min 16 sec, 1 hr 5 min.
-  static String talkTime(int secs) {
-    if (secs < 60) return '$secs sec';
-    if (secs < 3600) return '${secs ~/ 60} min${secs % 60 == 0 ? '' : ' ${secs % 60} sec'}';
-    return '${secs ~/ 3600} hr${secs % 3600 ~/ 60 == 0 ? '' : ' ${secs % 3600 ~/ 60} min'}';
-  }
-
-  /// The call didn't happen: missed, declined, failed or the like.
-  bool get callBad => kind == 'call' && result != CallResult.ok;
-
-  Map<String, dynamic> toJson() => {
-        'id': id, 'o': out, 'ts': ts, 'x': text, 'k': kind, 'st': st,
-        if (kind == 'call') ...{'v': video, 'r': result, 'd': secs},
-      };
-
-  static Msg fromJson(Map j) {
-    final text = j['x'] as String? ?? '', kind = j['k'] as String? ?? 'text';
-    if (kind == 'call' && j['r'] is! String) {
-      // Logged before calls kept their details: read them back from the words.
-      final (out, video, result, secs) = _oldCall(text, j['o'] == true);
-      return Msg(j['id'], out, j['ts'], text, kind, j['st'], video: video, result: result, secs: secs);
-    }
-    return Msg(j['id'], j['o'], j['ts'], text, kind, j['st'],
-        video: j['v'] == true, result: j['r'] as String? ?? CallResult.ok, secs: j['d'] as int? ?? 0);
-  }
-
-  static (bool, bool, String, int) _oldCall(String text, bool out) {
-    final t = text.toLowerCase(), video = t.contains('video');
-    if (t.startsWith('missed')) return (false, video, CallResult.missed, 0);
-    if (t.startsWith('declined')) return (false, video, CallResult.declined, 0);
-    if (t.contains('declined')) return (true, video, CallResult.declined, 0);
-    if (t.contains('cancelled')) return (true, video, CallResult.cancelled, 0);
-    if (t.contains('no answer')) return (true, video, CallResult.noAnswer, 0);
-    if (t.contains('busy')) return (true, video, CallResult.busy, 0);
-    if (t.contains('failed')) return (true, video, CallResult.failed, 0);
-    final d = RegExp(r'(\d+):(\d\d)$').firstMatch(t);
-    final secs = d == null ? 0 : int.parse(d.group(1)!) * 60 + int.parse(d.group(2)!);
-    return (out, video, CallResult.ok, secs);
-  }
-}
-
-/// A photo or a few words shared with all my contacts for 24 hours.
-class Strand {
-  static const life = Duration(hours: 24);
-  final String id;
-  final int ts;
-  final String kind; // text | photo
-  final String text; // the words, or a photo's caption
-  final int bg; // a text strand's colour, an index into the app's list
-
-  Strand(this.id, this.ts, this.kind, this.text, this.bg);
-
-  bool get live => DateTime.now().millisecondsSinceEpoch - ts < life.inMilliseconds;
-
-  Map<String, dynamic> toJson() => {'id': id, 'ts': ts, 't': kind, 'x': text, 'bg': bg};
-
-  /// Null for anything malformed: these come from other phones.
-  static Strand? tryParse(Object? j) {
-    if (j is! Map) return null;
-    final id = j['id'], ts = j['ts'], kind = j['t'], text = j['x'] ?? '', bg = j['bg'] ?? 0;
-    if (id is! String || !RegExp(r'^[A-Za-z0-9_-]{4,32}$').hasMatch(id)) return null;
-    if (ts is! int || kind is! String || text is! String || bg is! int) return null;
-    if ((kind != 'text' && kind != 'photo') || text.length > 700 || bg < 0 || bg > 15) return null;
-    if (kind == 'text' && text.trim().isEmpty) return null;
-    return Strand(id, ts, kind, text, bg);
-  }
-}
-
-class KEvent {
-  final String type;
-  final String? cid;
-  final Object? data;
-  KEvent(this.type, [this.cid, this.data]);
-}
-
-const _rank = {'pending': 0, 'sent': 1, 'delivered': 2, 'received': 2};
-
-/// The Skibo engine: identity, contacts, doorbell, encrypted messages.
-/// It never talks to a server; the only network it uses is [dht], made of
-/// other users' devices, plus direct links that the app layer opens.
-class SkiboNode {
+/// The Skibo engine: who I am, my contacts, and what we write to each other,
+/// kept encrypted on this phone. Getting it to the other phone is [link]'s
+/// part, which needs no server either: only the two phones, a contact's
+/// phone in between, or a public phone book.
+class SkiboNode implements LinkHost {
   final Store store;
   final Vault vault;
-  final int port;
-  final bool lan;
+
+  /// Links to my contacts' phones (packages/skibo_link).
+  late final SkiboLink link;
   Identity? me;
   final contacts = <String, Contact>{};
   final _sessions = <String, Ratchet>{};
+
+  /// What a contact's phone does not have yet, oldest first: sealed messages,
+  /// and rings (see [_ring]).
   final _outbox = <String, List<Map<String, dynamic>>>{};
-  final _msgs = <String, List<Msg>>{};
-  List<String> _peerCache = [];
+  final _logs = <String, Future<List<Msg>>>{};
+  final _turns = <String, Future<void>>{};
   List<String> _homes = [];
-  Dht? _dht;
-  RingAssembler? _asm;
-  List<Uint8List> _listening = [];
-  int _epoch = -1;
-  Timer? _timer;
+
+  /// People I deleted, and when they last used my invite (by their clock).
+  /// Their hello of that time lies in the phone book for hours, and must not
+  /// bring them back. If they use an invite again, they may ask again.
+  final _deleted = <String, int>{};
+  static String _deletedKey(String cid) => b64(Crypto.sha256(utf8b('skibo/deleted/$cid')).sublist(0, 9));
   final _events = StreamController<KEvent>.broadcast();
-  final _knockKeys = <String, Uint8List>{};
-  final _reached = <String, DateTime>{};
-  final _receiving = <Future<void>>{};
-  void Function(String)? log;
 
   /// My profile photo (a small JPEG) and its version, which contacts compare.
   Uint8List? myPhoto;
@@ -260,22 +54,34 @@ class SkiboNode {
   final _views = <String, Set<String>>{};
   final _seen = <String>{};
   final _strandImages = <String, Uint8List>{};
-  Timer? _strandTimer;
+  Timer? _strandTimer, _bellTimer, _saveTimer;
 
-  /// Tests only: set up the DHT (e.g. a simulated network) before it starts.
-  void Function(Dht)? debugConfigure;
+  /// [createPeer], [scale] and [members] are for tests: another WebRTC, a
+  /// faster clock, a phone book of their own.
+  SkiboNode(
+    this.store,
+    this.vault, {
+    int port = 47801,
+    bool lan = true,
+    PeerMaker? createPeer,
+    double scale = 1,
+    Iterable<Member> members = const [],
+  }) {
+    link = SkiboLink(this, port: port, lan: lan, createPeer: createPeer, scale: scale, members: members)
+      ..onMessage = ((from, _, body) async => await receive(from, body) != null)
+      ..onSent = markSent
+      ..onDelivered = ack
+      ..onRing = _onRing
+      ..onInvite = ((token) => token == me?.token)
+      ..onConnected = _onConnected;
+  }
 
-  SkiboNode(this.store, this.vault, {this.port = 47801, this.lan = true});
+  set log(void Function(String)? f) => link.log = f;
+  void Function(String)? get log => link.log;
 
   Stream<KEvent> get events => _events.stream;
-  Dht get dht => _dht!;
-  bool get started => _dht?.running ?? false;
-
-  /// [start] ran: [dht] exists, though its socket may be reopening.
-  bool get networkStarted => _dht != null;
   bool get hasIdentity => me != null;
-  void _emit(String type, [String? cid, Object? data]) =>
-      _events.add(KEvent(type, cid, data));
+  void _emit(String type, [String? cid, Object? data]) => _events.add(KEvent(type, cid, data));
 
   // ---------------------------------------------------------------- lifecycle
 
@@ -283,6 +89,7 @@ class SkiboNode {
     await store.open(vault);
     final idj = await vault.read('identity');
     if (idj != null) me = Identity.fromJson(jsonDecode(idj));
+    _identity = null;
     for (final j in (await store.readDoc('contacts') as List? ?? const [])) {
       final c = Contact.fromJson(j);
       contacts[c.id] = c;
@@ -291,8 +98,9 @@ class SkiboNode {
     s.forEach((k, v) => _sessions[k] = Ratchet.fromJson(Map<String, dynamic>.from(v)));
     final o = await store.readDoc('outbox') as Map? ?? const {};
     o.forEach((k, v) => _outbox[k] = [for (final e in v) Map<String, dynamic>.from(e)]);
-    _peerCache = List<String>.from(await store.readDoc('peers') ?? const []);
+    await store.deleteDoc('peers'); // 1.0.1 kept other phones' addresses there
     _homes = List<String>.from(await store.readDoc('homes') ?? const []);
+    _deleted.addAll(Map<String, int>.from(await store.readDoc('deleted') as Map? ?? const {}));
     final p = await store.readDoc('profile');
     if (p is Map && p['p'] is String) {
       myPhoto = unb64(p['p'] as String);
@@ -308,26 +116,77 @@ class SkiboNode {
 
   Future<void> createIdentity(String name) async {
     me = await Identity.create(name.trim());
-    await vault.write('identity', jsonEncode(me!.toJson()));
+    await _saveIdentity();
   }
 
   Future<void> rename(String name) async {
     me!.name = name.trim();
-    await vault.write('identity', jsonEncode(me!.toJson()));
+    await _saveIdentity();
     _emit('me');
   }
 
-  /// A new invite token: links handed out before stop working. People already
-  /// in contacts, and invites I am still waiting on, are not affected.
+  Future<void> _saveIdentity() {
+    _identity = null;
+    return vault.write('identity', jsonEncode(me!.toJson()));
+  }
+
+  /// A new invite: links handed out before stop working, and whoever has one
+  /// can no longer look up where this phone is. People already in contacts,
+  /// and invites I am still waiting on, are not affected.
   Future<void> resetInvite() async {
     me!.token = newId(9);
-    await vault.write('identity', jsonEncode(me!.toJson()));
+    await _newBell();
+  }
+
+  /// Finds a way to my contacts from now on. Links themselves need WebRTC:
+  /// see [SkiboLink.startLinks].
+  Future<void> start() async {
+    _homes.forEach(link.wire.addHome);
+    for (final cid in _outbox.keys.toList()) {
+      await _offerAll(cid);
+    }
+    await link.start();
+    _strandTimer = Timer.periodic(const Duration(minutes: 10), (_) => pruneStrands());
+    _bellTimer = Timer.periodic(link.t.s(60), (_) => unawaited(_spreadBell()));
+  }
+
+  Future<void> stop() async {
+    _strandTimer?.cancel();
+    _bellTimer?.cancel();
+    await link.stop();
+    if (_saveTimer?.isActive ?? false) await _saveContacts();
+    await Future.wait(_turns.values.toList());
+    await store.settle();
+  }
+
+  /// Always-on Skibo devices the user runs themselves (a home computer running
+  /// `tool/skibo_home.dart`): one more way for rings, on networks where the
+  /// public phone book does not work.
+  List<String> get homes => List.unmodifiable(_homes);
+
+  /// Adds a home device by `host:port`. Returns false if it did not answer.
+  Future<bool> addHome(String addr) async {
+    final a = addr.trim();
+    if (parseAddr(a) == null) throw const FormatException('Use the form 192.168.1.20:47801 or [2001:db8::1]:47801');
+    final ok = await link.wire.ping(a);
+    if (ok && !_homes.contains(a)) {
+      _homes = [..._homes, a];
+      link.wire.addHome(a);
+      await store.writeDoc('homes', _homes);
+    }
+    return ok;
+  }
+
+  Future<void> removeHome(String addr) async {
+    _homes = [for (final h in _homes) if (h != addr) h];
+    link.wire.removeHome(addr);
+    await store.writeDoc('homes', _homes);
   }
 
   // ---------------------------------------------------------------- profile
 
   /// Sets (or with null removes) my profile photo. Contacts fetch it the next
-  /// time they link to this phone; [Rtc] tells the ones linked now.
+  /// time they link to this phone; Rtc tells the ones linked now.
   Future<void> setPhoto(Uint8List? jpeg) async {
     myPhoto = jpeg;
     myPhotoV = jpeg == null ? '' : b64(Crypto.sha256(jpeg).sublist(0, 9));
@@ -343,7 +202,7 @@ class SkiboNode {
     if (c == null || c.blocked) return false;
     final n = name.trim();
     if (n.isNotEmpty && n.length <= 60 && n != c.name) {
-      c.card = PeerCard(n, c.card.ed, c.card.x, c.card.doorbell, c.card.addrs);
+      c.card = c.card.copyWith(name: n);
       await _saveContacts();
     }
     if (photoV == c.photoV) return false;
@@ -476,12 +335,14 @@ class SkiboNode {
     _emit('strands', cid);
   }
 
-  /// I looked at a contact's strand. True the first time.
-  Future<bool> markStrandSeen(String owner, String id) async {
-    if (!_seen.add('$owner/$id')) return false;
+  /// I looked at a contact's strand. The first time, its owner hears of it
+  /// with the next link or mail between us.
+  Future<void> markStrandSeen(String owner, String id) async {
+    if (!_seen.add('$owner/$id')) return;
     await _saveStrands();
     _emit('strands', owner);
-    return true;
+    if (contacts[owner]?.blocked ?? true) return;
+    await _ring(owner, 'strand-seen', {'id': id}, id: 'strand:$id', quiet: true);
   }
 
   /// A contact looked at one of my strands.
@@ -518,380 +379,235 @@ class SkiboNode {
     }
   }
 
-  Future<void> start() async {
-    final d = _dht = Dht(preferredPort: port, lan: lan)..log = log;
-    d.homes.addAll(_homes);
-    d.onPeers = (p) {
-      _peerCache = p;
-      store.writeDoc('peers', p);
-      _emit('net');
+  // ---------------------------------------------- what the links need to know
+
+  LinkIdentity? _identity;
+
+  @override
+  LinkIdentity get identity => _identity ??= LinkIdentity(
+    edSeed: me!.edSeed,
+    ed: me!.ed,
+    xSeed: me!.xSeed,
+    x: me!.x,
+    bell: me!.doorbell,
+    oldBells: [for (final o in me!.oldBells) o.secret],
+  );
+
+  @override
+  Iterable<LinkPeer> get peers => contacts.values;
+  @override
+  LinkPeer? peer(String id) => contacts[id];
+
+  @override
+  Future<Map<String, dynamic>> greeting(String id) async {
+    final c = contacts[id];
+    return {
+      if (c?.tok != null) ...{'tok': c!.tok, 'at': c.tokAt},
+      'card': _card().toJson(),
     };
-    d.onKnock = _onKnock;
-    debugConfigure?.call(d);
-    await d.start();
-    for (final cid in contacts.keys) {
-      unawaited(_knockKey(cid));
+  }
+
+  @override
+  Future<void> learned(String id, List<String> addrs) async {
+    final c = contacts[id];
+    if (c == null) return;
+    final all = _merge(addrs, c.addrs);
+    if (all.join(' ') == c.addrs.join(' ')) return;
+    c.addrs = all;
+    // Nothing on the screen depends on these, and more may follow.
+    if (!(_saveTimer?.isActive ?? false)) {
+      _saveTimer = Timer(const Duration(seconds: 1), () => unawaited(_writeContacts()));
     }
-    _asm = RingAssembler(me!.xSeed, me!.x, me!.ed);
-    _rollDoorbell();
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _rollDoorbell());
-    _strandTimer = Timer.periodic(const Duration(minutes: 10), (_) => pruneStrands());
-    unawaited(rejoin());
   }
 
-  /// Joins the network through cached peers and contacts' last addresses.
-  Future<void> rejoin({bool networkChanged = false}) async {
-    dht.resetRoutes(networkChanged: networkChanged);
-    await dht.bootstrap({..._homes, ..._peerCache, for (final c in contacts.values) ...c.addrs});
-    _emit('net');
-  }
+  /// Newest first. Older addresses stay for a while: a phone comes back to
+  /// the same Wi-Fi.
+  static List<String> _merge(List<String> fresh, List<String> old) => {
+    for (final a in fresh.take(12))
+      if (parseAddr(a) case (final ip, final port) when port > 0 && port < 65536 && !ip.isLoopback && Door.sendable(ip)) a,
+    ...old,
+  }.take(12).toList();
 
-  /// Always-on Skibo devices the user runs themselves (a home computer running
-  /// `tool/skibo_home.dart`). They are just peers, but ones this phone always
-  /// tries first, so it can join the network without any invite in hand.
-  List<String> get homes => List.unmodifiable(_homes);
+  @override
+  Future<Object?> loadDoc(String name) => store.readDoc('net-$name');
+  @override
+  Future<void> saveDoc(String name, Object? json) => store.writeDoc('net-$name', json);
 
-  /// Adds a home device by `host:port`. Returns false if it did not answer.
-  Future<bool> addHome(String addr) async {
-    final a = addr.trim();
-    if (parseAddr(a) == null) throw const FormatException('Use the form 192.168.1.20:47801 or [2001:db8::1]:47801');
-    final ok = await dht.bootstrap([a]) > 0;
-    if (ok && !_homes.contains(a)) {
-      _homes = [..._homes, a];
-      dht.pinHome(a);
-      await store.writeDoc('homes', _homes);
+  /// A link to this contact just came up.
+  void _onConnected(String cid) {
+    final c = contacts[cid];
+    if (c == null) return;
+    if (c.tok != null) {
+      c.tok = null; // they answered, so they know me
+      unawaited(_saveContacts());
     }
-    _emit('net');
-    return ok;
-  }
-
-  Future<void> removeHome(String addr) async {
-    _homes = [for (final h in _homes) if (h != addr) h];
-    dht.homes.remove(addr);
-    await store.writeDoc('homes', _homes);
-    _emit('net');
-  }
-
-  Future<void> stop() async {
-    _timer?.cancel();
-    _strandTimer?.cancel();
-    await _dht?.stop();
-    await Future.wait(_receiving.toList());
-  }
-
-  void _track(Future<void> work) {
-    _receiving.add(work);
-    work.whenComplete(() => _receiving.remove(work));
-  }
-
-  void _rollDoorbell() {
-    final e = doorbellEpoch();
-    if (e == _epoch) return;
-    _epoch = e;
-    final keys = listenKeys(me!.doorbell);
-    for (final k in _listening) {
-      if (!keys.any((n) => bytesEqual(n, k))) dht.unlisten(k);
-    }
-    for (final k in keys) {
-      dht.listen(k, (vid, data) => _track(_onChunk(data)));
-    }
-    _listening = keys;
+    _emit('linked', cid);
   }
 
   // ------------------------------------------------------------------ rings
 
-  Future<void> _onChunk(Uint8List data) async {
-    final r = await _asm!.add(data);
-    if (r != null) await _onRing(r);
+  /// A short message that is no part of the conversation. It waits in the
+  /// outbox like one until it arrived. [quiet]: it goes along when there is a
+  /// way, but is no reason to look for one.
+  Future<void> _ring(String cid, String type, Map<String, dynamic> body, {String? id, bool quiet = false}) async {
+    final e = {'id': id ?? newId(), 'r': type, 'b': body, if (quiet) 'q': true};
+    (_outbox[cid] ??= [])
+      ..removeWhere((o) => o['id'] == e['id'])
+      ..add(e);
+    await _saveOutbox();
+    await _offer(cid, e);
   }
 
-  Future<void> _onRing(Ring r) async {
-    final cid = b64(r.from);
-    final m = r.msg;
-    log?.call('ring ${r.type} from ${contacts[cid]?.name ?? cid.substring(0, 6)}');
-    final na = List<String>.from(m['na'] as List? ?? const []);
+  /// Takes rings of this type back that did not arrive yet.
+  List<Map<String, dynamic>> _withdraw(String cid, String type) {
+    final had = [...?_outbox[cid]?.where((e) => e['r'] == type)];
+    for (final e in had) {
+      _outbox[cid]!.remove(e);
+      link.cancelMessage(cid, e['id'] as String);
+    }
+    return had;
+  }
+
+  Future<void> _offer(String cid, Map<String, dynamic> e) {
+    final id = e['id'] as String, quiet = e['q'] == true;
+    return e['r'] is String
+        ? link.sendRing(cid, e['r'] as String, Map<String, dynamic>.from(e['b'] as Map), id: id, quiet: quiet)
+        : link.sendMessage(cid, id, {...e}..remove('q'), quiet: quiet);
+  }
+
+  Future<void> _offerAll(String cid) async {
+    if (contacts[cid]?.blocked ?? true) return;
+    for (final e in [...?_outbox[cid]]) {
+      await _offer(cid, e);
+    }
+  }
+
+  /// A ring arrived; its sender was checked. True if it was in order.
+  Future<bool> _onRing(String cid, String type, Map<String, dynamic> m) async {
+    if (contacts[cid]?.blocked ?? false) return false;
+    final card = PeerCard.tryParse(m['card']);
+    if (card != null && card.id != cid) return false;
     // Any ring holding my invite token introduces its sender, whatever else it
-    // carries: a hello that missed me while my phone was off rides along on
-    // their later offers.
-    if (contacts[cid]?.blocked ?? false) return;
+    // carries.
     if (m['tok'] != null) {
       // Someone new must hold my current invite. A contact may still send an
       // older token: my welcome, which stops that, has not reached them yet.
-      final isNew = !contacts.containsKey(cid);
-      if (m['card'] is! Map || (isNew && m['tok'] != me!.token)) return;
-      final card = PeerCard.fromJson(m['card'] as Map);
-      if (card.id != cid) return;
-      await _upsert(card, na, known: false);
-      unawaited(sendRing(cid, 'welcome', {'card': (await myCard()).toJson()}));
+      final isNew = !contacts.containsKey(cid), at = m['at'] is int ? m['at'] as int : 0;
+      if (card == null || (isNew && (m['tok'] != me!.token || at <= (_deleted[_deletedKey(cid)] ?? -1)))) return false;
+      (await _upsert(card, known: false, askedAt: at)).bellAt = 0;
+      unawaited(_sendCard(cid, quiet: !isNew));
       if (isNew) _emit('contact-added', cid);
-      if (r.type == 'hello') return;
     }
     final c = contacts[cid];
-    if (c == null) return; // a stranger without my invite
+    if (c == null) return false; // a stranger without my invite
     if (c.tok != null) {
       c.tok = null; // they rang me, so they know me
       await _saveContacts();
     }
-    switch (r.type) {
+    switch (type) {
       case 'welcome':
-        final card = PeerCard.fromJson(m['card'] as Map);
-        if (card.id != cid) return;
-        await _upsert(card, na);
-      case 'offer' || 'answer' || 'note':
-        final changed = await rememberAddresses(cid, na);
-        if (r.type == 'note') {
-          await _onNote(cid, m);
-        } else {
-          // The offer can be the first news of a contact's new IP. Punch
-          // towards it now, while the other router still expects replies.
-          if (changed) unawaited(knock(cid));
-          if (m['sid'] is String && m['sdp'] is String) {
-            _emit(r.type, cid, {'sid': m['sid'], 'sdp': m['sdp']});
-          }
-        }
+        if (card == null) return false;
+        await _upsert(card);
+      case 'note':
+        await _onNote(cid, m);
+      case 'seen':
+        await _onSeen(cid, m['ids']);
+      case 'strand-seen' when m['id'] is String:
+        await onStrandSeen(cid, m['id'] as String);
     }
-  }
-
-  /// [known]: for someone new, whether I chose them (see [Contact.known]).
-  Future<void> _upsert(PeerCard card, List<String> addrs, {bool known = true}) async {
-    final c = contacts[card.id];
-    final a = addrs.isNotEmpty ? addrs : card.addrs;
-    if (c == null) {
-      contacts[card.id] = Contact(card, a, known: known);
-    } else {
-      c.card = card;
-      if (a.isNotEmpty) c.addrs = _merge(a, c.addrs);
-    }
-    await _knockKey(card.id); // ready before their first knock
-    await _saveContacts();
-    unawaited(dht.bootstrap(a));
-  }
-
-  /// Newest first. Older addresses stay for a while: the one that reaches a
-  /// phone on mobile data was learned while it was still on Wi-Fi.
-  static List<String> _merge(List<String> fresh, List<String> old) =>
-      {...fresh, ...old}.take(12).toList();
-
-  /// Only accept endpoint updates from an authenticated ring or data channel.
-  /// Keep earlier interfaces too, so a Wi-Fi session can teach a phone where
-  /// to reach its contact on cellular before the Wi-Fi disappears.
-  Future<bool> rememberAddresses(String cid, Iterable<String> addresses) async {
-    final c = contacts[cid];
-    if (c == null) return false;
-    final fresh = addresses.take(12).where((a) {
-      final dst = parseAddr(a);
-      return dst != null && dst.$2 > 0 && dst.$2 <= 65535 &&
-          !dst.$1.isLoopback && Dht.sendable(dst.$1);
-    }).toList();
-    final merged = _merge(fresh, c.addrs);
-    if (merged.join(' ') == c.addrs.join(' ')) return false;
-    c.addrs = merged;
-    await _saveContacts();
     return true;
-  }
-
-  // ----------------------------------------------------------------- knocks
-
-  /// A key only this contact and I can compute, so each of us recognises the
-  /// other's knocks and nobody else learns anything from them.
-  Future<Uint8List?> _knockKey(String cid) async {
-    final k = _knockKeys[cid];
-    if (k != null) return k;
-    final c = contacts[cid];
-    if (c == null || me == null) return null;
-    final dh = await Crypto.dh(me!.xSeed, c.card.x);
-    return _knockKeys[cid] = Crypto.sha256(concat([utf8b('skibo/knock/v1'), dh]));
-  }
-
-  /// Changes every doorbell epoch and says who sent it.
-  static String _tag(Uint8List key, int epoch, Uint8List fromEd) =>
-      b64(Crypto.sha256(concat([key, u64be(epoch), fromEd])).sublist(0, 12));
-
-  String? _onKnock(String tag, InternetAddress ip, int port) {
-    final e = doorbellEpoch();
-    for (final c in contacts.values) {
-      if (c.blocked) continue; // no answer, as if this phone were not there
-      final key = _knockKeys[c.id];
-      if (key == null) {
-        unawaited(_knockKey(c.id));
-        continue;
-      }
-      for (final d in [e, e - 1, e + 1]) {
-        if (_tag(key, d, c.card.ed) == tag) {
-          _track(_heardFrom(c.id, fmtAddr(ip, port)));
-          return _tag(key, d, me!.ed);
-        }
-      }
-    }
-    return null;
-  }
-
-  /// Knocks on every address we know for a contact; true if they answered.
-  ///
-  /// This is how a phone at home reaches one on mobile data with no server:
-  /// home routers drop packets nobody asked for, but many mobile networks
-  /// let IPv6 in. So the phone at home knocks, the knock gets through, and
-  /// the router now lets the answer back in, along with the rings that
-  /// follow from the same address. Repeated while the two are not linked,
-  /// it also keeps that opening alive.
-  Future<bool> knock(String cid) async {
-    final key = await _knockKey(cid);
-    final c = contacts[cid];
-    if (c == null || c.blocked || key == null || !started) return false;
-    final e = doorbellEpoch();
-    final mine = _tag(key, e, me!.ed);
-    final theirs = {for (final d in [e - 1, e, e + 1]) _tag(key, d, c.card.ed)};
-    // A single working path is enough. Stale addresses time out independently.
-    final first = Completer<String?>();
-    final addresses = c.addrs.toList();
-    var left = addresses.length;
-    if (left == 0) return false;
-    for (final addr in addresses) {
-      dht.knock(addr, mine).then((r) {
-        if (first.isCompleted) return;
-        if (r != null && theirs.contains(r['kn'])) {
-          first.complete(addr);
-        } else if (--left == 0) {
-          first.complete(null);
-        }
-      });
-    }
-    final heard = await first.future;
-    if (heard == null || !started) return false;
-    final work = _heardFrom(cid, heard);
-    _track(work);
-    await work;
-    return true;
-  }
-
-  /// A contact just proved they are at [addr]. Remember it (it may be an
-  /// address they never told us, such as the one their router shows) and
-  /// tell the link layer, at most every 10 s, that a path is open.
-  Future<void> _heardFrom(String cid, String addr) async {
-    final c = contacts[cid];
-    if (c == null) return;
-    if (!c.addrs.contains(addr)) {
-      c.addrs = _merge([addr], c.addrs);
-      await _saveContacts();
-    }
-    final now = DateTime.now();
-    final last = _reached[cid];
-    if (last != null && now.difference(last) < const Duration(seconds: 10)) return;
-    _reached[cid] = now;
-    log?.call('reached ${c.name} at $addr');
-    _emit('reach', cid);
-  }
-
-  /// Rings a contact's doorbell: straight to their last known addresses and
-  /// through the DHT. Returns true if any device accepted it.
-  Future<bool> sendRing(String cid, String type, Map<String, dynamic> body) async {
-    final c = contacts[cid];
-    if (c == null) return false;
-    final intro = c.tok != null && type != 'welcome'
-        ? {'tok': c.tok, 'card': (await myCard()).toJson()}
-        : const <String, dynamic>{};
-    final chunks = await buildRing(
-      myEdSeed: me!.edSeed, myEd: me!.ed, toEd: c.card.ed, toX: c.card.x,
-      msg: {'t': type, ...intro, ...body, 'na': await dht.advertised()},
-    );
-    final key = doorbellKey(c.card.doorbell, doorbellEpoch());
-    var ok = false;
-    await Future.wait(chunks.map((ch) async {
-      final (vid, data) = ch;
-      final res = await Future.wait([
-        for (final a in c.addrs) dht.putDirect(a, key, data, vid: vid),
-        dht.put(key, data, vid: vid).then((n) => n > 0),
-      ]);
-      if (res.contains(true)) ok = true;
-    }));
-    return ok;
   }
 
   // --------------------------------------------------------------- contacts
 
-  Future<PeerCard> myCard() async =>
-      PeerCard(me!.name, me!.ed, me!.x, me!.doorbell, await dht.advertised());
+  PeerCard _card([List<String> addrs = const []]) =>
+      PeerCard(me!.name, me!.ed, me!.x, me!.doorbell, addrs, bellAt: me!.bellAt);
 
-  Future<String> inviteLink() async {
-    final mine = await dht.advertised();
-    final peers = [for (final p in dht.peers) p.addr].where((a) => !mine.contains(a)).take(4);
-    return Invite(await myCard(), me!.token, peers.toList()).toLink();
+  /// Takes a card that came signed by the person it names. [known]: for
+  /// someone new, whether I chose them (see [Contact.known]). [askedAt]: they
+  /// used my invite.
+  Future<Contact> _upsert(PeerCard card, {bool known = true, int askedAt = 0}) async {
+    final had = contacts[card.id];
+    final c = had ?? (contacts[card.id] = Contact(card, const [], known: known));
+    c.askedAt = max(c.askedAt, askedAt);
+    // An older card can come late: its doorbell secret is out of date.
+    had
+      ?..card = card.bellAt >= had.card.bellAt
+          ? card
+          : card.copyWith(doorbell: had.card.doorbell, bellAt: had.card.bellAt)
+      ..proven = true;
+    c.addrs = _merge(card.addrs, c.addrs);
+    await _saveContacts();
+    if (link.running) unawaited(link.contactsChanged(c.id));
+    return c;
   }
 
-  /// A manual rendezvous when neither phone knows the other's new address.
-  /// Reuse the same signed, recipient-sealed wire format and age check as
-  /// automatic signaling. Never share our own invitation token here.
-  Future<String> connectionLink(String cid) async {
-    final c = contacts[cid]!;
-    final chunks = await buildRing(
-      myEdSeed: me!.edSeed, myEd: me!.ed, toEd: c.card.ed, toX: c.card.x,
-      msg: {
-        't': 'connect',
-        'na': await dht.advertised(),
-        if (c.tok != null) ...{'tok': c.tok, 'card': (await myCard()).toJson()},
-      },
-    );
-    return webLink('connect', chunks.map((ch) => b64(ch.$2)).join('.'));
+  /// My card for a contact: they are new here, or my doorbell secret is.
+  Future<void> _sendCard(String cid, {bool quiet = true}) async {
+    if (contacts[cid]?.blocked ?? true) return;
+    _withdraw(cid, 'welcome');
+    await _ring(cid, 'welcome', {'card': _card().toJson()}, id: 'welcome:${me!.bellAt}', quiet: quiet);
   }
 
-  Future<Contact> applyConnectionLink(String text) async {
-    const invalid = FormatException('This connection link is invalid, expired or meant for someone else.');
-    final code = linkCode('connect', text);
-    if (code == null || code.isEmpty || code.length > 16000) throw invalid;
-    final asm = RingAssembler(me!.xSeed, me!.x, me!.ed);
-    Ring? ring;
-    final chunks = code.split('.');
-    if (chunks.length > 16) throw invalid;
-    for (final part in chunks) {
-      if (part.length > 960 || ring != null) throw invalid;
-      ring = await asm.add(unb64(part));
-    }
-    if (ring == null || ring.type != 'connect') throw invalid;
-    final cid = b64(ring.from);
-    final m = ring.msg;
-    if (m['na'] is! List) throw invalid;
-    final addrs = (m['na'] as List).whereType<String>().take(12).toList();
-    if (!contacts.containsKey(cid)) {
-      // A return link can finish an invitation from behind a different router.
-      if (m['tok'] != me!.token || m['card'] is! Map) throw invalid;
-      final card = PeerCard.fromJson(m['card'] as Map);
-      if (card.id != cid || card.id == me!.id || card.x.length != 32 ||
-          card.doorbell.length != 32) {
-        throw invalid;
-      }
-      await _upsert(card, addrs, known: false);
-    } else {
-      if (contacts[cid]!.blocked) throw invalid;
-      await rememberAddresses(cid, addrs);
-    }
-    unawaited(knock(cid));
-    if (m['tok'] == me!.token) {
-      unawaited(sendRing(cid, 'welcome', {'card': (await myCard()).toJson()}));
-    }
-    _emit('reconnect', cid);
-    return contacts[cid]!;
-  }
+  Future<String> inviteLink() async =>
+      (await Invite.make(me!.edSeed, _card(await link.addresses()), me!.token, members: link.membersForInvite())).toLink();
 
-  /// Adds the person behind an invite link and rings them with our card.
+  /// Adds the person behind an invite link and rings them with my card.
   Future<Contact> addFromInvite(String text) async {
     final inv = Invite.parse(text);
     if (inv == null) throw const FormatException('That is not a Skibo invite link.');
     if (bytesEqual(inv.card.ed, me!.ed)) {
       throw const FormatException('That is your own invite link.');
     }
-    await dht.bootstrap([...inv.card.addrs, ...inv.peers]);
-    await _upsert(inv.card, inv.card.addrs);
-    final c = contacts[inv.card.id]!;
-    c.tok = inv.token; // kept until they answer; see Contact.tok
-    c.known = true;
-    c.blocked = false; // adding someone again unblocks them
+    if (inv.sig == null) throw const FormatException('This invite link is from an older Skibo. Ask for a new one.');
+    if (!await inv.genuine()) throw const FormatException('This invite link is damaged. Ask for a new one.');
+    link.learnMembers(inv.members);
+    final c = await _upsert(inv.card);
+    final wasBlocked = c.blocked;
+    c
+      ..tok = inv
+          .token // kept until they answer; see Contact.tok
+      ..tokAt = DateTime.now().millisecondsSinceEpoch
+      ..known = true
+      ..blocked = false; // adding someone again unblocks them
     await _saveContacts();
-    await sendRing(inv.card.id, 'hello', {});
-    _emit('contact-added', inv.card.id);
-    return contacts[inv.card.id]!;
+    _emit('contact-added', c.id);
+    if (wasBlocked) await _offerAll(c.id);
+    // Who I am, for whenever their phone is there.
+    _withdraw(c.id, 'hello');
+    await _ring(c.id, 'hello', await greeting(c.id), id: 'hello:${me!.bellAt}');
+    if (link.running) unawaited(link.contactsChanged(c.id));
+    return c;
   }
 
-  /// True until a contact we added from their invite has answered us.
+  /// A manual rendezvous when neither phone finds the other: a few sealed
+  /// words for one contact, sent by hand with another app. Never holds my own
+  /// invite token.
+  Future<String> connectionLink(String cid) async => webLink('connect', (await link.introduction(cid))!);
+
+  Future<Contact> applyConnectionLink(String text) async {
+    const invalid = FormatException('This connection link is invalid, expired or meant for someone else.');
+    final code = linkCode('connect', text);
+    if (code == null || code.isEmpty || code.length > 16000) throw invalid;
+    final ring = await link.readIntroduction(code);
+    if (ring == null) throw invalid;
+    final cid = b64(ring.from), m = ring.msg, had = contacts[cid];
+    if (had?.blocked ?? false) throw invalid;
+    if (m['tok'] == me!.token) {
+      // A return link can finish an invitation from behind a different router.
+      final card = PeerCard.tryParse(m['card']);
+      if (card == null || card.id != cid || cid == me!.id) throw invalid;
+      await _upsert(card, known: false, askedAt: m['at'] is int ? m['at'] as int : 0);
+      unawaited(_sendCard(cid, quiet: false));
+      if (had == null) _emit('contact-added', cid);
+    } else if (had == null) {
+      throw invalid;
+    }
+    link.introduced(ring);
+    return contacts[cid]!;
+  }
+
+  /// True until a contact I added from their invite has answered.
   bool isUnconfirmed(String cid) => contacts[cid]?.tok != null;
 
   Future<void> setVerified(String cid, bool v) async {
@@ -900,38 +616,55 @@ class SkiboNode {
   }
 
   Future<void> deleteContact(String cid) async {
-    final hadPhoto = contacts.remove(cid)?.photoV.isNotEmpty ?? false;
-    _knockKeys.remove(cid);
-    _sessions.remove(cid);
-    _outbox.remove(cid);
-    _msgs.remove(cid);
-    photos.remove(cid);
-    await store.deleteLog(_logName(cid));
-    if (hadPhoto) await store.deleteDoc(_photoDoc(cid));
-    await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox()]);
-    await pruneStrands();
+    final c = contacts.remove(cid);
+    if (c == null) return;
+    _deleted[_deletedKey(cid)] = c.askedAt;
+    while (_deleted.length > 500) {
+      _deleted.remove(_deleted.keys.first);
+    }
+    link.forget(cid);
+    // After whatever of theirs is just being read.
+    await _inTurn(cid, () async {
+      if (contacts.containsKey(cid)) return; // added again already
+      _sessions.remove(cid);
+      _outbox.remove(cid);
+      _logs.remove(cid);
+      photos.remove(cid);
+      await store.deleteLog(_logName(cid));
+      if (c.photoV.isNotEmpty) await store.deleteDoc(_photoDoc(cid));
+      (await calls()).removeWhere((e) => e.$1 == cid);
+      await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox(), _saveCalls()]);
+      await store.writeDoc('deleted', _deleted);
+      await pruneStrands();
+    });
+    if (!c.blocked) await _newBell();
   }
 
-  /// Blocked: see [Contact.blocked]. Their strands leave this phone at once.
+  /// Blocked: see [Contact.blocked]. Their strands leave this phone at once,
+  /// and they can no longer find out where this phone is.
   Future<void> setBlocked(String cid, bool blocked) async {
     final c = contacts[cid];
-    if (c == null) return;
+    if (c == null || c.blocked == blocked) return;
     c.blocked = blocked;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (blocked) {
-      c.blockedAt = now;
-    } else {
-      c.unblockedAt = now;
-    }
-    if (blocked) {
-      c.unread = 0;
+      c
+        ..blockedAt = now
+        ..unread = 0;
       for (final s in _strands.remove(cid) ?? const <Strand>[]) {
         await _dropStrand(cid, s);
       }
       await _saveStrands();
+      link.forget(cid);
+    } else {
+      c.unblockedAt = now;
     }
     await _saveContacts();
     _emit(blocked ? 'blocked' : 'unblocked', cid);
+    if (blocked) return _newBell();
+    await _offerAll(cid);
+    await _sendCard(cid);
+    if (link.running) unawaited(link.contactsChanged(cid));
   }
 
   /// Someone who added me becomes a contact I chose (see [Contact.known]).
@@ -941,11 +674,69 @@ class SkiboNode {
     c.known = true;
     await _saveContacts();
     _emit('accepted', cid);
+    if (c.unread == 0) await _tellSeen(c, _maxSeen);
+    if (link.running) unawaited(link.contactsChanged(cid));
   }
 
   String safetyNumberWith(String cid) => safetyNumber(me!.ed, contacts[cid]!.card.ed);
 
+  // --------------------------------------------------------- a new doorbell
+
+  static const _day = 24 * 3600 * 1000;
+
+  /// When someone must not find this phone any more. All other contacts get
+  /// the new secret with my card. Until they have it they can still ring at
+  /// the old place, but it no longer says where I am.
+  Future<void> _newBell() async {
+    final me = this.me;
+    if (me == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    me
+      ..oldBells = [OldBell(me.doorbell, me.bellAt, now + 7 * _day), ...me.oldBells].take(4).toList()
+      ..doorbell = randomBytes(32)
+      ..bellAt = max(now, me.bellAt + 1);
+    await _saveIdentity();
+    await link.bellChanged();
+    await Future.wait([for (final cid in contacts.keys.toList()) _sendCard(cid)]);
+  }
+
+  final _toldBell = <String, int>{};
+
+  /// Contacts I rarely write with would go on looking for me at an old place.
+  /// So as long as some do, I go and tell one of them a minute, each once a
+  /// day. An old place is given up after a week, or a month if someone who
+  /// could not be told still relies on it.
+  Future<void> _spreadBell() async {
+    final me = this.me;
+    if (me == null || me.oldBells.isEmpty || !link.running) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final behind = [for (final c in contacts.values) if (!c.blocked && c.bellAt < me.bellAt) c];
+    final keep = [
+      for (final o in me.oldBells)
+        if (now < o.until || (now < o.until + 23 * _day && behind.any((c) => c.bellAt <= o.at))) o,
+    ];
+    if (keep.length < me.oldBells.length) {
+      me.oldBells = keep;
+      await _saveIdentity();
+    }
+    for (final c in behind) {
+      if (now - (_toldBell[c.id] ?? 0) < _day) continue;
+      _toldBell[c.id] = now;
+      return link.retry(c.id);
+    }
+  }
+
   // --------------------------------------------------------------- messages
+
+  /// One after another for each contact: two messages must not change the
+  /// same session at the same time.
+  Future<T> _inTurn<T>(String cid, Future<T> Function() f) {
+    final r = (_turns[cid] ?? Future.value()).then((_) => f());
+    final done = r.then<void>((_) {}, onError: (_) {});
+    _turns[cid] = done;
+    done.whenComplete(() => identical(_turns[cid], done) ? _turns.remove(cid) : null);
+    return r;
+  }
 
   Future<Ratchet> _session(String cid) async =>
       _sessions[cid] ??= await _newSession(cid, contacts[cid]!.epoch);
@@ -974,24 +765,29 @@ class SkiboNode {
   /// yet are sealed again in the new session and sent. With [sync] and
   /// nothing to send, a "sync" tells them to start over too.
   Future<void> _requeue(String cid, {bool sync = false}) async {
+    await _sealAgain(cid, sync: sync);
+    await Future.wait([_saveSessions(), _saveOutbox()]);
+    await _offerAll(cid);
+  }
+
+  Future<void> _sealAgain(String cid, {required bool sync, bool quiet = false}) async {
     final out = <Map<String, dynamic>>[];
     for (final m in await messages(cid)) {
       if (!m.out || m.kind != 'text' || (m.st != 'pending' && m.st != 'sent')) continue;
       out.add(await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': m.text}));
     }
-    if (out.isEmpty && sync) out.add(await _seal(cid, newId(), {'k': 'sync'}));
-    _outbox[cid] = out;
-    await _saveSessions();
-    await _saveOutbox();
-    for (final env in out) {
-      _emit('deliver', cid, env);
+    if (out.isEmpty && sync) out.add({...await _seal(cid, newId(), {'k': 'sync'}), if (quiet) 'q': true});
+    for (final e in _outbox[cid] ?? const <Map<String, dynamic>>[]) {
+      e['r'] is String ? out.add(e) : link.cancelMessage(cid, e['id'] as String);
     }
+    _outbox[cid] = out;
   }
 
   /// They wrote in a session I left (I restored a backup): ask them to start over.
   Future<void> _askToStartOver(String cid) async {
     final c = contacts[cid]!;
-    if ((_outbox[cid] ?? const []).any((e) => e['e'] == c.epoch)) return; // already on its way
+    // Already on its way, and not only when there happens to be one.
+    if ((_outbox[cid] ?? const []).any((e) => e['e'] == c.epoch && e['q'] != true)) return;
     await _requeue(cid, sync: true);
   }
 
@@ -1000,17 +796,22 @@ class SkiboNode {
     if (contacts[cid]?.known == false) await accept(cid);
     final m = Msg(newId(), true, DateTime.now().millisecondsSinceEpoch, text, 'text', 'pending');
     await _addMsg(cid, m);
-    final env = await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': text});
-    await _saveSessions();
-    (_outbox[cid] ??= []).add(env);
-    await _saveOutbox();
-    _emit('deliver', cid, env);
+    await _inTurn(cid, () async {
+      if (_outbox[cid]?.any((e) => e['id'] == m.id) ?? false) return; // by [_requeue]
+      final env = await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': text});
+      await _saveSessions();
+      (_outbox[cid] ??= []).add(env);
+      await _saveOutbox();
+      await _offer(cid, env);
+    });
     return m;
   }
 
   /// Handles an envelope from a contact. Returns the id to acknowledge,
   /// or null if it could not be read.
-  Future<String?> receive(String cid, Map<String, dynamic> env) async {
+  Future<String?> receive(String cid, Map<String, dynamic> env) => _inTurn(cid, () => _receive(cid, env));
+
+  Future<String?> _receive(String cid, Map<String, dynamic> env) async {
     final id = env['id'];
     final c = contacts[cid];
     if (id is! String || c == null || c.blocked) return null;
@@ -1039,32 +840,91 @@ class SkiboNode {
     await _saveSessions();
     if (p['k'] == 'sync') return id;
     final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
-    // Written while I had them blocked: taken off their phone, never shown.
-    if (c.blockedAt > 0 && ts >= c.blockedAt && ts <= c.unblockedAt) return id;
+    if (_whileBlocked(c, ts)) return id;
     // Count it before announcing it: listeners of 'message' read [Contact.unread].
     c.unread++;
     await _addMsg(cid, Msg(id, false, ts, p['x'] as String? ?? '', p['k'] as String? ?? 'text', 'received'));
     return id;
   }
 
+  /// From the time I had them blocked: taken off their phone, never shown.
+  static bool _whileBlocked(Contact c, int ts) => c.blockedAt > 0 && ts >= c.blockedAt && ts <= c.unblockedAt;
+
   Future<void> markSent(String cid, String id) => _setStatus(cid, id, 'sent');
 
+  /// Their phone has it: a message, or a ring of mine.
   Future<void> ack(String cid, String id) async {
-    _outbox[cid]?.removeWhere((e) => e['id'] == id);
-    await _saveOutbox();
-    await _setStatus(cid, id, 'delivered');
+    final e = _outbox[cid]?.where((e) => e['id'] == id).firstOrNull;
+    if (e != null) {
+      _outbox[cid]!.remove(e);
+      if (_outbox[cid]!.isEmpty) _outbox.remove(cid);
+      await _saveOutbox();
+    }
+    final type = e?['r'];
+    if (type is! String) return _setStatus(cid, id, 'delivered');
+    final c = contacts[cid];
+    if (c == null || (type != 'hello' && type != 'welcome')) return;
+    // They know me, and my doorbell secret from the card that went along.
+    c.bellAt = max(c.bellAt, int.tryParse(id.split(':').last) ?? 0);
+    if (type == 'hello') c.tok = null;
+    await _saveContacts();
   }
 
-  List<Map<String, dynamic>> pending(String cid) => List.of(_outbox[cid] ?? const []);
-
-  bool hasPending(String cid) => (_outbox[cid] ?? const []).isNotEmpty;
+  /// Messages on their way to this contact, sealed.
+  List<Map<String, dynamic>> pending(String cid) => [
+    for (final e in _outbox[cid] ?? const <Map<String, dynamic>>[]) if (e['r'] is! String) e,
+  ];
 
   Future<void> markRead(String cid) async {
     final c = contacts[cid];
     if (c == null || c.unread == 0) return;
+    final n = c.unread;
     c.unread = 0;
     await _saveContacts();
+    await _tellSeen(c, n);
   }
+
+  static const _maxSeen = 300;
+
+  /// Tells a contact that I read their last [n] messages. Someone I did not
+  /// choose does not hear of it.
+  Future<void> _tellSeen(Contact c, int n) async {
+    if (!c.known || c.blocked) return;
+    final ids = <String>{}, all = await messages(c.id);
+    for (var i = all.length - 1; i >= 0 && ids.length < min(n, _maxSeen); i--) {
+      if (!all[i].out && all[i].kind == 'text') ids.add(all[i].id);
+    }
+    if (ids.isEmpty) return;
+    // Together with what they have not heard of yet.
+    for (final e in _withdraw(c.id, 'seen')) {
+      ids.addAll(((e['b'] as Map)['ids'] as List).cast<String>());
+    }
+    await _ring(c.id, 'seen', {'ids': ids.take(_maxSeen).toList()}, quiet: true);
+  }
+
+  /// A contact read these messages of mine.
+  Future<void> _onSeen(String cid, Object? ids) async {
+    if (ids is! List) return;
+    final left = ids.whereType<String>().toSet(), now = <String>[];
+    for (final m in (await messages(cid)).reversed) {
+      if (left.isEmpty) break;
+      if (!left.remove(m.id) || !m.out || m.kind != 'text' || !m.advances('seen')) continue;
+      m.st = 'seen';
+      now.add(m.id);
+    }
+    if (now.isEmpty) return;
+    await store.append(_logName(cid), {'u': now, 'st': 'seen'});
+    // Then they have them, even if that word got lost.
+    final out = _outbox[cid], n = out?.length;
+    out?.removeWhere((e) => now.contains(e['id']));
+    if (out?.length != n) await _saveOutbox();
+    for (final id in now) {
+      link.cancelMessage(cid, id);
+    }
+    _emit('status', cid);
+  }
+
+  // ------------------------------------------------------------------ calls
 
   /// Each side logs its own calls; nothing about a call is sent anywhere.
   /// [out]: this phone made the call.
@@ -1075,26 +935,49 @@ class SkiboNode {
         out ? 'delivered' : 'received', video: video, result: result, secs: secs));
   }
 
-  /// A sealed note through the doorbell: "I tried to call you", when the
-  /// call itself could not get through.
-  Future<bool> sendMissedNote(String cid, {required bool video}) =>
-      sendRing(cid, 'note', {'x': Msg.callText(out: false, video: video, result: CallResult.missed), 'v': video});
+  /// "I tried to call you", when the call itself could not get through. It
+  /// goes the way messages go.
+  Future<void> sendMissedNote(String cid, {required bool video}) =>
+      _ring(cid, 'note', {'id': newId(), 'at': DateTime.now().millisecondsSinceEpoch, 'video': video});
 
   Future<void> _onNote(String cid, Map<String, dynamic> m) async {
-    final video = m['v'] == true || (m['x'] as String? ?? '').contains('video');
-    final c = contacts[cid]!;
+    final id = m['id'], at = m['at'], video = m['video'] == true, c = contacts[cid]!;
+    if (id is! String || at is! int || _whileBlocked(c, at)) return;
+    if ((await messages(cid)).any((x) => x.id == id)) return; // it came twice
     c.unread++;
-    await _addMsg(cid, Msg(newId(), false, m['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch,
+    await _addMsg(cid, Msg(id, false, at,
         Msg.callText(out: false, video: video, result: CallResult.missed), 'call', 'received',
         video: video, result: CallResult.missed));
+  }
+
+  static const _maxCalls = 500;
+  Future<List<(String, Msg)>>? _calls;
+
+  /// The last calls with everyone, newest first. Kept apart from the
+  /// conversations too, so that nobody has to read all of them for this.
+  Future<List<(String, Msg)>> calls() => _calls ??= () async {
+    final saved = await store.readDoc('calls');
+    if (saved is List) return [for (final e in saved) (e[0] as String, Msg.fromJson(e[1] as Map))];
+    final all = <(String, Msg)>[
+      for (final cid in contacts.keys.toList())
+        for (final m in await _readMessages(cid))
+          if (m.kind == 'call') (cid, m),
+    ]..sort((a, b) => b.$2.ts.compareTo(a.$2.ts));
+    return all.take(_maxCalls).toList();
+  }();
+
+  Future<void> _saveCalls() async {
+    final all = await calls();
+    await store.writeDoc('calls', () => [for (final (cid, m) in all) [cid, m.toJson()]]);
   }
 
   // ----------------------------------------------------------------- backup
 
   /// Left out of backups: sessions start over after a restore, the outbox is
-  /// sealed again, and strands only last a day.
+  /// sealed again, strands only last a day, and the way to other phones is
+  /// found anew.
   static bool _inBackup(String doc) =>
-      doc != 'sessions' && doc != 'outbox' && doc != 'strands' && !doc.startsWith('st-');
+      !const {'sessions', 'outbox', 'strands', 'net-link', 'net-helping'}.contains(doc) && !doc.startsWith('st-');
 
   /// What a backup keeps: who I am, contacts, messages, calls, photos and settings.
   Future<Map<String, dynamic>> exportArchive() async {
@@ -1127,41 +1010,58 @@ class SkiboNode {
     contacts.clear();
     _sessions.clear();
     _outbox.clear();
-    _msgs.clear();
+    _logs.clear();
+    _calls = null;
     photos.clear();
     await load();
+    // I may have made a new doorbell secret since: mine must be newer still.
+    await _newBell();
     final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     for (final c in contacts.values) {
       c.epoch = epoch;
     }
     await _saveContacts();
     for (final cid in contacts.keys.toList()) {
-      await _requeue(cid, sync: true);
+      await _sealAgain(cid, sync: true, quiet: true);
+      _logs.remove(cid); // read again when it is opened
     }
+    await Future.wait([_saveSessions(), _saveOutbox()]);
   }
 
   String _logName(String cid) => 'm-${hex(Crypto.sha256(utf8b(cid)).sublist(0, 8))}';
 
-  Future<List<Msg>> messages(String cid) async {
-    final cached = _msgs[cid];
-    if (cached != null) return cached;
+  Future<List<Msg>> messages(String cid) => _logs[cid] ??= _readMessages(cid);
+
+  Future<List<Msg>> _readMessages(String cid) async {
     final list = <Msg>[];
     final byId = <String, Msg>{};
     for (final r in await store.readLog(_logName(cid))) {
-      if (r.containsKey('u')) {
-        byId[r['u']]?.st = r['st'] as String;
+      final u = r['u'];
+      if (u != null) {
+        for (final id in u is List ? u : [u]) {
+          byId[id]?.st = r['st'] as String;
+        }
       } else {
         final m = Msg.fromJson(r);
         list.add(m);
         byId[m.id] = m;
       }
     }
-    return _msgs[cid] = list;
+    return list;
   }
 
   Future<void> _addMsg(String cid, Msg m) async {
     (await messages(cid)).add(m);
     await store.append(_logName(cid), m.toJson());
+    if (m.kind == 'call') {
+      final all = await calls();
+      if (!all.any((e) => e.$2.id == m.id)) {
+        final i = all.indexWhere((e) => e.$2.ts <= m.ts);
+        all.insert(i < 0 ? all.length : i, (cid, m));
+        if (all.length > _maxCalls) all.removeLast();
+      }
+      await _saveCalls();
+    }
     final c = contacts[cid];
     if (c != null) {
       c.lastText = m.text;
@@ -1172,82 +1072,25 @@ class SkiboNode {
   }
 
   Future<void> _setStatus(String cid, String id, String st) async {
-    for (final m in await messages(cid)) {
-      if (m.id != id) continue;
-      if ((_rank[st] ?? 0) <= (_rank[m.st] ?? 0)) return;
-      m.st = st;
-      await store.append(_logName(cid), {'u': id, 'st': st});
-      _emit('status', cid, m);
-      // Another message can arrive while the log write is pending.
-      // The ID is unique, so never advance this iterator after awaiting.
-      return;
-    }
+    final m = (await messages(cid)).where((m) => m.id == id).lastOrNull;
+    if (m == null || !m.advances(st)) return;
+    m.st = st;
+    await store.append(_logName(cid), {'u': id, 'st': st});
+    _emit('status', cid, m);
   }
 
   Future<void> _saveContacts() async {
-    await store.writeDoc('contacts', [for (final c in contacts.values) c.toJson()]);
+    await _writeContacts();
     _emit('contacts');
   }
 
+  Future<void> _writeContacts() {
+    _saveTimer?.cancel();
+    return store.writeDoc('contacts', () => [for (final c in contacts.values) c.toJson()]);
+  }
+
   Future<void> _saveSessions() =>
-      store.writeDoc('sessions', {for (final e in _sessions.entries) e.key: e.value.toJson()});
+      store.writeDoc('sessions', () => {for (final e in _sessions.entries) e.key: e.value.toJson()});
 
   Future<void> _saveOutbox() => store.writeDoc('outbox', _outbox);
-
-  // ---------------------------------------------------------------- network
-
-  /// A private or local address: on this network, not the internet.
-  static bool isPrivate(InternetAddress a) => _private(a);
-
-  static bool _private(InternetAddress a) {
-    final r = a.rawAddress;
-    if (a.type == InternetAddressType.IPv6) return (r[0] & 0xE0) != 0x20;
-    return r[0] == 10 ||
-        r[0] == 127 ||
-        (r[0] == 172 && r[1] >= 16 && r[1] < 32) ||
-        (r[0] == 192 && r[1] == 168) ||
-        (r[0] == 100 && r[1] >= 64 && r[1] < 128);
-  }
-
-  /// Other users' devices that can tell us our public address (STUN).
-  List<Map<String, dynamic>> iceServers() {
-    final ps = dht.peers..sort((a, b) => b.seen.compareTo(a.seen));
-    final public = ps.where((p) => !_private(p.ip)).take(4);
-    final use = public.isNotEmpty ? public : ps.take(2);
-    // A configured home device may not have rejoined the routing table yet.
-    return [for (final addr in {..._homes, for (final p in use) p.addr}.take(6))
-      {'urls': 'stun:$addr'}];
-  }
-
-  /// A plain-language read of how reachable this device is.
-  Future<Map<String, Object>> networkInfo() async {
-    final local = await dht.localAddrs();
-    final v6 = local.any((a) => a.startsWith('['));
-    final seen = <String, Set<int>>{};
-    for (final o in dht.observed.values) {
-      final pa = parseAddr(o);
-      if (pa != null && pa.$1.type == InternetAddressType.IPv4) {
-        (seen[pa.$1.address] ??= {}).add(pa.$2);
-      }
-    }
-    String verdict;
-    if (dht.observed.isEmpty) {
-      verdict = 'unknown';
-    } else if (seen.values.any((ports) => ports.length > 1)) {
-      verdict = 'strict';
-    } else if (dht.observed.values.any(local.contains)) {
-      verdict = 'open';
-    } else {
-      verdict = 'friendly';
-    }
-    return {
-      'peers': dht.peers.length,
-      'port': dht.port,
-      'local': local,
-      'public': dht.observed.values.where((a) => !local.contains(a)).toSet().toList(),
-      'ipv6': v6,
-      'ipv6Out': v6 && !dht.noIpv6Route,
-      'verdict': verdict,
-    };
-  }
 }

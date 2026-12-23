@@ -11,6 +11,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # The connection protocol: links, messages, data and calls between phones.
+  skibo_link:
+    path: packages/skibo_link
   material_ui: ^1.1.0
   flutter_webrtc: ^1.8.0
   cryptography: ^2.9.0

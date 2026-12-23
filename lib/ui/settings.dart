@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:skibo_link/google_drive.dart' show DriveTrouble;
 
 import '../app_state.dart';
 import 'backup.dart';
@@ -22,14 +23,14 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([app, app.permissions, app.changes]),
+    listenable: Listenable.merge([app, app.permissions, app.changes, app.rtc]),
     builder: (context, _) {
       final p = app.permissions.value;
       final node = app.node;
       final me = node.me!;
       final cs = Theme.of(context).colorScheme;
       final blocked = node.contacts.values.where((c) => c.blocked).length;
-      final peers = node.started ? node.dht.peers.length : 0;
+      final online = node.contacts.values.where((c) => !c.blocked && (app.rtc?.isOnline(c.id) ?? false)).length;
       return Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: !tab,
@@ -127,6 +128,43 @@ class SettingsScreen extends StatelessWidget {
             ),
             _Row(icon: Icons.link_off, title: 'Reset invite link', onTap: () => _resetInvite(context)),
 
+            // -------------------------------------------------- connections
+            const _Header('Connections'),
+            _Row(
+              icon: Icons.hub_outlined,
+              title: 'Network',
+              value: online == 0 ? 'No one online' : '$online online',
+              onTap: () => _push(context, NetworkScreen(app: app)),
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.volunteer_activism_outlined),
+              title: const Text('Help my contacts connect'),
+              subtitle: const Text(
+                'When two of your contacts can’t connect directly, your phone passes their sealed packets on. '
+                'Only on Wi-Fi, and not when the battery is low.',
+              ),
+              value: app.prefs.helpContacts,
+              onChanged: app.setHelpContacts,
+            ),
+            SwitchListTile(
+              secondary: Icon(Icons.inbox_outlined, color: _mailboxProblem == null ? null : cs.error),
+              title: const Text('Google Drive mailbox'),
+              subtitle: Text(
+                app.mailboxBusy
+                    ? (app.prefs.mailbox || !app.prefs.mailboxLeft ? 'Setting it up…' : 'Removing the files…')
+                    : _mailboxProblem ??
+                          (app.prefs.mailbox
+                              ? 'Messages can wait in the Google Drive of ${app.prefs.mailboxAccount}'
+                              : app.prefs.mailboxLeft
+                              ? 'Off. Its files are removed as soon as Google can be reached.'
+                              : 'When a contact can’t be reached, your message waits sealed in your own Google Drive. '
+                                    'Their phone picks it up there.'),
+                style: !app.mailboxBusy && _mailboxProblem != null ? TextStyle(color: cs.error) : null,
+              ),
+              value: app.prefs.mailbox && app.mailboxTrouble != DriveTrouble.signIn,
+              onChanged: app.mailboxBusy ? null : (on) => _mailbox(context, on),
+            ),
+
             // --------------------------------------------------- appearance
             const _Header('Appearance'),
             Padding(
@@ -205,13 +243,6 @@ class SettingsScreen extends StatelessWidget {
                   : '${app.prefs.backupPlaces.length} places',
               onTap: () => _push(context, BackupScreen(app: app)),
             ),
-            _Row(
-              icon: Icons.hub_outlined,
-              iconColor: peers == 0 ? cs.error : null,
-              title: 'Network',
-              value: peers == 0 ? 'Searching' : 'Connected',
-              onTap: () => _push(context, NetworkScreen(app: app)),
-            ),
             _Row(icon: Icons.gavel_outlined, title: 'Terms', onTap: () => _push(context, const TermsScreen())),
             ListTile(
               leading: const SkiboMark(size: 32, tile: true),
@@ -229,6 +260,26 @@ class SettingsScreen extends StatelessWidget {
       );
     },
   );
+
+  /// What the user can do something about. That Google cannot be reached
+  /// passes by itself.
+  String? get _mailboxProblem => !app.prefs.mailbox
+      ? null
+      : switch (app.mailboxTrouble) {
+          DriveTrouble.signIn => 'Needs your permission again',
+          DriveTrouble.full => 'Your Google Drive is full',
+          DriveTrouble.sharing => 'This Google account can’t share files by link',
+          DriveTrouble.setup => 'Google doesn’t know this app',
+          DriveTrouble.unreachable || null => null,
+        };
+
+  Future<void> _mailbox(BuildContext context, bool on) async {
+    if (!on) return app.turnOffMailbox();
+    final messenger = ScaffoldMessenger.of(context);
+    final why = await app.turnOnMailbox();
+    if (why == '') return;
+    messenger.showSnackBar(SnackBar(content: Text(why ?? 'The mailbox is ready')));
+  }
 
   void _push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
 

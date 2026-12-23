@@ -8,6 +8,7 @@ import '../core/node.dart';
 import '../rtc/rtc.dart';
 import 'calls.dart';
 import 'contacts.dart';
+import 'status.dart';
 import 'widgets.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -22,6 +23,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final _text = TextEditingController();
   List<Msg> _msgs = const [];
   StreamSubscription<KEvent>? _sub;
+  Timer? _clock;
 
   SkiboNode get node => widget.app.node;
   Rtc get rtc => widget.app.rtc!;
@@ -30,7 +32,12 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     node.messages(widget.cid).then((m) => mounted ? setState(() => _msgs = m) : null);
+    // Connects, if there is no link yet.
     widget.app.enterChat(widget.cid);
+    // "Next try in 2 min" counts down.
+    _clock = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && rtc.status(widget.cid).nextTry != null) setState(() {});
+    });
     _sub = node.events.listen((e) {
       if (e.cid != widget.cid || !mounted) return;
       if (e.type == 'message' || e.type == 'status') {
@@ -38,12 +45,12 @@ class _ChatScreenState extends State<ChatScreen> {
         if (e.type == 'message') widget.app.chatUpdated(widget.cid);
       }
     });
-    if (!rtc.isOnline(widget.cid)) rtc.connect(widget.cid);
   }
 
   @override
   void dispose() {
     widget.app.leaveChat(widget.cid);
+    _clock?.cancel();
     _sub?.cancel();
     _text.dispose();
     super.dispose();
@@ -54,7 +61,6 @@ class _ChatScreenState extends State<ChatScreen> {
     if (t.isEmpty) return;
     _text.clear();
     await node.sendText(widget.cid, t);
-    if (!rtc.isOnline(widget.cid)) unawaited(rtc.connect(widget.cid));
   }
 
   Future<void> _call(bool video) async {
@@ -105,7 +111,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final link = await node.connectionLink(widget.cid);
       if (!mounted) return;
-      unawaited(node.knock(widget.cid));
+      rtc.retry(widget.cid);
       if (share) {
         await widget.app.native.share(link);
       } else {
@@ -152,16 +158,8 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (context, _) {
         final c = node.contacts[widget.cid];
         if (c == null) return const Scaffold();
-        final st = rtc.stateOf(widget.cid);
-        final (label, color) = switch (st) {
-          LinkState.online => ('Direct connection', cs.primary),
-          LinkState.connecting => ('Connecting…', cs.onSurfaceVariant),
-          LinkState.unreachable => ('Not reachable directly', cs.tertiary),
-          LinkState.offline => (
-            node.hasPending(widget.cid) ? 'Offline · messages waiting' : 'Offline',
-            cs.onSurfaceVariant,
-          ),
-        };
+        final st = rtc.status(widget.cid);
+        final online = st.phase == LinkPhase.active;
         return Scaffold(
           appBar: AppBar(
             titleSpacing: 0,
@@ -170,7 +168,7 @@ class _ChatScreenState extends State<ChatScreen> {
               onTap: _contact,
               child: Row(
                 children: [
-                  Avatar(name: c.name, seed: c.id, size: 38, online: st == LinkState.online, photo: node.photos[c.id]),
+                  Avatar(name: c.name, seed: c.id, size: 38, online: online, photo: node.photos[c.id]),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -182,10 +180,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                         ),
-                        Text(
-                          c.blocked ? 'Blocked' : label,
-                          style: TextStyle(fontSize: 13, color: c.blocked ? cs.error : color),
-                        ),
+                        LinkLine(app: widget.app, c: c, size: 13, narrow: true),
                       ],
                     ),
                   ),
@@ -193,12 +188,17 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             actions: [
+              // Grey while no call can get through.
               if (!c.blocked) ...[
-                IconButton(icon: const Icon(Icons.call_outlined), tooltip: 'Voice call', onPressed: () => _call(false)),
+                IconButton(
+                  icon: const Icon(Icons.call_outlined),
+                  tooltip: 'Voice call',
+                  onPressed: st.canCall ? () => _call(false) : null,
+                ),
                 IconButton(
                   icon: const Icon(Icons.videocam_outlined),
                   tooltip: 'Video call',
-                  onPressed: () => _call(true),
+                  onPressed: st.canCall ? () => _call(true) : null,
                 ),
               ],
               PopupMenuButton<String>(
@@ -206,7 +206,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 onSelected: (v) => _menu(v, c.name),
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'view', child: Text('View contact')),
-                  if (st != LinkState.online && !c.blocked)
+                  if (!online && !c.blocked)
                     const PopupMenuItem(value: 'link', child: Text('Share connection link')),
                   PopupMenuItem(value: c.blocked ? 'unblock' : 'block', child: Text(c.blocked ? 'Unblock' : 'Block')),
                   const PopupMenuItem(value: 'delete', child: Text('Delete contact')),
@@ -224,18 +224,18 @@ class _ChatScreenState extends State<ChatScreen> {
                       padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
                       child: RequestCard(app: widget.app, cid: c.id),
                     ),
-                  if (st == LinkState.unreachable && !c.blocked)
+                  if (widget.app.ipv6Lost && !online && !c.blocked)
                     MaterialBanner(
                       leading: Icon(Icons.wifi_off, color: cs.tertiary),
-                      content: Text(
-                        "Can't reach ${c.name} directly from this network right now. "
-                        'Messages wait safely on your phone and send when you are both reachable.',
+                      content: const Text(
+                        'Android switched off IPv6 on this Wi-Fi after a hiccup in the router. '
+                        'Until it’s back, phones on other networks are harder to reach. '
+                        'Turn Wi-Fi off and on to fix it.',
                       ),
-                      actions: [
-                        TextButton(onPressed: () => _reconnect(c.name), child: const Text('Share link')),
-                        TextButton(onPressed: () => rtc.connect(widget.cid), child: const Text('Try again')),
-                      ],
-                    ),
+                      actions: [TextButton(onPressed: widget.app.openWifi, child: const Text('Open Wi-Fi'))],
+                    )
+                  else if (st.nextTry != null && !c.blocked)
+                    _NoCalls(status: st, onTry: () => rtc.retry(widget.cid)),
                   Expanded(
                     child: ListView.builder(
                       reverse: true,
@@ -260,7 +260,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           children: [
                             if (newDay) _Day(ts: m.ts),
                             m.kind == 'call'
-                                ? CallBubble(m: m, onCall: c.blocked ? null : () => _call(m.video))
+                                ? CallBubble(m: m, onCall: st.canCall && !c.blocked ? () => _call(m.video) : null)
                                 : _Bubble(m: m, first: newDay || !joins(prev)),
                           ],
                         );
@@ -323,6 +323,39 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 }
 
+/// No link right now: why the call buttons are grey, when Skibo tries again,
+/// and a button to try at once.
+class _NoCalls extends StatelessWidget {
+  final LinkStatus status;
+  final VoidCallback onTry;
+  const _NoCalls({required this.status, required this.onTry});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final messages = status.phase == LinkPhase.messagesOnly;
+    return Material(
+      color: cs.surfaceContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 4, 0),
+        child: Row(
+          children: [
+            Icon(Icons.phone_disabled_outlined, size: 18, color: cs.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '${messages ? 'Calls need a connection.' : 'Not reachable now.'} ${nextTryText(status.nextTry)}.',
+                style: TextStyle(fontSize: 13.5, color: cs.onSurfaceVariant),
+              ),
+            ),
+            TextButton(onPressed: onTry, child: const Text('Try now')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Bubble extends StatelessWidget {
   final Msg m;
   final bool first;
@@ -330,7 +363,6 @@ class _Bubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final out = m.out;
     final (mineBg, mineFg) = mineColors(context);
     final (theirBg, theirFg) = theirColors(context);
@@ -339,6 +371,7 @@ class _Bubble extends StatelessWidget {
     final (icon, label) = switch (m.st) {
       'pending' => (Icons.schedule, 'Waiting to send'),
       'sent' => (Icons.done, 'Sent'),
+      'seen' => (Icons.done_all, 'Seen'),
       _ => (Icons.done_all, 'Delivered'),
     };
     final time = clock(context, m.ts);
@@ -354,7 +387,7 @@ class _Bubble extends StatelessWidget {
             icon,
             size: 15,
             semanticLabel: label,
-            color: m.st == 'delivered' ? cs.primary : fg.withValues(alpha: 0.7),
+            color: tickColor(context, seen: m.st == 'seen'),
           ),
         ],
       ],
@@ -494,7 +527,8 @@ class _Privacy extends StatelessWidget {
             const SizedBox(width: 10),
             Flexible(
               child: Text(
-                'Messages and calls go directly to $name\'s phone, end-to-end encrypted. No server ever sees them.',
+                'Messages and calls are end-to-end encrypted: only you and $name can read or hear them. '
+                'There is no Skibo server.',
                 style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant, height: 1.35),
               ),
             ),
@@ -526,7 +560,9 @@ class CallBubble extends StatelessWidget {
     final title = missed
         ? (m.result == CallResult.silenced ? 'Silenced $kind' : 'Missed $kind')
         : (m.video ? 'Video call' : 'Voice call');
-    final detail = missed && m.result == CallResult.missed ? 'Tap to call back' : callOutcome(m);
+    final detail = missed && m.result == CallResult.missed
+        ? (onCall == null ? 'Call back once connected' : 'Tap to call back')
+        : callOutcome(m);
     const r = Radius.circular(18), tail = Radius.circular(5);
     return Align(
       alignment: out ? Alignment.centerRight : Alignment.centerLeft,

@@ -2,12 +2,14 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:skibo/core/invite.dart';
 import 'package:skibo/core/node.dart';
 import 'package:skibo/core/store.dart';
+import 'package:skibo_link/core.dart';
 
 // Who may reach whom, what each phone remembers of a call, profiles and
-// strands: two real engines over loopback, with the data channel's part
-// played by direct calls.
+// strands: two engines without a network, with the links' part played by
+// direct calls. phones_test.dart has the same with everything in between.
 
 Future<T> within<T>(Future<T> f, [int s = 10]) => f.timeout(Duration(seconds: s));
 
@@ -21,26 +23,34 @@ void main() {
   late SkiboNode alice, bob;
   late String a, b;
 
+  Future<SkiboNode> engine(String name) async {
+    final n = SkiboNode(Store(Directory('${tmp.path}/$name')), MemoryVault(), port: 0, lan: false);
+    await n.load();
+    await n.createIdentity(name);
+    return n;
+  }
+
+  /// A ring from [from] arrives at [to], its signature checked.
+  Future<bool> ring(SkiboNode from, SkiboNode to, String type, Map<String, dynamic> body) =>
+      to.link.onRing!(from.me!.id, type, body);
+
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('skibo-social');
-    alice = SkiboNode(Store(Directory('${tmp.path}/a')), MemoryVault(), port: 0, lan: false);
-    bob = SkiboNode(Store(Directory('${tmp.path}/b')), MemoryVault(), port: 0, lan: false);
-    for (final (n, name) in [(alice, 'Alice'), (bob, 'Bob')]) {
-      await n.load();
-      await n.createIdentity(name);
-      await n.start();
-    }
+    alice = await engine('Alice');
+    bob = await engine('Bob');
+    a = alice.me!.id;
+    b = bob.me!.id;
     // Bob adds Alice with her invite: Bob chose Alice, Alice did not choose Bob.
     final added = alice.events.firstWhere((e) => e.type == 'contact-added');
     await bob.addFromInvite(await alice.inviteLink());
-    await within(added);
-    a = alice.me!.id;
-    b = bob.me!.id;
+    expect(await ring(bob, alice, 'hello', await bob.greeting(a)), isTrue);
+    expect((await within(added)).cid, b);
   });
 
   tearDown(() async {
-    await alice.stop();
-    await bob.stop();
+    for (final n in [alice, bob]) {
+      await n.stop();
+    }
     await tmp.delete(recursive: true);
   });
 
@@ -55,115 +65,62 @@ void main() {
     expect(Contact.fromJson({'c': alice.contacts[b]!.card.toJson()}).known, isTrue);
   });
 
-  test('a blocked contact gets no answer: no knock, ring, message or strand', () async {
-    await alice.accept(b);
-    final env = (await bob.sendText(a, 'before')).id;
-    expect(await alice.receive(b, bob.pending(a).single), env);
+  test('who may ring: contacts, and whoever holds my invite of today', () async {
+    final carol = await engine('Carol'), c = carol.me!.id;
+    PeerCard card(SkiboNode n, {Uint8List? bell, int at = 1, String? name}) =>
+        PeerCard(name ?? n.me!.name, n.me!.ed, n.me!.x, bell ?? n.me!.doorbell, const [], bellAt: at);
+    // A stranger: nothing, not even with a card, a guessed secret, or a card
+    // that names someone else.
+    expect(await ring(carol, alice, 'seen', {'ids': const []}), isFalse);
+    expect(await ring(carol, alice, 'hello', {'card': card(carol).toJson()}), isFalse);
+    expect(await ring(carol, alice, 'hello', {'card': card(carol).toJson(), 'tok': newId(9)}), isFalse);
+    expect(await ring(carol, alice, 'hello', {'card': card(bob).toJson(), 'tok': alice.me!.token}), isFalse);
+    expect(await ring(carol, alice, 'hello', {'tok': alice.me!.token}), isFalse);
+    expect(alice.contacts.keys, [b]);
+
+    // Bob's hello may come again with the old secret: my welcome did not
+    // reach him yet. For Carol it is worth nothing any more.
+    final old = alice.me!.token;
+    await alice.resetInvite();
+    expect(await ring(bob, alice, 'hello', {'card': card(bob).toJson(), 'tok': old}), isTrue);
+    expect(await ring(carol, alice, 'hello', {'card': card(carol).toJson(), 'tok': old}), isFalse);
+    expect(await ring(carol, alice, 'hello', {'card': card(carol).toJson(), 'tok': alice.me!.token}), isTrue);
+    expect(alice.contacts.containsKey(c), isTrue);
+
+    // Bob has a new doorbell. An older card that took longer changes nothing.
+    final fresh = randomBytes(32);
+    expect(await ring(bob, alice, 'welcome', {'card': card(bob, bell: fresh, at: 900).toJson()}), isTrue);
+    expect(await ring(bob, alice, 'welcome', {'card': card(bob, at: 5).toJson()}), isTrue);
+    expect((alice.contacts[b]!.card.bellAt, b64(alice.contacts[b]!.bell)), (900, b64(fresh)));
 
     await alice.setBlocked(b, true);
-    // Knocks go unanswered, as if Alice's phone were not there.
-    bob.contacts[a]!.addrs = ['127.0.0.1:${alice.dht.port}'];
-    expect(await bob.knock(a), isFalse);
-    // Rings are dropped unread.
-    var rang = false;
-    final sub = alice.events.where((e) => e.type == 'offer' || e.type == 'message').listen((_) => rang = true);
-    await bob.sendRing(a, 'offer', {'sid': 'x', 'sdp': 'v=0'});
-    await bob.sendMissedNote(a, video: false);
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    expect(rang, isFalse);
-    await sub.cancel();
-    // Messages are not taken, so Bob's phone never sees them delivered.
-    await bob.sendText(a, 'after');
-    expect(await alice.receive(b, bob.pending(a).last), isNull);
-    expect(alice.contacts[b]!.unread, 0); // blocking cleared it, and nothing new counts
-    // Nor are profiles or strands.
-    expect(await alice.onProfile(b, 'Robert', 'v1'), isFalse);
+    expect(await ring(bob, alice, 'welcome', {'card': card(bob, name: 'Robert', at: 1000).toJson()}), isFalse);
     expect(alice.contacts[b]!.name, 'Bob');
-    await bob.postStrand(kind: 'text', text: 'hello');
-    expect(await alice.onStrands(b, bob.strandList()), isEmpty);
-    expect(alice.strandsOf(b), isEmpty);
-
-    // Unblocked, Bob is heard again, but what he wrote while blocked is
-    // only taken off his phone, never shown.
-    await alice.setBlocked(b, false);
-    expect(await bob.knock(a), isTrue);
-    expect(await alice.receive(b, bob.pending(a).last), isNotNull);
-    expect((await alice.messages(b)).map((m) => m.text), isNot(contains('after')));
-    await bob.sendText(a, 'unblocked');
-    expect(await alice.receive(b, bob.pending(a).last), isNotNull);
-    expect((await alice.messages(b)).last.text, 'unblocked');
-    expect(alice.contacts[b]!.unread, 1);
-  });
-
-  /// Hands every envelope waiting on [from] for [to] over, as the data channel does.
-  Future<int> deliver(SkiboNode from, SkiboNode to) async {
-    var n = 0;
-    for (final env in from.pending(to.me!.id)) {
-      final id = await to.receive(from.me!.id, env);
-      if (id != null) {
-        await from.ack(to.me!.id, id);
-        n++;
-      }
-    }
-    return n;
-  }
-
-  test('a backup restored on a new phone: the same person, the history, and chats go on', () async {
-    await alice.accept(b);
-    await bob.sendText(a, 'Hi Alice');
-    await alice.sendText(b, 'Hi Bob');
-    expect((await deliver(bob, alice), await deliver(alice, bob)), (1, 1));
-    final archive = await alice.exportArchive();
-    final history = [for (final m in await alice.messages(b)) m.text];
-    expect(history, unorderedEquals(['Hi Alice', 'Hi Bob']));
-    expect(archive['docs'], isNot(contains('sessions')));
-
-    // After the backup the chat goes on, then Alice's phone is lost.
-    await bob.sendText(a, 'Lunch?');
-    expect(await deliver(bob, alice), 1);
-
-    // A new phone, restored from the backup: same identity, contacts and history.
-    final phone = SkiboNode(Store(Directory('${tmp.path}/a2')), MemoryVault(), port: 0, lan: false);
-    await phone.load();
-    await phone.importArchive(archive);
-    expect(phone.me!.id, a);
-    expect(phone.contacts[b]!.name, 'Bob');
-    expect([for (final m in await phone.messages(b)) m.text], history);
-    expect(phone.safetyNumberWith(b), alice.safetyNumberWith(b));
-
-    // Bob still writes in the old session: the new phone cannot read that,
-    // and asks him to start over (its "sync" was already waiting for him).
-    await bob.sendText(a, 'Are you there?');
-    expect(await phone.receive(b, bob.pending(a).last), isNull);
-    expect(await deliver(phone, bob), 1);
-    // Bob starts over too and seals what the new phone has not had again.
-    expect(await deliver(bob, phone), 1);
-    expect([for (final m in await phone.messages(b)) m.text].last, 'Are you there?');
-    // And both write on.
-    await phone.sendText(b, 'New phone!');
-    expect(await deliver(phone, bob), 1);
-    expect((await bob.messages(a)).last.text, 'New phone!');
-    await bob.sendText(a, 'Welcome back');
-    expect(await deliver(bob, phone), 1);
-    expect((await phone.messages(b)).last.text, 'Welcome back');
-    expect(phone.contacts[b]!.epoch, bob.contacts[a]!.epoch);
-  });
-
-  test('a new invite link turns the old ones off', () async {
-    final carol = SkiboNode(Store(Directory('${tmp.path}/c')), MemoryVault(), port: 0, lan: false);
-    await carol.load();
-    await carol.createIdentity('Carol');
-    await carol.start();
-    final old = await alice.inviteLink();
-    await alice.resetInvite();
-    await carol.addFromInvite(old);
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    expect(alice.contacts.containsKey(carol.me!.id), isFalse);
-    // Bob, already a contact, is not affected.
-    final heard = alice.events.firstWhere((e) => e.type == 'offer');
-    await bob.sendRing(a, 'offer', {'sid': 'y', 'sdp': 'v=0'});
-    expect((await within(heard)).cid, b);
     await carol.stop();
+  });
+
+  test('read receipts: only for messages of mine, each counted once', () async {
+    await bob.sendText(a, 'one');
+    await bob.sendText(a, 'two');
+    final [one, two] = await bob.messages(a);
+    var told = 0;
+    final sub = bob.events.where((e) => e.type == 'status').listen((_) => told++);
+    // "Seen" can come before word of the delivery: then they have it, too.
+    expect(await ring(alice, bob, 'seen', {'ids': [two.id, 'not mine', 7]}), isTrue);
+    await pumpEventQueue();
+    expect((one.st, two.st, told), ('pending', 'seen', 1));
+    expect(bob.pending(a).map((e) => e['id']), [one.id]);
+    await bob.ack(a, two.id);
+    expect(two.st, 'seen');
+    expect(await ring(alice, bob, 'seen', {'ids': [two.id]}), isTrue);
+    expect(await ring(alice, bob, 'seen', {'ids': 'rubbish'}), isTrue);
+    await pumpEventQueue();
+    expect(told, 1);
+    await sub.cancel();
+    // It is all on the disk.
+    final again = SkiboNode(bob.store, bob.vault, port: 0, lan: false);
+    await again.load();
+    expect([for (final m in await again.messages(a)) m.st], ['pending', 'seen']);
   });
 
   test('each call is kept with who made it, how it ended and how long it took', () async {
@@ -196,11 +153,22 @@ void main() {
     expect(Msg.talkTime(45), '45 sec');
     expect(Msg.talkTime(3600 + 5 * 60), '1 hr 5 min');
 
-    // A call that could not get through leaves a note on the other phone.
-    final note = bob.events.firstWhere((e) => e.type == 'message');
-    await alice.sendMissedNote(b, video: true);
-    final m = (await within(note)).data as Msg;
-    expect((m.out, m.video, m.result, m.text), (false, true, CallResult.missed, 'Missed video call'));
+    // A call that could not get through leaves a note on the other phone. The
+    // same one twice is one, and a broken one is none.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final body in [
+      {'video': true, 'id': 'note-1', 'at': now},
+      {'video': false, 'id': 'note-2', 'at': now + 1},
+      {'video': false, 'id': 'note-2', 'at': now + 1},
+      {'video': false, 'at': 'now'},
+    ]) {
+      expect(await ring(alice, bob, 'note', body), isTrue);
+    }
+    expect([for (final m in await bob.messages(a)) (m.out, m.video, m.result, m.text, m.ts)], [
+      (false, true, CallResult.missed, 'Missed video call', now),
+      (false, false, CallResult.missed, 'Missed voice call', now + 1),
+    ]);
+    expect(bob.contacts[a]!.unread, 2);
   });
 
   test('a new name is only a name: the identity, keys and safety number stay', () async {
@@ -270,10 +238,12 @@ void main() {
     expect(await alice.strandImage(b, photoId), photo);
     expect(await alice.onStrands(b, bob.strandList()), isEmpty); // nothing more to fetch
 
-    // Seen: once, and Bob learns who saw it.
-    expect(await alice.markStrandSeen(b, photoId), isTrue);
-    expect(await alice.markStrandSeen(b, photoId), isFalse);
-    await bob.onStrandSeen(a, photoId);
+    // Seen: Bob learns who saw it, and nobody else can say so.
+    expect(alice.strandSeen(b, photoId), isFalse);
+    await alice.markStrandSeen(b, photoId);
+    expect(alice.strandSeen(b, photoId), isTrue);
+    expect(await ring(alice, bob, 'strand-seen', {'id': photoId}), isTrue);
+    expect(await ring(await engine('Carol'), bob, 'strand-seen', {'id': photoId}), isFalse);
     expect(bob.viewersOf(photoId), {a});
 
     // Malformed entries from another phone are dropped.

@@ -96,14 +96,24 @@ whether to **Accept**. Replying to them accepts them too.
 
 Under each message you send, you can see how far it got:
 
-| Status | Meaning |
-| --- | --- |
-| **Waiting to send** | The other phone can't be reached yet. Skibo keeps trying. |
-| **Sent** | It's on its way. |
-| **Delivered** | It reached their phone. |
+| Status | Looks like | Meaning |
+| --- | --- | --- |
+| **Waiting to send** | a clock | It's still on your phone. Skibo keeps trying. |
+| **Sent** | one grey tick | It left your phone. If theirs can't be reached just now, it waits for them, sealed. |
+| **Delivered** | two grey ticks | It's on their phone. |
+| **Seen** | two blue ticks | They opened the chat and saw it. |
 
-- A **green dot** on a contact's picture means your phones are connected right
-  now.
+People you haven't accepted yet don't see "Seen".
+
+At the top of a chat, you can see how your phones are connected:
+
+| At the top | Meaning |
+| --- | --- |
+| **Active now** · Same Wi-Fi, Direct, or Through *a contact* | Your phones are connected. Messages arrive at once, and you can call. A **green dot** on their picture means the same. |
+| **Connecting…** | Skibo is looking for a way. It takes a few seconds, 30 at most. |
+| **Messages only** | There's no way for a call right now, but messages get through. They take a little longer. |
+| **Offline** | Their phone can't be reached. Skibo tries again by itself and says when. |
+
 - **Long-press a chat**, or open the **⋮** menu inside it, to view, block or
   delete the contact.
 
@@ -111,7 +121,10 @@ Under each message you send, you can see how far it got:
 
 <img src="site/assets/icons/call.svg" width="28" align="left" alt="">
 
-- **To call:** tap the phone or camera button at the top of a chat.
+- **To call:** tap the phone or camera button at the top of a chat. The
+  buttons are off while your phones aren't connected, because a call needs a
+  connection. A line under them says when Skibo tries again, and **Try now**
+  doesn't wait for that.
 - **Incoming calls** ring with Skibo's own ringtone (or your phone's, if you
   choose so under **You → Ringtone**) and follow your silent and vibrate
   settings. On a locked phone, Skibo's call screen shows over the lock screen.
@@ -204,7 +217,16 @@ over; add a place again to keep backing up.
   from your phone.
 - **Background:** keep Skibo reachable when it's closed.
 - **Storage and backup:** what is saved on the phone, where backups go, how often, and over which network.
-- **Network:** how many Skibo phones yours can see right now.
+- **Connections:**
+  - **Network:** which contacts are connected right now, and in what way. Tap
+    one to open the chat.
+  - **Help my contacts connect:** when two of your contacts can't connect
+    directly, your phone passes their sealed messages and calls on. It can't
+    read them. It does this only on Wi-Fi, for one call at a time, and not when
+    the battery is low. On unless you turn it off.
+  - **Google Drive mailbox:** lets a message wait in your own Google Drive when
+    the other phone can't be reached (see
+    [below](#if-two-phones-cant-connect)). Off until you turn it on.
 
 <br clear="right">
 
@@ -225,24 +247,52 @@ background. It doesn't show a notification while it does this.
 
 ## If two phones can't connect
 
-1. **Open Skibo on both phones** and wait a few seconds. Phones on the same
-   Wi-Fi find each other on their own. (Guest Wi-Fi networks sometimes keep
-   devices apart.)
-2. **Send a connection link.** In the chat, open the **⋮** menu, choose
-   **Share connection link**, and send it to the other person privately, for
-   example in another messaging app. They open it, or paste it under **Add
-   contact** and tap **Reconnect**. A link works for 10 minutes and can't be
-   used by anyone else.
-3. **When one phone moves between Wi-Fi and mobile data,** let the phones
-   connect once while they're on the same Wi-Fi. After that they usually find
-   each other again on their own.
-4. **Still nothing?** Turn Wi-Fi off and on again on both phones.
+You don't have to do anything: Skibo tries these ways by itself, the best one
+first.
+
+1. **Directly:** over the same Wi-Fi, or over the internet from anywhere, on
+   Wi-Fi or mobile data. This works between most networks.
+2. **Through a contact you both have,** whose phone is on Wi-Fi. Calls work
+   this way too.
+3. **Messages another way,** when neither works: the message waits, sealed, in
+   the public phone book (see [How it works](#how-phones-find-each-other)), on
+   a contact's phone, or in your Google Drive. Their phone picks it up there.
+4. **Again later:** after 1, 2, 4 and 8 minutes, then every 10 minutes, and at
+   once when a phone changes its network or you open the chat.
+
+What you can do to help:
+
+- **Open Skibo on both phones** and wait half a minute.
+- **Use Wi-Fi on one of them.** Two phones that are both on mobile data are
+  the hardest to connect, because many mobile networks block it.
+- **Add a contact you both know.** The more contacts you share, the more often
+  one of their phones can help.
+- **Turn on the Google Drive mailbox** under **You → Connections**, so that
+  messages also wait for someone whose phone is off for a day.
+- **Send a connection link.** In the chat, open the **⋮** menu, choose
+  **Share connection link**, and send it to the other person privately, for
+  example in another messaging app. They open it, or paste it under **Add
+  contact** and tap **Reconnect**. A link works for 10 minutes and can't be
+  used by anyone else. You need this only on networks that block the phone
+  book.
+
+### How phones find each other
+
+There's no Skibo server that knows where your phone is. Skibo uses a public
+phone book instead: the one that millions of BitTorrent programs around the
+world have kept together for years. Your phone leaves a small sealed note in it
+that says where it is now. Only your contacts know where to look for the note,
+and only they can open it. When your phone changes networks, it writes a new
+note, and the connection is back within seconds.
+
+The whole method, with figures, is described in
+[docs/skibo-connection-protocol.pdf](docs/skibo-connection-protocol.pdf).
 
 <details>
 <summary><b>Home devices (advanced)</b></summary>
 
-A computer at home that's always on can help your phones find each other when
-their addresses change. Run the home program on it
+A computer at home that's always on can help your phones find each other on
+networks that block the phone book. Run the home program on it
 (`dart run tool/skibo_home.dart`, which needs the Dart SDK). Then add the
 computer's address on each phone under **Network → ⋮ → Home devices**. It
 never passes on your messages or calls.
@@ -257,7 +307,7 @@ never passes on your messages or calls.
     <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> Contacts, chats and calls stay on your phone, encrypted, plus an encrypted backup only if you turn it on.</td>
   </tr>
   <tr>
-    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. Your phone also helps other Skibo phones find each other.</td>
+    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. So can contacts who help, and the computers of the public phone book, but those never see your name or what's in a note.</td>
     <td valign="top"><img src="site/assets/icons/alert.svg" width="28" alt=""><br><b>Not for emergencies.</b> Skibo can't call emergency services.</td>
   </tr>
 </table>
@@ -273,11 +323,15 @@ never passes on your messages or calls.
 
 ## Good to know
 
-- **Messages are delivered when both phones are reachable at the same time.**
-  Until then, they wait on the sender's phone.
-- **Some networks block direct connections** between phones. Calls can't
-  connect over those, and messages wait until the phones meet on a network
-  that allows it.
+- **Your phones don't have to be online at the same moment.** A sent message
+  waits for the other phone, sealed, for about two hours after yours goes
+  offline. In your Google Drive, if you turn the mailbox on, it waits as long
+  as it takes.
+- **Some networks block direct connections** between phones, most often when
+  both are on mobile data. Then a call needs a contact you both have, and
+  messages take a few seconds longer.
+- **Both phones need the same version.** Phones with Skibo 1.1 don't connect to
+  phones with 1.0, so update both.
 - **Group chats and an iPhone version aren't available yet.**
 - **Every release** is built from this source code by GitHub Actions and
   signed with the same key, so updates install over the top. The

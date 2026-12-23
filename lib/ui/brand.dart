@@ -17,6 +17,11 @@ const kCoral = Color(0xFFFF5F40); // the dot of the i and of the icon, in both
 const kHangup = Color(0xFFE5484D);
 const kAccept = Color(0xFF22C38E);
 
+/// [kAccept] for small text. On Clear sky's pale blue the plain green is too
+/// faint to read, so it is darker there.
+Color onlineText(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark ? kAccept : const Color(0xFF07694A);
+
 /// The call screen's dark, behind video and avatars alike: a deeper midnight.
 const kCallDark = Color(0xFF070E22);
 
@@ -194,6 +199,12 @@ ThemeData skiboTheme(String look) {
   final cs = Theme.of(context).colorScheme;
   return (cs.primaryContainer, cs.onPrimaryContainer);
 }
+
+/// The ticks on [mineColors]: grey, and blue once the message was read. The
+/// bubble is blue itself, so the grey is a plain one and the blue a strong one.
+Color tickColor(BuildContext context, {required bool seen}) => Theme.of(context).brightness == Brightness.dark
+    ? (seen ? const Color(0xFF45C4FF) : const Color(0xFFB9BEC7))
+    : (seen ? const Color(0xFF0A5CF5) : const Color(0xFF636B78));
 
 /// The other person's bubbles: white by day, a lifted midnight at night.
 (Color, Color) theirColors(BuildContext context) {

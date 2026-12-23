@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'bytes.dart';
-import 'crypto.dart';
+import 'package:skibo_link/core.dart';
 
 /// Where secrets live: Android Keystore in the app, memory in tests.
 abstract class Vault {
@@ -20,11 +19,19 @@ class MemoryVault implements Vault {
   Future<void> write(String key, String value) async => _m[key] = value;
 }
 
+/// A document waiting for its turn to be written.
+class _Write {
+  Object? json;
+  late final Future<void> done;
+  _Write(this.json);
+}
+
 /// Everything on disk is encrypted with a random key kept in the [Vault].
 class Store {
   final Directory dir;
   late Uint8List _key;
   final _chains = <String, Future<void>>{};
+  final _waiting = <String, _Write>{};
 
   Store(this.dir);
 
@@ -52,10 +59,21 @@ class Store {
   }
 
   /// Writes are serialized per document and replace the file atomically.
+  ///
+  /// Of several writes that wait behind the same one, only the last is done:
+  /// fifty messages arriving at once do not write the contacts fifty times.
+  /// [json] can be a function that makes it when it is written.
   Future<void> writeDoc(String name, Object? json) {
-    final prev = _chains[name] ?? Future.value();
-    final next = prev.then((_) async {
-      final data = await Crypto.seal(_key, utf8.encode(jsonEncode(json)), ad: utf8b(name));
+    final before = _waiting[name];
+    if (before != null) {
+      before.json = json;
+      return before.done;
+    }
+    final w = _waiting[name] = _Write(json);
+    final next = w.done = (_chains[name] ?? Future.value()).then((_) async {
+      if (_waiting[name] == w) _waiting.remove(name);
+      final json = w.json, now = json is Object? Function() ? json() : json;
+      final data = await Crypto.seal(_key, utf8.encode(jsonEncode(now)), ad: utf8b(name));
       final tmp = _f('$name.enc.tmp');
       await tmp.writeAsBytes(data, flush: true);
       await tmp.rename(_f('$name.enc').path);
@@ -66,6 +84,7 @@ class Store {
 
   /// Removes a document, after any write to it still under way.
   Future<void> deleteDoc(String name) {
+    _waiting.remove(name); // what is written from now on comes after this
     final prev = _chains[name] ?? Future.value();
     final next = prev.then((_) async {
       final f = _f('$name.enc');
@@ -97,6 +116,17 @@ class Store {
       } catch (_) {}
     }
     return out;
+  }
+
+  /// Returns once everything that was to be written is on disk.
+  Future<void> settle() async {
+    final done = <Future<void>>{};
+    for (;;) {
+      final open = _chains.values.toSet().difference(done);
+      if (open.isEmpty) return;
+      done.addAll(open);
+      await Future.wait(open);
+    }
   }
 
   /// The documents and logs on disk, by name: what a backup holds.

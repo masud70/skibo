@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../core/node.dart';
-import '../rtc/rtc.dart';
 import 'backup.dart';
 import 'calls.dart';
 import 'chat.dart';
@@ -97,7 +96,9 @@ class ChatsTab extends StatelessWidget {
           ..sort((a, b) => (b.lastTs == 0 ? b.added : b.lastTs).compareTo(a.lastTs == 0 ? a.added : a.lastTs));
         final requests = all.where(app.isRequest).toList();
         final chats = all.where((c) => !app.isRequest(c)).toList();
-        final peers = node.started ? node.dht.peers.length : 0;
+        final online = chats.where((c) => rtc.isOnline(c.id)).length;
+        final asked = requests.isEmpty ? 0 : 1; // the first line, if someone new asks
+        final network = online == 1 ? '1 contact online' : '$online contacts online';
         final cs = Theme.of(context).colorScheme;
         return Scaffold(
           appBar: AppBar(
@@ -111,15 +112,16 @@ class ChatsTab extends StatelessWidget {
             ),
             actions: [
               IconButton(
-                tooltip: peers == 1 ? 'Network: 1 Skibo device' : 'Network: $peers Skibo devices',
+                tooltip: 'Network: $network',
                 onPressed: () => push(context, NetworkScreen(app: app)),
                 icon: Semantics(
-                  label: peers == 1 ? 'Network, 1 Skibo device' : 'Network, $peers Skibo devices',
+                  label: 'Network, $network',
                   excludeSemantics: true,
                   child: Badge(
-                    label: Text('$peers'),
-                    backgroundColor: peers > 0 ? cs.primary : cs.error,
-                    textColor: peers > 0 ? cs.onPrimary : cs.onError,
+                    isLabelVisible: online > 0,
+                    label: Text('$online'),
+                    backgroundColor: cs.primary,
+                    textColor: cs.onPrimary,
                     child: const Icon(Icons.hub_outlined),
                   ),
                 ),
@@ -165,28 +167,31 @@ class ChatsTab extends StatelessWidget {
               Expanded(
                 child: all.isEmpty
                     ? _Empty(app: app)
-                    : ListView(
+                    : ListView.builder(
                         padding: const EdgeInsets.only(bottom: 88),
-                        children: [
-                          if (requests.isNotEmpty)
-                            ListTile(
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-                              leading: CircleAvatar(
-                                radius: 26,
-                                backgroundColor: cs.secondaryContainer,
-                                child: Icon(Icons.mark_email_unread_outlined, color: cs.onSecondaryContainer),
-                              ),
-                              title: const Text('Message requests', style: TextStyle(fontWeight: FontWeight.w600)),
-                              subtitle: Text(
-                                requests.length == 1
-                                    ? '${requests.first.name} added you'
-                                    : '${requests.length} people added you',
-                              ),
-                              trailing: Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
-                              onTap: () => push(context, RequestsScreen(app: app)),
+                        itemCount: asked + chats.length,
+                        itemBuilder: (context, i) {
+                          if (i >= asked) {
+                            final c = chats[i - asked];
+                            return ChatTile(app: app, c: c, online: rtc.isOnline(c.id));
+                          }
+                          return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                            leading: CircleAvatar(
+                              radius: 26,
+                              backgroundColor: cs.secondaryContainer,
+                              child: Icon(Icons.mark_email_unread_outlined, color: cs.onSecondaryContainer),
                             ),
-                          for (final c in chats) ChatTile(app: app, c: c, state: rtc.stateOf(c.id)),
-                        ],
+                            title: const Text('Message requests', style: TextStyle(fontWeight: FontWeight.w600)),
+                            subtitle: Text(
+                              requests.length == 1
+                                  ? '${requests.first.name} added you'
+                                  : '${requests.length} people added you',
+                            ),
+                            trailing: Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+                            onTap: () => push(context, RequestsScreen(app: app)),
+                          );
+                        },
                       ),
               ),
             ],
@@ -207,8 +212,8 @@ class ChatsTab extends StatelessWidget {
 class ChatTile extends StatelessWidget {
   final AppState app;
   final Contact c;
-  final LinkState state;
-  const ChatTile({super.key, required this.app, required this.c, required this.state});
+  final bool online;
+  const ChatTile({super.key, required this.app, required this.c, required this.online});
 
   @override
   Widget build(BuildContext context) {
@@ -235,7 +240,7 @@ class ChatTile extends StatelessWidget {
             seed: c.id,
             photo: node.photos[c.id],
             ring: ring,
-            online: state == LinkState.online,
+            online: online,
             size: 52,
           ),
         ),
