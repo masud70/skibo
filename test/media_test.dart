@@ -8,6 +8,7 @@ import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/media.dart';
 import 'package:skibo/core/media_backup.dart';
+import 'package:skibo/core/models.dart' show Msg, ReplyRef;
 import 'package:skibo/core/node.dart' show SkiboNode;
 import 'package:skibo/core/store.dart';
 import 'package:skibo_link/core.dart';
@@ -72,6 +73,45 @@ void main() {
     expect(Attachment.tryParse({...a.toJson(), 'size': 1 << 34})!.size, 1 << 34);
   });
 
+  test('how long a voice note plays goes with it; a length that makes no sense is left out, not the note', () {
+    final v = Attachment.describe(MediaKind.voice, 4200, ms: 7400);
+    expect(v.toJson()['ms'], 7400);
+    expect(Attachment.tryParse(v.toJson())!.ms, 7400);
+    for (final bad in [-1, 0, 25 * 3600 * 1000, 'long', 7.5]) {
+      final a = Attachment.tryParse({...v.toJson(), 'ms': bad});
+      expect((a?.kind, a?.ms), (MediaKind.voice, 0), reason: '$bad');
+    }
+    // Only what plays has a length; older notes have none.
+    expect(Attachment.describe(MediaKind.file, 10, ms: 5000).toJson().containsKey('ms'), isFalse);
+    expect(Attachment.tryParse({...v.toJson()}..remove('ms'))!.ms, 0);
+  });
+
+  test('a reply keeps what it answers; anything odd in it is no reply, never a lost message', () {
+    final m = Msg('abcdefghijklmnop', true, 1, 'line one\n\nline two ${'x' * 200}', 'text', 'seen');
+    final r = ReplyRef.to(m);
+    expect(r.text.startsWith('line one line two'), isTrue);
+    expect(r.text.runes.length, ReplyRef.maxSnippet);
+    final kept = Msg.fromJson(Msg('b', false, 2, 'Yes', 'text', 'received', reply: r).toJson()).reply!;
+    expect((kept.id, kept.text, kept.mine), (r.id, r.text, true));
+    // From the other phone, "mine" is said from their side.
+    expect(ReplyRef.tryParse(r.toJson(), theirs: true)!.mine, isFalse);
+    for (final bad in [
+      null,
+      'abc',
+      {'x': 'hi', 'mine': true},
+      {'id': '../x', 'x': 'hi', 'mine': true},
+      {'id': 'abc', 'x': 5, 'mine': true},
+      {'id': 'abc', 'x': 'hi'},
+      {'id': 'abc', 'x': 'y' * 1000, 'mine': true},
+    ]) {
+      expect(ReplyRef.tryParse(bad), isNull, reason: '$bad');
+      expect(
+        Msg.fromJson({'id': 'c', 'o': false, 'ts': 3, 'x': 'Hi', 'k': 'text', 'st': 'received', 're': bad}).text,
+        'Hi',
+      );
+    }
+  });
+
   test('stored chunks are authenticated, bound to their positions, resumable and deleted with the chat', () async {
     final dir = await Directory.systemTemp.createTemp('skibo-media');
     addTearDown(() => dir.delete(recursive: true));
@@ -106,6 +146,35 @@ void main() {
     tearDown(() async {
       printOnFailure(w.log);
       await w.close();
+    });
+
+    test('a reply and the length of a voice note reach the other phone, seen from its side', () async {
+      final home = Net.home();
+      final a = await w.phone('A', home), b = await w.phone('B', home);
+      await w.meet(a, b);
+      final ask = await a.node.sendText(b.id, 'Are you coming?');
+      await a.state(b, ask, 'delivered');
+      final atB = await b.node.messages(a.id);
+      final answer = await b.node.sendText(a.id, 'Yes', reply: ReplyRef.to(atB.single));
+      await b.state(a, answer, 'delivered');
+      expect(answer.reply!.mine, isFalse);
+      final atA = await a.node.messages(b.id);
+      final got = atA.last;
+      // On A, the message it answers is A's own.
+      expect((got.text, got.reply?.id, got.reply?.text, got.reply?.mine), ('Yes', ask.id, 'Are you coming?', true));
+      // A voice note, answering that answer, with how long it plays.
+      final voice = await a.node.sendFile(
+        b.id,
+        Attachment.describe(MediaKind.voice, 3000, ms: 7400),
+        Stream.value(Uint8List(3000)),
+        reply: ReplyRef.to(got),
+      );
+      await until(() => atB.any((m) => m.id == voice.id));
+      final note = atB.firstWhere((m) => m.id == voice.id);
+      expect((note.media!.ms, note.reply?.id, note.reply?.mine), (7400, answer.id, true));
+      // Both keep it over a restart of the chat log.
+      final kept = Msg.fromJson(note.toJson());
+      expect((kept.media!.ms, kept.reply?.id), (7400, answer.id));
     });
 
     test('cancel during local preparation leaves no file or offer and never blocks text', () async {

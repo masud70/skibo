@@ -59,6 +59,72 @@ void main() {
     expect(b.called, isEmpty);
   });
 
+  test('a video call rings with my own camera behind it; Accept carries it on, nothing goes before', () async {
+    final (a, b) = await two();
+    await a.link.call(b.id, video: true);
+    await until(() => phase(b) == 'ringing', what: 'Ben\'s phone to ring');
+    final asked = FakeMedia.asked.where((m) => m == 'getUserMedia').length;
+    await b.link.calls.preview();
+    final preview = now(b)!.preview!;
+    expect((preview.getVideoTracks().length, now(b)!.local, now(b)!.pc), (1, null, null));
+    // Asked again, nothing new is opened.
+    await b.link.calls.preview();
+    expect(FakeMedia.asked.where((m) => m == 'getUserMedia').length, asked + 1);
+    await b.link.calls.accept(withVideo: true);
+    expect(identical(now(b)!.local, preview), isTrue, reason: 'the same camera, no second one');
+    expect((now(b)!.preview, FakeMedia.asked.where((m) => m == 'getUserMedia').length), (null, asked + 1));
+    await talking(a, b);
+    await a.link.calls.hangup();
+    await over([a, b]);
+  });
+
+  test('voice only, declining or leaving the screen give the ringing camera back', () async {
+    final (a, b) = await two();
+    // Voice only: the call goes on without the camera.
+    await a.link.call(b.id, video: true);
+    await until(() => phase(b) == 'ringing', what: 'ringing');
+    await b.link.calls.preview();
+    final preview = now(b)!.preview!;
+    await b.link.calls.accept(withVideo: false);
+    expect(now(b)!.local!.getVideoTracks(), isEmpty);
+    expect(FakeMedia.open, isNot(contains('stream ${preview.id}')));
+    await talking(a, b);
+    await b.link.calls.hangup();
+    await over([a, b]);
+    // Skibo leaves the screen while it rings, then comes back.
+    await a.link.call(b.id, video: true);
+    await until(() => phase(b) == 'ringing', what: 'ringing again');
+    await b.link.calls.preview();
+    final first = now(b)!.preview!;
+    await b.link.calls.stopPreview();
+    expect((now(b)!.preview, FakeMedia.open.contains('stream ${first.id}')), (null, false));
+    await b.link.calls.preview();
+    expect(now(b)!.preview, isNotNull);
+    await b.link.calls.decline();
+    await over([a, b]);
+    // A voice call has no picture to show.
+    await a.link.call(b.id, video: false);
+    await until(() => phase(b) == 'ringing', what: 'a voice call to ring');
+    await b.link.calls.preview();
+    expect(now(b)!.preview, isNull);
+    await b.link.calls.decline();
+    await over([a, b]);
+  });
+
+  test('a call that ends while the ringing camera opens gives it back', () async {
+    final (a, b) = await two();
+    await a.link.call(b.id, video: true);
+    await until(() => phase(b) == 'ringing', what: 'ringing');
+    final grant = Completer<void>();
+    FakeMedia.permission = grant.future;
+    final opening = b.link.calls.preview();
+    await a.link.calls.hangup();
+    await until(() => now(b) == null, what: 'the call to end on Ben\'s phone');
+    grant.complete();
+    await opening;
+    await over([a, b]);
+  });
+
   test('stopping the protocol releases an active call', () async {
     final (a, b) = await two();
     await a.link.call(b.id, video: false);

@@ -42,13 +42,22 @@ class Attachment {
   final Uint8List _key;
 
   final String name, mime;
-  String get label => name.isEmpty ? kind.label : name;
-  Attachment._(this.kind, this.size, this._key, this.name, this.mime);
 
-  factory Attachment.describe(MediaKind kind, int size, {String name = '', String mime = ''}) {
+  /// How long a voice note, audio or video plays, in ms; 0 when not known.
+  /// Sent along so the receiver shows it before downloading. Older versions
+  /// pass over it.
+  final int ms;
+  String get label => name.isEmpty ? kind.label : name;
+  Attachment._(this.kind, this.size, this._key, this.name, this.mime, int ms) : ms = _length(kind, ms);
+
+  factory Attachment.describe(MediaKind kind, int size, {String name = '', String mime = '', int ms = 0}) {
     if (!_validSize(size)) throw const FormatException('Invalid attachment size');
-    return Attachment._(kind, size, randomBytes(32), kind == MediaKind.file ? _name(name) : '', _mime(mime));
+    return Attachment._(kind, size, randomBytes(32), kind == MediaKind.file ? _name(name) : '', _mime(mime), ms);
   }
+
+  static const maxLength = 24 * 3600 * 1000;
+  static int _length(MediaKind kind, Object? ms) =>
+      ms is int && ms > 0 && ms < maxLength && kind != MediaKind.photo && kind != MediaKind.file ? ms : 0;
 
   // Only sizes whose sealed offsets fit a signed file offset can be represented.
   static bool _validSize(int n) => n > 0 && (n - 1) ~/ chunk + 1 <= (0x7fffffffffffffff - n) ~/ _overhead;
@@ -78,6 +87,7 @@ class Attachment {
     'key': b64(_key),
     if (name.isNotEmpty) 'name': name,
     if (mime.isNotEmpty) 'mime': mime,
+    if (ms > 0) 'ms': ms,
   };
 
   static Attachment? tryParse(Object? json) {
@@ -90,7 +100,15 @@ class Attachment {
       if (bytes.length == 32 && b64(bytes) == key) {
         final name = json['name'] ?? '', mime = json['mime'] ?? '';
         if (name is! String || mime is! String || name.length > 240 || mime.length > 96) return null;
-        return Attachment._(kind, size, bytes, kind == MediaKind.file ? _name(name) : '', _mime(mime));
+        // A length that makes no sense is left out, not the attachment.
+        return Attachment._(
+          kind,
+          size,
+          bytes,
+          kind == MediaKind.file ? _name(name) : '',
+          _mime(mime),
+          _length(kind, json['ms']),
+        );
       }
     } on FormatException {
       return null;

@@ -3,12 +3,13 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart' show RenderAnimatedOpacity, RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart'
-    show Icon, IconButton, Icons, InkWell, ListTile, MaterialApp, NavigationBar, SwitchListTile, Theme;
+    show Icon, IconButton, Icons, InkWell, ListTile, MaterialApp, NavigationBar, Slider, SwitchListTile, Theme;
 import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/invite.dart';
@@ -28,6 +29,9 @@ import 'package:skibo/ui/settings.dart' show SettingsScreen, kVersion;
 import 'package:skibo/ui/skibo_logo_paths.dart';
 import 'package:skibo/ui/strands.dart';
 import 'package:skibo/ui/widgets.dart';
+
+import '../packages/skibo_link/test/fake_media.dart' show FakeStream, FakeTrack;
+
 import 'package:skibo_link/google_drive.dart';
 import 'package:skibo_link/skibo_link.dart' show LinkNetwork, SkiboLink;
 
@@ -113,9 +117,25 @@ class _Node extends SkiboNode {
   final sent = <(String, String)>[];
   final attachments = <(String, MediaKind, int, String)>[];
 
+  /// What each message sent answered, in order: text and media alike.
+  final replies = <ReplyRef?>[];
+
+  /// Attachments sent from a file on the phone, as described.
+  final described = <Attachment>[];
+
   @override
-  Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = ''}) async {
-    attachments.add((cid, kind, bytes.length, caption));
+  Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = '', ReplyRef? reply}) =>
+      _media(cid, Attachment.create(kind, bytes), caption, reply);
+
+  @override
+  Future<Msg> sendFile(String cid, Attachment media, Stream<Uint8List> input, {String caption = '', ReplyRef? reply}) {
+    described.add(media);
+    return _media(cid, media, caption, reply);
+  }
+
+  Future<Msg> _media(String cid, Attachment a, String caption, ReplyRef? reply) async {
+    attachments.add((cid, a.kind, a.size, caption));
+    replies.add(reply);
     final m = Msg(
       'media${_n++}',
       true,
@@ -123,7 +143,8 @@ class _Node extends SkiboNode {
       caption,
       'media',
       'pending',
-      media: Attachment.create(kind, bytes),
+      media: a,
+      reply: reply,
     );
     (await messages(cid)).add(m);
     incoming.add(KEvent('message', cid, m));
@@ -147,9 +168,10 @@ class _Node extends SkiboNode {
   ];
 
   @override
-  Future<Msg> sendText(String cid, String text) async {
+  Future<Msg> sendText(String cid, String text, {ReplyRef? reply}) async {
     sent.add((cid, text));
-    return Msg('s${_n++}', true, DateTime.now().millisecondsSinceEpoch, text, 'text', 'pending');
+    replies.add(reply);
+    return Msg('s${_n++}', true, DateTime.now().millisecondsSinceEpoch, text, 'text', 'pending', reply: reply);
   }
 
   @override
@@ -711,12 +733,14 @@ void main() {
       expect(find.textContaining('Microphone access is needed'), findsOneWidget);
     });
 
-    testWidgets('recording requires microphone access and review and never sends by itself', (tester) async {
+    testWidgets('recording requires microphone access; Review keeps it to look at, Cancel throws it away', (
+      tester,
+    ) async {
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
         if (c.method == 'voiceAccess' || c.method == 'voiceStart') return true;
         if (c.method == 'voiceStop' && c.arguments == true) {
-          return {'handle': 'recording', 'size': 4200, 'mime': 'audio/mp4'};
+          return {'handle': 'recording', 'size': 4200, 'mime': 'audio/mp4', 'duration': 7400};
         }
         return null;
       });
@@ -727,9 +751,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(named('voiceAccess'), hasLength(1));
       expect(named('voiceStart'), hasLength(1));
-      await tester.tap(find.text('Stop and review'));
+      // The length so far, large, and the three ways out.
+      expect(find.text('Recording'), findsOneWidget);
+      expect(find.text('0:00'), findsOneWidget);
+      for (final b in ['Cancel', 'Review', 'Send']) {
+        expect(find.byTooltip(b), findsOneWidget);
+        expect(find.text(b), findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('Review'));
       await tester.pumpAndSettle();
       expect(find.text('Voice note · 5 KB'), findsOneWidget);
+      // How long it is, as Android measured the file.
+      expect(find.text('0:07 · Tap to listen'), findsOneWidget);
       expect(node.attachments, isEmpty);
       await tester.tap(find.byTooltip('Remove attachment'));
       await tester.pumpAndSettle();
@@ -737,10 +770,164 @@ void main() {
       await tester.tap(find.byTooltip('Record a voice note'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text('Discard'));
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(named('voiceStop').last.arguments, isFalse);
       expect(find.byTooltip('Remove attachment'), findsNothing);
+      expect(node.attachments, isEmpty);
+    });
+
+    testWidgets('Send in the recorder sends the voice note at once, with its length and the reply', (tester) async {
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        if (c.method == 'voiceAccess' || c.method == 'voiceStart') return true;
+        // Android could not tell the length: the recorder's own count is kept.
+        if (c.method == 'voiceStop' && c.arguments == true) return {'handle': 'rec', 'size': 4200, 'mime': 'audio/mp4'};
+        return null;
+      });
+      (await node.messages(rosa))
+          .add(Msg('q1', false, DateTime.now().millisecondsSinceEpoch, 'Say it', 'text', 'received'));
+      await open(tester);
+      await tester.longPress(bubble('Say it'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Replying to Rosa'), findsOneWidget);
+      await tester.tap(find.byTooltip('Record a voice note'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      // The recorder counts real time.
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(named('voiceStop').single.arguments, isTrue);
+      expect(node.attachments, [(rosa, MediaKind.voice, 4200, '')]);
+      expect(node.described.single.ms, greaterThan(0));
+      expect(node.replies.single?.id, 'q1');
+      // No draft left behind, and the reply is used up.
+      expect(find.byTooltip('Remove attachment'), findsNothing);
+      expect(find.text('Replying to Rosa'), findsNothing);
+      expect(named('discardDraft').single.arguments, 'rec');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a voice note shows how long it is before it is played or downloaded', (tester) async {
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return c.method == 'galleryValid' ? true : null;
+      });
+      node.validGallery = app.native.galleryValid;
+      final time = DateTime.now().millisecondsSinceEpoch;
+      (await node.messages(rosa)).addAll([
+        Msg(
+          'v1',
+          false,
+          time,
+          '',
+          'media',
+          'received',
+          media: Attachment.describe(MediaKind.voice, 48000, ms: 12400),
+          location: 'content://media/v1',
+        ),
+        Msg('v2', false, time, '', 'media', 'offered', media: Attachment.describe(MediaKind.voice, 96000, ms: 65000)),
+      ]);
+      await open(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('0:12'), findsOneWidget);
+      // Not downloaded yet: the button says so, and the time shares the line.
+      expect(find.byTooltip('Download'), findsOneWidget);
+      expect(find.textContaining('1:05 · 96 KB', findRichText: true), findsOneWidget);
+      // Its length is known: it can be started part way.
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      expect((slider.max, slider.onChanged != null), (12400.0, true));
+    });
+
+    testWidgets('swipe or long press to answer a message; the answer quotes it', (tester) async {
+      final time = DateTime.now().millisecondsSinceEpoch;
+      (await node.messages(rosa)).addAll([
+        Msg('r1', false, time, 'Are you coming tonight?', 'text', 'received'),
+        Msg('r2', true, time + 1, 'Let me check', 'text', 'seen'),
+      ]);
+      await open(tester);
+      await tester.pumpAndSettle();
+      // A short pull does nothing.
+      await tester.drag(bubble('Are you coming'), const Offset(30, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Replying to Rosa'), findsNothing);
+      await tester.drag(bubble('Are you coming'), const Offset(160, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Replying to Rosa'), findsOneWidget);
+      expect(find.text('Are you coming tonight?'), findsOneWidget, reason: 'the bar shows what it answers');
+      // The bubble came back to its place.
+      expect(tester.getTopLeft(bubble('Are you coming')).dx, lessThan(20));
+      await tester.enterText(find.byType(EditableText), 'Yes, at 8');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(node.sent, [(rosa, 'Yes, at 8')]);
+      final r = node.replies.single!;
+      expect((r.id, r.text, r.mine), ('r1', 'Are you coming tonight?', false));
+      expect(find.text('Replying to Rosa'), findsNothing);
+      // Long press: my own message, and a way to change my mind.
+      await tester.longPress(bubble('Let me check'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Replying to yourself'), findsOneWidget);
+      await tester.tap(find.byTooltip('Cancel reply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Replying to yourself'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a quote leads to what it answers, and a button leads back to the newest', (tester) async {
+      final time = DateTime.now().millisecondsSinceEpoch;
+      final list = await node.messages(rosa);
+      list.add(Msg('first', false, time, 'Are you coming tonight?', 'text', 'received'));
+      for (var i = 0; i < 60; i++) {
+        list.add(Msg('n$i', i.isEven, time + 1 + i, 'Note number $i', 'text', i.isEven ? 'seen' : 'received'));
+      }
+      list.add(
+        Msg(
+          'answer',
+          true,
+          time + 100,
+          'Yes, at 8',
+          'text',
+          'seen',
+          reply: const ReplyRef('first', 'Are you coming tonight?', mine: false),
+        ),
+      );
+      await open(tester);
+      await tester.pumpAndSettle();
+      // The original bubble holds its time in its text: unlike the quote.
+      final original = find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText().startsWith('Are you coming tonight?\uFFFC'),
+      );
+      expect(original, findsNothing);
+      expect(
+        find.descendant(of: find.byType(ListView), matching: find.text('Rosa')),
+        findsOneWidget,
+        reason: 'whose message it quotes',
+      );
+      expect(find.byTooltip('Jump to newest'), findsNothing);
+      await tester.tap(find.text('Are you coming tonight?'));
+      await tester.pumpAndSettle();
+      expect(original, findsOneWidget);
+      final y = tester.getCenter(original).dy;
+      expect(y, inInclusiveRange(80, 760));
+      expect(find.byTooltip('Jump to newest'), findsOneWidget);
+      // Something arrives meanwhile: the button counts it.
+      final late = Msg('late', false, time + 200, 'Bring snacks', 'text', 'received');
+      list.add(late);
+      node.incoming.add(KEvent('message', rosa, late));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Jump to newest, 1 new'), findsOneWidget);
+      await tester.tap(find.byTooltip('Jump to newest, 1 new'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Bring snacks', findRichText: true), findsOneWidget);
+      expect(find.byTooltip('Jump to newest'), findsNothing);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('a permission prompt is inline and cancelled captions stay hidden', (tester) async {
@@ -753,12 +940,113 @@ void main() {
       ]);
       await open(tester);
       await tester.pumpAndSettle();
-      expect(find.text('Allow'), findsOneWidget);
-      expect(find.text('Unsend'), findsOneWidget);
+      expect(find.byTooltip('Download'), findsOneWidget);
+      expect(find.text('Not downloaded · 5.0 MB'), findsOneWidget);
+      expect(find.byTooltip('Unsend'), findsOneWidget);
       expect(find.text('Waiting for receiver permission'), findsOneWidget);
       expect(find.text('Attachment unsent'), findsOneWidget);
       expect(find.text('hidden caption'), findsNothing);
-      expect(find.byTooltip('Send'), findsOneWidget);
+      // Nothing written: the button records.
+      expect(find.byTooltip('Send'), findsNothing);
+      expect(find.byTooltip('Record a voice note'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the button records while nothing is written, and sends once something is', (tester) async {
+      await open(tester);
+      await tester.tap(find.byTooltip('Attach media'));
+      await tester.pumpAndSettle();
+      // Taking a photo comes first.
+      expect(
+        tester.getTopLeft(find.text('Take a photo')).dy,
+        lessThan(tester.getTopLeft(find.text('Choose a photo')).dy),
+      );
+      await tester.tapAt(const Offset(20, 20));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Record a voice note'), findsOneWidget);
+      expect(find.byTooltip('Send'), findsNothing);
+      await tester.enterText(find.byType(EditableText), '   ');
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Send'), findsNothing, reason: 'spaces are nothing to send');
+      await tester.enterText(find.byType(EditableText), 'On my way');
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Record a voice note'), findsNothing);
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(node.sent, [(rosa, 'On my way')]);
+      expect(find.byTooltip('Record a voice note'), findsOneWidget);
+    });
+
+    testWidgets('a voice note plays in the chat, and goes on while the user writes and sends', (tester) async {
+      var playing = false, position = 0;
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        final a = c.arguments;
+        return switch (c.method) {
+          'galleryValid' => true,
+          'prepareMedia' => {'duration': 12000, 'width': 0, 'height': 0, 'texture': null},
+          'controlMedia' => switch ((a as Map)['action']) {
+            'play' => {'playing': playing = true, 'position': position},
+            'pause' => {'playing': playing = false, 'position': position},
+            'close' => null,
+            _ => {'playing': playing, 'position': position += playing ? 250 : 0},
+          },
+          _ => null,
+        };
+      });
+      node.validGallery = app.native.galleryValid; // as the app does when it starts
+      final time = DateTime.now().millisecondsSinceEpoch;
+      (await node.messages(rosa)).add(
+        Msg(
+          'v1',
+          false,
+          time,
+          '',
+          'media',
+          'received',
+          media: Attachment.describe(MediaKind.voice, 48000),
+          location: 'content://media/v1',
+        ),
+      );
+      Future<void> wait(int ms) async {
+        for (var i = 0; i < ms ~/ 50; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      List<String> actions() => [for (final c in named('controlMedia')) (c.arguments as Map)['action'] as String];
+
+      await open(tester);
+      await wait(200);
+      // Its length is not known before it plays: its size instead, with a mic for what it is.
+      expect(find.text('48 KB'), findsOneWidget);
+      expect(find.byIcon(Icons.mic_rounded), findsWidgets);
+      await tester.tap(find.byTooltip('Play'));
+      await wait(600);
+      // No new screen: it plays in the bubble, and the bar above says what plays.
+      expect(find.byType(ChatScreen), findsOneWidget);
+      expect(named('prepareMedia').single.arguments['location'], 'content://media/v1');
+      expect(actions().first, 'play');
+      expect(find.text('Voice note · Rosa'), findsOneWidget);
+      expect(find.byTooltip('Pause'), findsNWidgets(2));
+      expect(find.textContaining('/ 0:12'), findsWidgets);
+      // Writing and sending go on beside it.
+      await tester.enterText(find.byType(EditableText), 'Listening now');
+      await wait(200);
+      await tester.tap(find.byTooltip('Send'));
+      await wait(300);
+      expect(node.sent, [(rosa, 'Listening now')]);
+      expect(actions(), isNot(contains('close')));
+      expect(actions(), isNot(contains('pause')));
+      expect(playing, isTrue);
+      // Paused from the bar, then closed.
+      await tester.tap(find.byTooltip('Pause').first);
+      await wait(200);
+      expect(playing, isFalse);
+      await tester.tap(find.byTooltip('Stop'));
+      await wait(200);
+      expect(actions().last, 'close');
+      expect(find.text('Voice note · Rosa'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -857,8 +1145,21 @@ void main() {
     testWidgets('a call sits on the side of whoever made it, with how long it lasted', (tester) async {
       node.called(rosa, out: true, secs: 136);
       node.called(rosa, out: false, result: CallResult.missed);
+      node.called(rosa, out: true, result: CallResult.declined);
+      node.called(rosa, out: false, result: CallResult.declined);
+      node.called(rosa, out: false, secs: 3725);
+      node.called(rosa, out: true, result: CallResult.noAnswer);
       node.links.set(rosa, LinkPhase.active, kind: PathKind.ipv6);
       await open(tester);
+      // Every call the same size, whatever happened to it.
+      Set<Size> sizes() => {
+        for (final e in find.descendant(of: find.byType(CallBubble), matching: find.byType(InkWell)).evaluate())
+          tester.getSize(find.byWidget(e.widget)),
+      };
+      expect(find.byType(CallBubble), findsNWidgets(6));
+      final one = sizes();
+      expect(one, hasLength(1));
+      expect(one.single.height, lessThan(72));
       final width = tester.getSize(find.byType(ChatScreen)).width;
       Rect edges(String text) =>
           tester.getRect(find.ancestor(of: find.text(text), matching: find.byType(InkWell)).first);
@@ -876,6 +1177,8 @@ void main() {
       expect(find.text('Call back once connected'), findsOneWidget);
       final call = find.ancestor(of: find.text('Missed voice call'), matching: find.byType(InkWell)).first;
       expect(tester.widget<InkWell>(call).onTap, isNull);
+      // The longer line stays on one line: nothing grows.
+      expect(sizes(), one);
     });
 
     testWidgets('ticks: waiting, sent and delivered are grey, seen is blue; both easy to see', (tester) async {
@@ -1231,6 +1534,189 @@ void main() {
       await show(tester, CallScreen(app: app, s: CallSession(sam, 'c2', false, false, 'ringing')));
       final gap = tester.getCenter(find.text('Accept')).dx - tester.getCenter(find.text('Decline')).dx;
       expect(gap, greaterThan(200), reason: 'on a 400 wide screen (side by side in the middle, it was 150)');
+      await show(tester, const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a video call: my picture behind it while it rings, then small in a corner; tap swaps, drag moves', (
+      tester,
+    ) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      final s = CallSession(rosa, 'v1', true, true, 'calling')
+        ..local = FakeStream('mine', [FakeTrack('audio'), FakeTrack('video')]);
+      await show(tester, CallScreen(app: app, s: s));
+      Rect at(String which) => tester.getRect(find.byKey(ValueKey(which)));
+      double dim() => tester
+          .widget<AnimatedOpacity>(
+            find.descendant(of: find.byKey(const ValueKey('dim')), matching: find.byType(AnimatedOpacity)),
+          )
+          .opacity;
+      Future<void> wait(int ms) async {
+        for (var i = 0; i < ms ~/ 50; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      // As a finger does: a frame between each move, and it follows at once.
+      Future<void> drag(String which, Offset by) async {
+        final finger = await tester.startGesture(at(which).center);
+        for (var i = 0; i < 10; i++) {
+          await finger.moveBy(by / 10);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await finger.up();
+        await tester.pump();
+      }
+
+      const screen = Rect.fromLTWH(0, 0, 400, 860);
+      // The same size on every phone.
+      const w = 140.0, h = 228.0, tile = Size(w, h);
+      // To the hundredth of a pixel: the glide ends on a fraction.
+      Matcher near(Object v) => predicate((Object? x) => '$x' == '$v', '$v');
+      Matcher about(double v) => moreOrLessEquals(v, epsilon: 0.01);
+      Size small(String which) => Size((at(which).width * 100).round() / 100, (at(which).height * 100).round() / 100);
+      // The name: how big, how bold, and where.
+      (double, FontWeight, double) name() {
+        final style = tester.renderObject<RenderParagraph>(find.text('Rosa')).text.style!;
+        return (style.fontSize!, style.fontWeight!, at('who').top);
+      }
+
+      double buttons() => tester
+          .renderObject<RenderAnimatedOpacity>(
+            find.descendant(of: find.byKey(const ValueKey('buttons')), matching: find.byType(AnimatedOpacity)),
+          )
+          .opacity
+          .value;
+      bool pressable() => !tester
+          .widget<IgnorePointer>(
+            find.descendant(of: find.byKey(const ValueKey('buttons')), matching: find.byType(IgnorePointer)).first,
+          )
+          .ignoring;
+      // Calling: my own picture fills the screen, dimmed, with who I call over it.
+      expect((at('mine'), dim()), (screen, 1.0));
+      expect(find.byKey(const ValueKey('theirs')), findsNothing);
+      expect(find.byType(Avatar), findsOneWidget);
+      expect(name(), (30.0, FontWeight.w700, 64.0));
+      // The name and the time in the theme's font, as the buttons are, and not underlined.
+      final time = find.textContaining(RegExp(r'^(Calling…|\d+:\d\d)$'));
+      void plain() {
+        TextStyle style(Finder f) => tester.renderObject<RenderParagraph>(f).text.style!;
+        final label = style(find.text('Mute'));
+        for (final f in [find.text('Rosa'), time]) {
+          expect((style(f).fontFamily, style(f).decoration), (label.fontFamily, label.decoration));
+        }
+      }
+
+      plain();
+      expect(find.text('End-to-end encrypted · Skibo'), findsOneWidget);
+      // Answered: their video fills the screen, and mine glides to the bottom right.
+      s
+        ..remote = FakeStream('theirs', [FakeTrack('video')])
+        ..started = DateTime.now()
+        ..set('active');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 190));
+      expect(at('mine').width, inExclusiveRange(w, 400), reason: 'on its way, not jumping');
+      // The name shrinks and rises on its way to the top, in well under a second.
+      expect(name().$1, inExclusiveRange(18, 30));
+      expect(name().$3, inExclusiveRange(8, 64));
+      await wait(500);
+      // Just above the buttons, and clear of them.
+      final over = at('buttons').top - 12;
+      expect(at('mine'), Rect.fromLTWH(400 - w - 16, over - h, w, h));
+      expect((at('theirs'), dim()), (screen, 0.0));
+      expect(find.byType(Avatar), findsNothing);
+      // Small, plain and at the very top, centred, with the time under it.
+      expect(name(), (18.0, FontWeight.w400, 8.0));
+      expect(tester.getCenter(find.text('Rosa')).dx, 200);
+      plain();
+      expect(tester.getCenter(time).dx, 200);
+      expect(tester.getTopLeft(time).dy, lessThan(60));
+      expect(find.text('End-to-end encrypted · Skibo'), findsNothing);
+      // A tap on the picture fades the buttons out, and the small one moves down into their room.
+      expect((buttons(), pressable()), (1.0, true));
+      await tester.tapAt(const Offset(200, 300));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(buttons(), inExclusiveRange(0, 1), reason: 'fading, not jumping');
+      expect(at('mine').bottom, inExclusiveRange(over, 852), reason: 'on its way down');
+      await wait(400);
+      expect((buttons(), pressable()), (0.0, false));
+      expect(at('mine').left, 400 - w - 16);
+      expect(at('mine').bottom, about(860 - 8));
+      // Hidden, the place of Mute is only more picture: a tap there brings them back.
+      await tester.tapAt(tester.getCenter(find.text('Mute')));
+      await wait(500);
+      expect((buttons(), pressable(), s.phase), (1.0, true, 'active'));
+      expect(at('mine').bottom, about(over));
+      // Untouched for 5 seconds, they go by themselves.
+      await wait(4000);
+      expect(buttons(), 1.0);
+      await wait(1000);
+      expect(buttons(), 0.0);
+      expect(at('mine').bottom, about(852));
+      // A touch on a button keeps them 5 seconds more.
+      await tester.tapAt(const Offset(200, 300));
+      await wait(3000);
+      await tester.tap(find.text('Mute'));
+      await wait(3000);
+      expect(buttons(), 1.0);
+      await wait(2500);
+      expect(buttons(), 0.0);
+      await tester.tapAt(const Offset(200, 300));
+      await wait(500);
+      // A tap on the small one swaps the two; another swaps them back.
+      await tester.tapAt(at('mine').center);
+      await wait(500);
+      expect((at('mine'), small('theirs')), (screen, tile));
+      await tester.tapAt(at('theirs').center);
+      await wait(500);
+      expect((at('theirs'), small('mine')), (screen, tile));
+      // Dragged anywhere, it stays where it was put, also after a swap.
+      final from = at('mine').topLeft;
+      await drag('mine', const Offset(-200, -300));
+      expect(at('mine').topLeft, near(from + const Offset(-200, -300)));
+      await tester.tapAt(at('mine').center);
+      await wait(500);
+      expect(at('theirs').topLeft, near(from + const Offset(-200, -300)));
+      // Far from the buttons, it stays put when they go.
+      await tester.tapAt(const Offset(300, 120));
+      await wait(500);
+      expect(buttons(), 0.0);
+      expect(at('theirs').topLeft, near(from + const Offset(-200, -300)));
+      await tester.tapAt(const Offset(300, 120));
+      await wait(500);
+      // Pushed past the edges, it stays on the screen, and above the buttons.
+      await drag('theirs', const Offset(-500, 900));
+      expect(at('theirs').topLeft, near(Offset(8, over - h)));
+      await tester.tapAt(const Offset(300, 120));
+      await wait(500);
+      expect(at('theirs').bottom, about(852));
+      // Without the buttons it goes as low as the screen; when they come, it rises over them.
+      await drag('theirs', const Offset(0, -400));
+      await drag('theirs', const Offset(0, 600));
+      expect(at('theirs').bottom, about(852));
+      await tester.tapAt(const Offset(300, 120));
+      await wait(500);
+      expect(buttons(), 1.0);
+      expect(at('theirs').bottom, about(over));
+      // Their camera goes off: their photo is back, and mine stays small.
+      s
+        ..peerCamOff = true
+        ..changed();
+      await wait(500);
+      expect(find.byKey(const ValueKey('theirs')), findsNothing);
+      expect((small('mine'), find.byType(Avatar).evaluate().length), (tile, 1));
+
+      // Ringing here, with my camera on already: the same backdrop behind Decline and Accept.
+      final ringing = CallSession(sam, 'v2', true, false, 'ringing')
+        ..preview = FakeStream('preview', [FakeTrack('audio'), FakeTrack('video')]);
+      await show(tester, CallScreen(app: app, s: ringing));
+      expect((at('mine'), dim()), (screen, 1.0));
+      expect((find.text('Accept').evaluate().length, find.text('Decline').evaluate().length), (1, 1));
+      // A voice call keeps its plain backdrop.
+      await show(tester, CallScreen(app: app, s: CallSession(sam, 'v3', false, false, 'ringing')));
+      expect((find.byKey(const ValueKey('mine')).evaluate().length, dim()), (0, 0.0));
       await show(tester, const SizedBox());
       expect(tester.takeException(), isNull);
     });

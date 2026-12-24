@@ -7,8 +7,7 @@ import 'package:skibo_link/skibo_link.dart';
 import '../core/node.dart';
 import 'media_transfer.dart';
 
-export 'package:skibo_link/skibo_link.dart'
-    show CallProblem, CallSession, LinkPhase, LinkStatus, PathKind;
+export 'package:skibo_link/skibo_link.dart' show CallProblem, CallSession, LinkPhase, LinkStatus, PathKind;
 
 /// What Skibo does with its links besides messages: profiles, strands and
 /// calls. Making and keeping the links is the work of packages/skibo_link.
@@ -208,6 +207,10 @@ class Rtc extends ChangeNotifier {
   }
 
   Future<void> accept({required bool withVideo}) => link.calls.accept(withVideo: withVideo);
+
+  /// A video call rings: this phone's own camera behind it, nothing sent.
+  Future<void> preview() => link.calls.preview();
+  Future<void> stopPreview() => link.calls.stopPreview();
   Future<void> decline() => link.calls.decline();
   Future<void> hangup() => link.calls.hangup();
   void toggleMute() => link.calls.toggleMute();

@@ -49,6 +49,15 @@ class CallSession extends ChangeNotifier {
   RTCPeerConnection? pc;
   MediaStream? local;
   MediaStream? remote;
+
+  /// While a video call rings here: the camera and microphone, opened for
+  /// the one called to see themselves. Nothing of it is sent; on Accept with
+  /// video it becomes [local], so the picture carries on.
+  MediaStream? preview;
+  Future<void>? _previewing;
+
+  /// The front camera is in use: my picture shows as in a mirror.
+  bool front = true;
   final localR = RTCVideoRenderer();
   final remoteR = RTCVideoRenderer();
   bool muted = false, camOff = false, speaker = false, remoteSet = false;
@@ -152,17 +161,78 @@ class Calls {
         return false;
       }
     }
-    final local = await navigator.mediaDevices.getUserMedia({
-      'audio': true,
-      'video': video ? {'facingMode': 'user'} : false,
-    });
+    // Never two cameras at once: a preview on its way is waited for.
+    await s._previewing;
+    final preview = s.preview;
+    s.preview = null;
+    final MediaStream local;
+    if (preview != null && video) {
+      local = preview;
+    } else {
+      if (preview != null) await _releaseMedia(preview);
+      local = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': video ? {'facingMode': 'user'} : false,
+      });
+    }
     if (s.phase == 'ended') {
       await _releaseMedia(local);
       return false;
     }
     s.local = local;
-    s.localR.srcObject = local;
+    // The same stream as the preview: setting it again would blink.
+    if (s.localR.srcObject != local) s.localR.srcObject = local;
     return true;
+  }
+
+  /// A video call rings here: shows this phone's own camera behind it. The
+  /// app asks only while it is on screen and may use the camera already, so
+  /// no permission question comes up over a ringing call.
+  Future<void> preview() {
+    final s = current.value;
+    if (s == null || s.outgoing || !s.video || s.phase != 'ringing' || s.preview != null) return Future.value();
+    return s._previewing ??= _preview(s).whenComplete(() => s._previewing = null);
+  }
+
+  Future<void> _preview(CallSession s) async {
+    try {
+      await s.localR.initialize();
+      if (s.phase == 'ended') {
+        // Ended while the picture was being made: _stop found none to give back.
+        await s.localR.dispose();
+        return;
+      }
+      final stream = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': {'facingMode': 'user'},
+      });
+      if (s.phase == 'ended' || current.value != s) {
+        await _releaseMedia(stream);
+        return;
+      }
+      // Kept even if the call was accepted meanwhile: _capture waits for it.
+      s.preview = stream;
+      s.localR.srcObject = stream;
+      s.changed();
+    } catch (_) {
+      // No camera now: it rings without the picture.
+    }
+  }
+
+  /// Skibo left the screen while it rang: Android takes the camera from apps
+  /// out of sight, so give it back. It comes again with [preview].
+  Future<void> stopPreview() async {
+    final s = current.value;
+    if (s == null) return;
+    await s._previewing;
+    final p = s.preview;
+    if (p == null || s.phase != 'ringing') return;
+    s.preview = null;
+    try {
+      s.localR.srcObject = null;
+    } catch (_) {}
+    await _releaseMedia(p);
+    s.changed();
   }
 
   Future<RTCPeerConnection?> _peer(CallSession s) async {
@@ -414,7 +484,9 @@ class Calls {
   }
 
   Future<void> _stop(CallSession s) async {
-    final local = s.local, pc = s.pc;
+    final local = s.local, pc = s.pc, preview = s.preview;
+    s.preview = null;
+    if (preview != null) await _releaseMedia(preview);
     if (local != null) await _releaseMedia(local);
     if (pc != null) await Links.release(pc);
     for (final renderer in [s.localR, s.remoteR]) {
@@ -450,8 +522,14 @@ class Calls {
   }
 
   Future<void> switchCamera() async {
-    final tracks = current.value?.local?.getVideoTracks();
-    if (tracks != null && tracks.isNotEmpty) await Helper.switchCamera(tracks.first);
+    final s = current.value, tracks = s?.local?.getVideoTracks();
+    if (s == null || tracks == null || tracks.isEmpty) return;
+    // Android says which camera it is now: the back one is not mirrored.
+    final front = await Helper.switchCamera(tracks.first);
+    if (front == s.front) return;
+    s
+      ..front = front
+      ..changed();
   }
 
   Future<void> toggleSpeaker() async {

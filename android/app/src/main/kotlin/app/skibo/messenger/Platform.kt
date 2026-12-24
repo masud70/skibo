@@ -278,6 +278,12 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             "galleryStart" -> files.gallery(args["kind"] as String, args["mime"] as String, result)
             "mediaWrite" -> files.write(args["id"] as String, args["data"] as ByteArray, result)
             "mediaFinish" -> files.finish(args["id"] as String, args["ok"] == true, result)
+            // Never asks: whether a ringing video call may show the camera already.
+            "callAccess" -> result.success(
+                listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO).all {
+                    context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+                },
+            )
             "voiceAccess" -> {
                 val a = activity ?: return result.success(false)
                 if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {

@@ -201,6 +201,42 @@ class Contact implements LinkPeer {
   );
 }
 
+/// The message a reply answers: enough to show it even when the original
+/// is gone from this phone. [mine]: I wrote the original. On the wire it is
+/// said from the sender's side, so the receiver turns it round.
+class ReplyRef {
+  static const maxSnippet = 120;
+  final String id, text;
+  final bool mine;
+
+  /// What the original was, when it was media: its icon in the quote.
+  final MediaKind? kind;
+  const ReplyRef(this.id, this.text, {required this.mine, this.kind});
+
+  factory ReplyRef.to(Msg m) =>
+      ReplyRef(m.id, snippet(m.media == null ? m.text : m.preview), mine: m.out, kind: m.media?.kind);
+
+  static String snippet(String s) {
+    final line = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return line.runes.length <= maxSnippet ? line : '${String.fromCharCodes(line.runes.take(maxSnippet - 1))}…';
+  }
+
+  Map<String, dynamic> toJson() => {'id': id, 'x': text, 'mine': mine, if (kind != null) 'kind': kind!.name};
+
+  /// From the log on this phone, or with [theirs] from a message that came
+  /// in. Anything malformed is no reply at all, never a lost message.
+  static ReplyRef? tryParse(Object? j, {bool theirs = false}) {
+    if (j is! Map) return null;
+    final id = j['id'], text = j['x'], mine = j['mine'];
+    if (id is! String || !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(id) || text is! String || mine is! bool) {
+      return null;
+    }
+    if (text.length > 4 * maxSnippet) return null;
+    final kind = MediaKind.values.where((k) => k.name == j['kind']).firstOrNull;
+    return ReplyRef(id, snippet(text), mine: theirs ? !mine : mine, kind: kind);
+  }
+}
+
 class Msg {
   final String id;
 
@@ -210,6 +246,9 @@ class Msg {
   final String text;
   final String kind; // text | media | call
   final Attachment? media;
+
+  /// The message this one answers.
+  final ReplyRef? reply;
   // Local fields only. Never send a receiver's approval or a phone's path.
   String location;
   bool approved;
@@ -246,6 +285,7 @@ class Msg {
     this.kind,
     this.st, {
     this.media,
+    this.reply,
     this.location = '',
     this.approved = false,
     this.permissionRevision = 0,
@@ -290,6 +330,7 @@ class Msg {
   Map<String, dynamic> toJson() => {
     'id': id, 'o': out, 'ts': ts, 'x': text, 'k': kind, 'st': st, //
     if (media != null) 'media': media!.toJson(),
+    if (reply != null) 're': reply!.toJson(),
     if (location.isNotEmpty) 'loc': location,
     if (approved) 'allow': true,
     if (permissionRevision > 0) 'revision': permissionRevision,
@@ -316,6 +357,7 @@ class Msg {
       location: j['loc'] as String? ?? '',
       approved: j['allow'] == true,
       media: kind == 'media' ? Attachment.tryParse(j['media']) : null,
+      reply: ReplyRef.tryParse(j['re']),
       video: j['v'] == true,
       result: j['r'] as String? ?? CallResult.ok,
       secs: j['d'] as int? ?? 0,

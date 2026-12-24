@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math';
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,12 +18,17 @@ class CallLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<CallSession?>(
-        valueListenable: app.rtc!.call,
-        builder: (context, s, _) => Stack(children: [
-          child,
-          if (s != null) Positioned.fill(child: CallScreen(app: app, s: s)),
-        ]),
-      );
+    valueListenable: app.rtc!.call,
+    builder: (context, s, _) => Stack(
+      children: [
+        child,
+        if (s != null)
+          Positioned.fill(
+            child: CallScreen(app: app, s: s),
+          ),
+      ],
+    ),
+  );
 }
 
 class CallScreen extends StatefulWidget {
@@ -33,7 +40,46 @@ class CallScreen extends StatefulWidget {
 }
 
 class _CallScreenState extends State<CallScreen> {
-  Timer? _tick;
+  Timer? _tick, _settle, _hide;
+
+  /// Both videos play and mine fills the screen; theirs is the small one.
+  bool _swapped = false;
+
+  /// Where the small video's top left corner was put, as it stands while the
+  /// buttons show. Null: bottom right, just above the buttons.
+  Offset? _spot;
+  bool _dragging = false;
+
+  /// The videos are on their way to new places. Until it gets there, the one
+  /// shrinking stays under the name and buttons rather than covering them.
+  bool _moving = false;
+  (String?, String?) _was = (null, null);
+
+  /// The buttons show; in a video call a tap on the screen hides them, and so
+  /// does [_idle] without a touch.
+  bool _buttons = true;
+
+  /// An answered video call, where the buttons can go.
+  bool _up = false;
+
+  /// Fingers on the screen now: the buttons stay while there is one.
+  int _touches = 0;
+
+  /// How tall the buttons are, measured once they are laid out.
+  final _bar = GlobalKey();
+  double _barHeight = 90;
+
+  static const _move = Duration(milliseconds: 380), _rise = Duration(milliseconds: 600);
+  static const _fade = Duration(milliseconds: 250), _idle = Duration(seconds: 5);
+
+  /// The small video, the same size on every phone.
+  static const _tile = Size(140, 228);
+
+  /// Room between the small video and the buttons under it.
+  static const _gap = 12.0;
+
+  /// About 2 cm: a small video this close above the buttons moves down when they go.
+  static const _near = 2 * 160 / 2.54;
 
   @override
   void initState() {
@@ -42,9 +88,37 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   @override
+  void didUpdateWidget(CallScreen old) {
+    super.didUpdateWidget(old);
+    if (identical(old.s, widget.s)) return;
+    // Another call, right after the last one: it starts afresh.
+    _settle?.cancel();
+    _hide?.cancel();
+    _swapped = _dragging = _moving = _up = false;
+    _buttons = true;
+    _spot = null;
+    _was = (null, null);
+  }
+
+  @override
   void dispose() {
     _tick?.cancel();
+    _settle?.cancel();
+    _hide?.cancel();
     super.dispose();
+  }
+
+  /// The buttons go by themselves after a while with no touch.
+  void _arm() {
+    _hide?.cancel();
+    if (_up && _buttons && _touches == 0) {
+      _hide = Timer(_idle, () => mounted ? setState(() => _buttons = false) : null);
+    }
+  }
+
+  void _lift() {
+    _touches = max(0, _touches - 1);
+    _arm();
   }
 
   @override
@@ -55,10 +129,49 @@ class _CallScreenState extends State<CallScreen> {
     final c = node.contacts[s.cid];
     final name = c?.name ?? 'Contact';
     return ListenableBuilder(
+      // Nothing of the last call's videos glides into this one.
+      key: ObjectKey(s),
       listenable: s,
       builder: (context, _) {
-        final pad = MediaQuery.paddingOf(context);
-        final showRemote = s.video && s.remote != null && s.phase == 'active' && !s.peerCamOff;
+        final pad = MediaQuery.paddingOf(context), size = MediaQuery.sizeOf(context);
+        final answered = s.phase == 'active';
+        final showRemote = s.video && s.remote != null && answered && !s.peerCamOff;
+        final showMine = s.video && !s.camOff && (s.local != null || s.preview != null);
+        final both = showRemote && showMine;
+        if (!both) _swapped = false;
+        // Which video fills the screen and which is the small one. Until the
+        // call is answered, mine is the backdrop.
+        final (String? big, String? small) = !answered
+            ? (showMine ? 'mine' : null, null)
+            : both
+            ? (_swapped ? ('mine', 'theirs') : ('theirs', 'mine'))
+            : (showRemote ? 'theirs' : null, showMine ? 'mine' : null);
+        if ((big, small) != _was) {
+          _was = (big, small);
+          if (small != null) {
+            _moving = true;
+            _settle?.cancel();
+            _settle = Timer(
+              _move + const Duration(milliseconds: 40),
+              () => mounted ? setState(() => _moving = false) : null,
+            );
+          }
+        }
+        // A call to look at: their video, or mine when swapped, fills the screen.
+        final watching = answered && big != null;
+        // An answered video call: the name goes small to the top, out of the picture's way.
+        final up = s.video && answered;
+        if (up != _up) {
+          _up = up;
+          up ? _arm() : _hide?.cancel();
+        }
+        if (up) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            final h = _bar.currentContext?.size?.height;
+            if (mounted && h != null && h != _barHeight) setState(() => _barHeight = h);
+          });
+        }
+        final shown = !up || _buttons;
         final status = switch (s.phase) {
           'calling' => 'Calling…',
           'ringing' => s.video ? 'Incoming video call' : 'Incoming voice call',
@@ -67,22 +180,43 @@ class _CallScreenState extends State<CallScreen> {
           _ => 'Call ended',
         };
         const shadow = [Shadow(blurRadius: 10, color: Colors.black54)];
-        // Who and how long: always at the same place near the top, whatever the call does.
-        final who = Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(name,
-              maxLines: 1,
-              textAlign: TextAlign.center,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.w700, shadows: shadow)),
-          const SizedBox(height: 6),
-          Text(status,
-              textAlign: TextAlign.center,
-              style: TextStyle(
+        // Who and how long: always at the same place near the top while it rings and in a
+        // voice call. Once a video call is answered, small and plain at the very top.
+        // The theme's text, as the buttons have. (Not the style above this screen's
+        // Material: that is Flutter's warning style, underlined and monospace.)
+        final base = Theme.of(context).textTheme.bodyMedium!;
+        final who = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedDefaultTextStyle(
+              duration: _rise,
+              curve: Curves.easeInOutCubic,
+              style: base.merge(
+                TextStyle(
+                  color: Colors.white,
+                  fontSize: up ? 18 : 30,
+                  fontWeight: up ? FontWeight.w400 : FontWeight.w700,
+                  shadows: shadow,
+                ),
+              ),
+              child: Text(name, maxLines: 1, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis),
+            ),
+            AnimatedContainer(duration: _rise, curve: Curves.easeInOutCubic, height: up ? 2 : 6),
+            AnimatedDefaultTextStyle(
+              duration: _rise,
+              curve: Curves.easeInOutCubic,
+              style: base.merge(
+                TextStyle(
                   color: Colors.white.withValues(alpha: 0.78),
-                  fontSize: 16,
+                  fontSize: up ? 13.5 : 16,
                   fontFeatures: const [FontFeature.tabularFigures()],
-                  shadows: shadow)),
-        ]);
+                  shadows: shadow,
+                ),
+              ),
+              child: Text(status, textAlign: TextAlign.center),
+            ),
+          ],
+        );
         // How the call is going: just above the buttons, so nothing else moves when it changes.
         final way = wayText(node, s.kind, s.kind == PathKind.contact ? rtc.status(s.cid).via : null);
         final chips = [
@@ -90,81 +224,224 @@ class _CallScreenState extends State<CallScreen> {
             const _Chip(icon: Icons.videocam_off_outlined, text: 'Camera off'),
           if (s.reconnecting)
             const _Chip(icon: Icons.sync, text: 'Reconnecting…')
-          else if (way != null && !showRemote)
+          else if (way != null && !watching)
             _Chip(icon: Icons.lock_outline, text: way),
         ];
-        return Material(
-          color: kCallDark,
-          child: Stack(fit: StackFit.expand, children: [
-            if (showRemote)
-              RTCVideoView(s.remoteR, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
-            else
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    center: const Alignment(0, -0.35),
-                    radius: 1.1,
-                    colors: [Color.lerp(kCallDark, kSky, 0.22)!, kCallDark],
-                  ),
-                ),
-              ),
-            // Over bright video, white text and buttons vanish: shade the top and bottom.
-            if (showRemote) ...[
-              Positioned(top: 0, left: 0, right: 0, height: pad.top + 180, child: const _Scrim(top: true)),
-              Positioned(bottom: 0, left: 0, right: 0, height: pad.bottom + 240, child: const _Scrim(top: false)),
-            ],
-            Positioned(top: pad.top + _whoTop, left: 24, right: 24, child: who),
-            // Their picture, at a fixed place in the middle, until their video plays.
-            if (!showRemote)
-              Positioned(
-                top: pad.top + _whoTop + 96,
-                bottom: pad.bottom + 190,
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: _Pulse(
-                    on: s.phase == 'calling' || s.phase == 'ringing',
-                    child: Avatar(name: name, seed: s.cid, size: 136, photo: node.photos[s.cid]),
-                  ),
-                ),
-              ),
-            if (chips.isNotEmpty)
-              Positioned(
-                left: 24,
-                right: 24,
-                bottom: pad.bottom + 150,
-                child: Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: chips),
-              ),
-            if (!showRemote)
-              Positioned(
-                top: pad.top + 14,
-                left: 0,
-                right: 0,
-                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Icon(Icons.lock_outline, size: 13, color: Colors.white.withValues(alpha: 0.6)),
-                  const SizedBox(width: 6),
-                  Text('End-to-end encrypted · Skibo',
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5)),
-                ]),
-              ),
-            if (s.video && s.local != null && !s.camOff && s.phase != 'ringing')
-              Positioned(
-                top: pad.top + _whoTop + 96,
-                right: 16,
-                width: 104,
-                height: 148,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: RTCVideoView(s.localR, mirror: true, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
-                ),
-              ),
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: pad.bottom + 36,
-              child: s.phase == 'ringing' ? _incoming(rtc, s) : _controls(rtc, s),
+        // The small video never covers the buttons. Close above them, it moves down
+        // into their room when they go, and back up when they come.
+        final w = _tile.width, h = _tile.height;
+        final bar = size.height - pad.bottom - 36 - _barHeight;
+        // Its lowest bottom edge with the buttons, and without them.
+        final over = bar - _gap, floor = size.height - pad.bottom - 8;
+        final near = min(bar - _near, over - 1);
+        // Below the line [near], stretched down into the buttons' room, and back.
+        double drop(double b) => b <= near ? b : near + (b - near) * (floor - near) / (over - near);
+        double raise(double b) => b <= near ? b : near + (b - near) * (over - near) / (floor - near);
+        final top = pad.top + 8;
+        Offset keep(Offset o) =>
+            Offset(o.dx.clamp(8.0, max(8.0, size.width - w - 8)), o.dy.clamp(top, max(top, over - h)));
+        Offset place(Offset o) => shown ? o : Offset(o.dx, max(top, drop(o.dy + h) - h));
+        final home = Offset(size.width - w - 16, over - h);
+        final spot = place(keep(_spot ?? home));
+        // Moved by a finger: where it now is on the screen, and where that is with the buttons.
+        void move(Offset by) {
+          final p = place(keep(_spot ?? home)) + by;
+          final y = p.dy.clamp(top, max(top, (shown ? over : floor) - h)).toDouble();
+          _spot = keep(Offset(p.dx, shown ? y : raise(y + h) - h));
+        }
+
+        Widget video(String which, {required bool little}) {
+          final mine = which == 'mine';
+          Widget view = AnimatedContainer(
+            duration: _move,
+            curve: Curves.easeInOutCubic,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: little ? Colors.black : Colors.transparent,
+              borderRadius: BorderRadius.circular(little ? 16 : 0),
+              boxShadow: little ? const [BoxShadow(blurRadius: 14, color: Colors.black54)] : const [],
             ),
-          ]),
+            child: RTCVideoView(
+              mine ? s.localR : s.remoteR,
+              mirror: mine && s.front,
+              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+            ),
+          );
+          if (little) {
+            // A tap swaps the two; a drag puts it anywhere on the screen.
+            view = Semantics(
+              button: both,
+              label: both ? 'Swap videos' : 'Your camera',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                // It moves with the finger from where it went down.
+                dragStartBehavior: DragStartBehavior.down,
+                onTap: both ? () => setState(() => _swapped = !_swapped) : null,
+                onPanStart: (_) => setState(() => _dragging = true),
+                onPanUpdate: (d) => setState(() => move(d.delta)),
+                onPanEnd: (_) => setState(() => _dragging = false),
+                onPanCancel: () => setState(() => _dragging = false),
+                child: view,
+              ),
+            );
+          }
+          return AnimatedPositioned.fromRect(
+            key: ValueKey(which),
+            rect: little ? spot & Size(w, h) : Offset.zero & size,
+            // Under the finger it follows at once; otherwise it glides.
+            duration: _dragging ? Duration.zero : _move,
+            curve: Curves.easeInOutCubic,
+            child: view,
+          );
+        }
+
+        // Every layer has a key: the videos change layers, and the others keep
+        // their place (and their fades) as they do.
+        // Any touch, on the picture or a button, keeps the buttons a while longer.
+        return Listener(
+          onPointerDown: (_) {
+            _touches++;
+            _hide?.cancel();
+          },
+          onPointerUp: (_) => _lift(),
+          onPointerCancel: (_) => _lift(),
+          child: Material(
+            color: kCallDark,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  key: const ValueKey('backdrop'),
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(0, -0.35),
+                      radius: 1.1,
+                      colors: [Color.lerp(kCallDark, kSky, 0.22)!, kCallDark],
+                    ),
+                  ),
+                ),
+                if (big != null) video(big, little: false),
+                // Before the call is answered my own picture is only a backdrop: dimmed.
+                IgnorePointer(
+                  key: const ValueKey('dim'),
+                  child: AnimatedOpacity(
+                    opacity: !answered && big == 'mine' ? 1 : 0,
+                    duration: _move,
+                    child: ColoredBox(color: kCallDark.withValues(alpha: 0.5)),
+                  ),
+                ),
+                // Over bright video, white text and buttons vanish: shade the top and bottom.
+                if (watching) ...[
+                  Positioned(
+                    key: const ValueKey('top shade'),
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: pad.top + 140,
+                    child: const _Scrim(top: true),
+                  ),
+                  Positioned(
+                    key: const ValueKey('bottom shade'),
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    height: pad.bottom + 240,
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(opacity: shown ? 1 : 0, duration: _fade, child: const _Scrim(top: false)),
+                    ),
+                  ),
+                ],
+                // A tap on the picture hides the buttons, and another brings them back.
+                if (up)
+                  Positioned.fill(
+                    key: const ValueKey('tap'),
+                    child: Semantics(
+                      button: true,
+                      label: shown ? 'Hide buttons' : 'Show buttons',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() {
+                          _buttons = !_buttons;
+                          _arm();
+                        }),
+                      ),
+                    ),
+                  ),
+                if (small != null && _moving) video(small, little: true),
+                AnimatedPositioned(
+                  key: const ValueKey('who'),
+                  duration: _rise,
+                  curve: Curves.easeInOutCubic,
+                  top: pad.top + (up ? 8 : _whoTop),
+                  left: 24,
+                  right: 24,
+                  child: IgnorePointer(child: who),
+                ),
+                // Their picture, at a fixed place in the middle, until their video plays.
+                if (!watching)
+                  Positioned(
+                    key: const ValueKey('photo'),
+                    top: pad.top + _whoTop + 96,
+                    bottom: pad.bottom + 190,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: _Pulse(
+                          on: s.phase == 'calling' || s.phase == 'ringing',
+                          child: Avatar(name: name, seed: s.cid, size: 136, photo: node.photos[s.cid]),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (chips.isNotEmpty)
+                  Positioned(
+                    key: const ValueKey('chips'),
+                    left: 24,
+                    right: 24,
+                    bottom: pad.bottom + 150,
+                    child: Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: chips),
+                  ),
+                if (!up)
+                  Positioned(
+                    key: const ValueKey('private'),
+                    top: pad.top + 14,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.lock_outline, size: 13, color: Colors.white.withValues(alpha: 0.6)),
+                          const SizedBox(width: 6),
+                          Text(
+                            'End-to-end encrypted · Skibo',
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  key: const ValueKey('buttons'),
+                  left: 16,
+                  right: 16,
+                  bottom: pad.bottom + 36,
+                  child: IgnorePointer(
+                    key: _bar,
+                    ignoring: !shown,
+                    child: AnimatedOpacity(
+                      opacity: shown ? 1 : 0,
+                      duration: _fade,
+                      child: s.phase == 'ringing' ? _incoming(rtc, s) : _controls(rtc, s),
+                    ),
+                  ),
+                ),
+                // Settled in its place: above everything, to tap and drag.
+                if (small != null && !_moving) video(small, little: true),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -172,25 +449,49 @@ class _CallScreenState extends State<CallScreen> {
 
   /// Decline and Accept far apart, at the two sides, so the wrong one is hard to hit.
   Widget _incoming(Rtc rtc, CallSession s) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          _Round(icon: Icons.call_end, label: 'Decline', color: kHangup, onTap: rtc.decline),
-          if (s.video) _Round(icon: Icons.call, label: 'Voice only', onTap: () => rtc.accept(withVideo: false)),
-          _Round(icon: s.video ? Icons.videocam : Icons.call, label: 'Accept', color: kAccept,
-              onTap: () => rtc.accept(withVideo: true)),
-        ]),
-      );
+    padding: const EdgeInsets.symmetric(horizontal: 24),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        _Round(icon: Icons.call_end, label: 'Decline', color: kHangup, onTap: rtc.decline),
+        if (s.video) _Round(icon: Icons.call, label: 'Voice only', onTap: () => rtc.accept(withVideo: false)),
+        _Round(
+          icon: s.video ? Icons.videocam : Icons.call,
+          label: 'Accept',
+          color: kAccept,
+          onTap: () => rtc.accept(withVideo: true),
+        ),
+      ],
+    ),
+  );
 
-  Widget _controls(Rtc rtc, CallSession s) => Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-        _Round(icon: s.muted ? Icons.mic_off : Icons.mic, label: s.muted ? 'Unmute' : 'Mute',
-            active: s.muted, onTap: rtc.toggleMute),
-        if (s.video) ...[
-          _Round(icon: s.camOff ? Icons.videocam_off : Icons.videocam, label: 'Camera', active: s.camOff, onTap: rtc.toggleCamera),
-          _Round(icon: Icons.cameraswitch_outlined, label: 'Flip', onTap: rtc.switchCamera),
-        ] else
-          _Round(icon: s.speaker ? Icons.volume_up : Icons.hearing, label: 'Speaker', active: s.speaker, onTap: rtc.toggleSpeaker),
-        _Round(icon: Icons.call_end, label: 'End', color: kHangup, onTap: rtc.hangup),
-      ]);
+  Widget _controls(Rtc rtc, CallSession s) => Row(
+    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+    children: [
+      _Round(
+        icon: s.muted ? Icons.mic_off : Icons.mic,
+        label: s.muted ? 'Unmute' : 'Mute',
+        active: s.muted,
+        onTap: rtc.toggleMute,
+      ),
+      if (s.video) ...[
+        _Round(
+          icon: s.camOff ? Icons.videocam_off : Icons.videocam,
+          label: 'Camera',
+          active: s.camOff,
+          onTap: rtc.toggleCamera,
+        ),
+        _Round(icon: Icons.cameraswitch_outlined, label: 'Flip', onTap: rtc.switchCamera),
+      ] else
+        _Round(
+          icon: s.speaker ? Icons.volume_up : Icons.hearing,
+          label: 'Speaker',
+          active: s.speaker,
+          onTap: rtc.toggleSpeaker,
+        ),
+      _Round(icon: Icons.call_end, label: 'End', color: kHangup, onTap: rtc.hangup),
+    ],
+  );
 
   /// Where the name sits, below the "end-to-end encrypted" line.
   static const _whoTop = 64.0;
@@ -208,16 +509,16 @@ class _Scrim extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: top ? Alignment.topCenter : Alignment.bottomCenter,
-              end: top ? Alignment.bottomCenter : Alignment.topCenter,
-              colors: const [Color(0xB3000000), Color(0x00000000)],
-            ),
-          ),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: top ? Alignment.topCenter : Alignment.bottomCenter,
+          end: top ? Alignment.bottomCenter : Alignment.topCenter,
+          colors: const [Color(0xB3000000), Color(0x00000000)],
         ),
-      );
+      ),
+    ),
+  );
 }
 
 class _Round extends StatelessWidget {
@@ -233,19 +534,27 @@ class _Round extends StatelessWidget {
     final bg = color ?? (active ? Colors.white : Colors.white24);
     final fg = color != null ? Colors.white : (active ? Colors.black87 : Colors.white);
     // One node for screen readers: "End, button", not a nameless button.
-    return MergeSemantics(child: Semantics(button: true, child: Column(mainAxisSize: MainAxisSize.min, children: [
-      Material(
-        color: bg,
-        shape: const CircleBorder(),
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: onTap,
-          child: SizedBox(width: 66, height: 66, child: Icon(icon, color: fg, size: 30)),
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Material(
+              color: bg,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onTap,
+                child: SizedBox(width: 66, height: 66, child: Icon(icon, color: fg, size: 30)),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(label, style: const TextStyle(color: Colors.white, fontSize: 13)),
+          ],
         ),
       ),
-      const SizedBox(height: 8),
-      Text(label, style: const TextStyle(color: Colors.white, fontSize: 13)),
-    ])));
+    );
   }
 }
 
@@ -256,14 +565,17 @@ class _Chip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 14, color: Colors.white),
-          const SizedBox(width: 6),
-          Text(text, style: const TextStyle(color: Colors.white, fontSize: 13)),
-        ]),
-      );
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: Colors.white),
+        const SizedBox(width: 6),
+        Text(text, style: const TextStyle(color: Colors.white, fontSize: 13)),
+      ],
+    ),
+  );
 }
 
 /// Soft rings around the avatar while the call rings.
@@ -303,21 +615,27 @@ class _PulseState extends State<_Pulse> with SingleTickerProviderStateMixin {
     return AnimatedBuilder(
       animation: _c,
       child: widget.child,
-      builder: (context, child) => Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
-        for (final phase in const [0.0, 0.5])
-          Builder(builder: (_) {
-            final t = (_c.value + phase) % 1.0;
-            return Container(
-              width: 136 * (1 + t * 0.45),
-              height: 136 * (1 + t * 0.45),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white.withValues(alpha: 0.22 * (1 - t)), width: 2),
-              ),
-            );
-          }),
-        child!,
-      ]),
+      builder: (context, child) => Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          for (final phase in const [0.0, 0.5])
+            Builder(
+              builder: (_) {
+                final t = (_c.value + phase) % 1.0;
+                return Container(
+                  width: 136 * (1 + t * 0.45),
+                  height: 136 * (1 + t * 0.45),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.22 * (1 - t)), width: 2),
+                  ),
+                );
+              },
+            ),
+          child!,
+        ],
+      ),
     );
   }
 }

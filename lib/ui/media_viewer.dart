@@ -7,6 +7,13 @@ import '../app_state.dart';
 import '../core/node.dart';
 import 'widgets.dart';
 
+/// Android plays one thing at a time: whoever prepares last has the player.
+/// Each player takes a number here, and [mediaSession] says whose turn it is,
+/// so that a voice note in a bubble stops when another one starts.
+int nextMediaSession() => ++_sessions;
+int _sessions = 0;
+final mediaSession = ValueNotifier<int?>(null);
+
 /// A photo is zoomable. Audio and video use the Android decoder with an
 /// Android content URI and a Flutter texture.
 Future<void> viewMedia(
@@ -44,8 +51,7 @@ class _Viewer extends StatefulWidget {
 }
 
 class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
-  static int _next = 0;
-  final _session = ++_next;
+  final _session = nextMediaSession();
   Timer? _poll;
   bool _playing = false, _failed = false, _reading = false;
   int _duration = 0, _position = 0;
@@ -64,6 +70,7 @@ class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
   }
 
   Future<void> _prepare() async {
+    mediaSession.value = _session;
     final result = await widget.app.native
         .prepareMedia(
           _session,
@@ -123,6 +130,7 @@ class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
       widget.app.rtc?.call.removeListener(_callChanged);
       unawaited(widget.app.native.controlMedia(_session, 'close'));
+      if (mediaSession.value == _session) mediaSession.value = null;
     }
     super.dispose();
   }

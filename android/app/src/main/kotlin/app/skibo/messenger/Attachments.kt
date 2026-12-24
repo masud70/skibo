@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -291,6 +292,17 @@ internal class Attachments(private val context: Context) {
         }
         val handle = token()
         drafts[handle] = Uri.fromFile(file)
-        return mapOf("handle" to handle, "size" to file.length(), "mime" to "audio/mp4")
+        // How long it plays, from the file itself; the app counts its own if this fails.
+        val ms = runCatching {
+            MediaMetadataRetriever().run {
+                try {
+                    setDataSource(file.absolutePath)
+                    extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                } finally {
+                    release()
+                }
+            }
+        }.getOrNull() ?: 0L
+        return mapOf("handle" to handle, "size" to file.length(), "mime" to "audio/mp4", "duration" to ms)
     }
 }

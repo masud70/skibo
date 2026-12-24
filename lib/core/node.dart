@@ -857,6 +857,7 @@ class SkiboNode implements LinkHost {
     'id': m.id,
     'ts': m.ts,
     'k': m.kind,
+    if (m.reply != null) 're': m.reply!.toJson(),
     if (m.media == null)
       'x': m.text
     else ...{
@@ -866,19 +867,27 @@ class SkiboNode implements LinkHost {
     },
   };
 
-  Future<Msg> sendText(String cid, String text) => _send(cid, text);
+  /// With [reply], it answers that message.
+  Future<Msg> sendText(String cid, String text, {ReplyRef? reply}) => _send(cid, text, reply: reply);
 
-  Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = ''}) {
+  Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = '', ReplyRef? reply}) {
     if (caption.length > Attachment.maxCaption) throw const FormatException('Caption too long');
-    return _send(cid, caption.trim(), media: Attachment.create(kind, bytes), bytes: bytes);
+    return _send(cid, caption.trim(), media: Attachment.create(kind, bytes), bytes: bytes, reply: reply);
   }
 
-  Future<Msg> sendFile(String cid, Attachment media, Stream<Uint8List> input, {String caption = ''}) {
+  Future<Msg> sendFile(String cid, Attachment media, Stream<Uint8List> input, {String caption = '', ReplyRef? reply}) {
     if (caption.length > Attachment.maxCaption) throw const FormatException('Caption too long');
-    return _send(cid, caption.trim(), media: media, input: input);
+    return _send(cid, caption.trim(), media: media, input: input, reply: reply);
   }
 
-  Future<Msg> _send(String cid, String text, {Attachment? media, Uint8List? bytes, Stream<Uint8List>? input}) async {
+  Future<Msg> _send(
+    String cid,
+    String text, {
+    Attachment? media,
+    Uint8List? bytes,
+    Stream<Uint8List>? input,
+    ReplyRef? reply,
+  }) async {
     final c = contacts[cid];
     if (c == null || c.blocked) throw StateError('Contact unavailable');
     if (!c.known) await accept(cid);
@@ -892,6 +901,7 @@ class SkiboNode implements LinkHost {
       media == null ? 'text' : 'media',
       media == null ? 'pending' : 'preparing',
       media: media,
+      reply: reply,
       location: media == null ? '' : privateLocation(cid, id, true),
     );
     if (media != null) {
@@ -1115,6 +1125,8 @@ class SkiboNode implements LinkHost {
     if (_whileBlocked(c, ts)) return id;
     if (contacts[cid] != c || c.blocked) return null;
     final Msg message;
+    // Said from their side: "mine" there is "theirs" here.
+    final reply = ReplyRef.tryParse(p['re'], theirs: true);
     if (p['k'] == 'media') {
       final a = Attachment.tryParse(p['a']), caption = p['caption'];
       if (a == null ||
@@ -1128,10 +1140,10 @@ class SkiboNode implements LinkHost {
       if (_withdrawn[cid]?.contains(id) == true) return id;
       final auto = receiveRule.allows(a.size);
       c.waitingMedia = true;
-      message = Msg(id, false, ts, caption, 'media', auto ? 'waiting' : 'offered', media: a);
+      message = Msg(id, false, ts, caption, 'media', auto ? 'waiting' : 'offered', media: a, reply: reply);
     } else {
       if (p['k'] != 'text' || p['x'] is! String) return null;
-      message = Msg(id, false, ts, p['x'] as String, 'text', 'received');
+      message = Msg(id, false, ts, p['x'] as String, 'text', 'received', reply: reply);
     }
     // Count it before announcing it: listeners of 'message' read [Contact.unread].
     c.unread++;

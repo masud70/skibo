@@ -922,11 +922,14 @@ class AppState extends ChangeNotifier {
           _callShown = false;
           unawaited(native.hideCall());
         }
+        if (_phase == 'ringing') unawaited(_preview());
         unawaited(refreshPermissions());
         unawaited(_inFront(true));
       case AppLifecycleState.hidden || AppLifecycleState.paused:
         unawaited(_inFront(false));
         final s = _call;
+        // Android takes the camera from apps out of sight.
+        if (s != null && _phase == 'ringing') unawaited(rtc?.stopPreview());
         if (s != null && _phase == 'ringing' && !_callShown) {
           _callShown = true;
           unawaited(
@@ -1127,6 +1130,7 @@ class AppState extends ChangeNotifier {
         case 'ringing':
           if (foreground) {
             unawaited(native.ring(true));
+            unawaited(_preview());
           } else {
             _callShown = true;
             unawaited(native.notifyCall(cid: s.cid, name: _nameOf(s.cid), video: s.video, photo: node.photos[s.cid]));
@@ -1166,6 +1170,15 @@ class AppState extends ChangeNotifier {
         native.callActive(active: true, video: local.getVideoTracks().isNotEmpty, name: _nameOf(s.cid), cid: s.cid),
       );
     }
+  }
+
+  /// A video call rings on screen: the one called sees their own camera
+  /// behind it, if Skibo may use it already. It never asks while it rings.
+  Future<void> _preview() async {
+    final s = _call;
+    if (s == null || !s.video || s.phase != 'ringing' || !foreground) return;
+    if (!await native.callAccess()) return;
+    if (identical(_call, s) && s.phase == 'ringing' && foreground) await rtc?.preview();
   }
 
   void _onCallAction(String action) {

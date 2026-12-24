@@ -131,6 +131,9 @@ class Native {
   Future<Object?> pickMedia(String kind) => _ch.invokeMethod<Object>('pickMedia', kind);
   Future<void> discardDraft(String handle) => _invoke('discardDraft', handle);
   Future<bool> voiceAccess() async => await _invoke<bool>('voiceAccess') ?? false;
+
+  /// Whether Skibo may use the camera and microphone already. Never asks.
+  Future<bool> callAccess() async => await _invoke<bool>('callAccess') ?? false;
   Future<bool> voiceStart() async => await _invoke<bool>('voiceStart') ?? false;
   Future<Map?> voiceStop(bool keep) => _invoke<Map>('voiceStop', keep);
   Future<bool> galleryAccess() async => await _invoke<bool>('galleryAccess') ?? false;
