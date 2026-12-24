@@ -92,7 +92,12 @@ class TurnClient {
       _ip,
       _port,
     );
-    final r = await c.future.timeout(const Duration(seconds: 3));
+    final (int, Map<int, Uint8List>) r;
+    try {
+      r = await c.future.timeout(const Duration(seconds: 3));
+    } finally {
+      _wait.remove(hex(tx));
+    }
     if (r.$2[0x14] != null) _realm = utf8.decode(r.$2[0x14]!);
     if (r.$2[0x15] != null) _nonce = utf8.decode(r.$2[0x15]!);
     return r;
@@ -107,12 +112,20 @@ class TurnClient {
     return (ip.address, (x[2] << 8 | x[3]) ^ 0x2112);
   }
 
-  Future<void> permit(String ip, int port) => _ask(0x0008, [(0x12, _xor(InternetAddress(ip), port))]);
+  Future<void> permit(String ip, int port) async {
+    await _ask(0x0008, [(0x12, _xor(InternetAddress(ip), port))]);
+  }
 
   void send(String ip, int port, List<int> data) =>
       _s.send(_message(0x0016, randomBytes(12), [(0x12, _xor(InternetAddress(ip), port)), (0x13, data)], false), _ip, _port);
 
-  void close() => _s.close();
+  void close() {
+    _s.close();
+    for (final pending in _wait.values) {
+      pending.completeError(StateError('test socket closed'));
+    }
+    _wait.clear();
+  }
 }
 
 class FakePeer extends RTCPeerConnection {
@@ -158,6 +171,7 @@ class FakePeer extends RTCPeerConnection {
       final turn = _turn = await TurnClient.open(s);
       if (_closed) return turn.close();
       final (ip, port) = await turn.allocate();
+      if (_closed) return;
       turn.onData = (from, data) => _on(data, (local) => local.contains('typ relay'), '$from');
       add('candidate:2 1 udp 41885439 $ip $port typ relay raddr 0.0.0.0 rport 0');
       for (final c in _theirs.toList()) {
@@ -169,7 +183,11 @@ class FakePeer extends RTCPeerConnection {
 
   void _permit(String line) {
     final f = _f(line);
-    if (_turn != null && f[4].startsWith('198.18.')) unawaited(_turn!.permit(f[4], int.parse(f[5])).catchError((_) {}));
+    if (!_closed && _turn != null && f[4].startsWith('198.18.')) {
+      unawaited(_turn!.permit(f[4], int.parse(f[5])).catchError((Object e) {
+        if (!_closed) throw e;
+      }));
+    }
   }
 
   String get _sdp =>

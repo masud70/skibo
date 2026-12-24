@@ -17,6 +17,9 @@ import 'core/store.dart';
 import 'native.dart';
 import 'rtc/rtc.dart';
 
+/// Networking starts only after this revision has been accepted.
+const kTermsVersion = '2026-12-23.2';
+
 /// Secrets (identity keys, storage key) live in Android Keystore-backed storage.
 class SecureVault implements Vault {
   static const _s = FlutterSecureStorage();
@@ -125,7 +128,7 @@ class Prefs {
     this.backupWifiOnly = true,
     this.backupEvery = daily,
     this.backupAsked = false,
-    this.helpContacts = true,
+    this.helpContacts = false,
     this.mailbox = false,
     this.mailboxAccount = '',
     this.mailboxLeft = false,
@@ -157,7 +160,7 @@ class Prefs {
           backupWifiOnly: j['bkWifi'] != false,
           backupEvery: const [daily, weekly, monthly, manual].contains(j['bkEvery']) ? j['bkEvery'] as int : daily,
           backupAsked: j['bkAsked'] == true,
-          helpContacts: j['help'] != false,
+          helpContacts: j['help'] == true && j['terms'] == kTermsVersion,
           mailbox: j['box'] == true,
           mailboxAccount: j['boxAcct'] is String ? j['boxAcct'] as String : '',
           mailboxLeft: j['boxLeft'] == true,
@@ -240,7 +243,7 @@ class AppState extends ChangeNotifier {
     final app = AppState._(node);
     app.prefs = Prefs.fromJson(await node.store.readDoc('settings'));
     app.backupPasswordSet = await app.hasBackupPassword();
-    if (node.hasIdentity) await app._startNetwork();
+    if (node.hasIdentity && app.prefs.terms == kTermsVersion) await app._startNetwork();
     // Android holds back links and notification taps until now.
     await app.native.ready();
     unawaited(app.refreshPermissions());
@@ -689,6 +692,10 @@ class AppState extends ChangeNotifier {
     final docs = archive['docs'];
     prefs = Prefs.fromJson(docs is Map ? docs['settings'] : null)
       ..terms = prefs.terms
+      ..helpContacts = false
+      ..mailbox = false
+      ..mailboxAccount = ''
+      ..mailboxLeft = false
       ..askedBackground = false
       ..backupPlaces = []
       ..backupAsked = false;
@@ -782,11 +789,22 @@ class AppState extends ChangeNotifier {
     if (!mapEquals(p, permissions.value)) permissions.value = p;
   }
 
-  /// The terms were accepted: setup can go on.
+  bool get ready => node.hasIdentity && prefs.terms == kTermsVersion && rtc != null;
+
+  /// Returning users keep their identity. The network stays closed until
+  /// the updated terms have been saved, including background launches.
+  bool _accepting = false;
   Future<void> acceptTerms(String version) async {
-    prefs.terms = version;
-    notifyListeners();
-    await _savePrefs();
+    if (_accepting || version != kTermsVersion) return;
+    _accepting = true;
+    try {
+      await node.store.writeDoc('settings', {...prefs.toJson(), 'terms': version});
+      if (node.hasIdentity && rtc == null) await _startNetwork();
+      prefs.terms = version;
+      notifyListeners();
+    } finally {
+      _accepting = false;
+    }
   }
 
   /// Asks Android for notifications. Once someone has said no twice, Android
@@ -877,7 +895,7 @@ class AppState extends ChangeNotifier {
       node.log?.call('this network: ${s.wifi ? 'Wi-Fi' : 'mobile data'}, IPv6 ${s.v6}');
       notifyListeners();
     }
-    await node.link.setNetwork(LinkNetwork(wifi: s.wifi, interface: s.interface, stable: s.stable), changed: moved);
+    await node.link.setNetwork(LinkNetwork(wifi: s.wifi, interface: s.interface, stable: s.stable, ipv6Route: s.v6 != 'lost' && s.v6 != 'none'), changed: moved);
   }
 
   /// Opens the Wi-Fi switch: turning Wi-Fi off and on brings IPv6 back.
@@ -890,6 +908,7 @@ class AppState extends ChangeNotifier {
   /// A passive address update must never replace a pending full rejoin.
   void _onNetworkChange(NetworkChange change) {
     if (rtc == null) return;
+    if (change == NetworkChange.route) node.link.suspendHelping();
     if (_pendingChange == NetworkChange.route && change == NetworkChange.addresses) return;
     _pendingChange = change;
     _netSettle?.cancel();
@@ -966,6 +985,7 @@ class AppState extends ChangeNotifier {
 
   /// Typed into a message notification.
   Future<void> _onReply((String, String) r) async {
+    if (rtc == null) return;
     final (cid, text) = r;
     final t = text.trim();
     if (!node.contacts.containsKey(cid) || t.isEmpty) return;
@@ -975,6 +995,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _onRead(String cid) {
+    if (rtc == null) return;
     _notified.remove(cid);
     unawaited(node.markRead(cid));
   }

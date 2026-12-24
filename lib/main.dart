@@ -46,7 +46,7 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
   void _openPending() {
     final app = widget.app;
     final nav = _nav.currentState;
-    if (!app.node.hasIdentity || nav == null) return;
+    if (!app.ready || nav == null) return;
     final open = app.takeOpen();
     if (open != null && app.openChat != open) {
       nav.popUntil((r) => r.isFirst);
@@ -70,9 +70,9 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
         // One of two looks, whatever the phone's dark mode: Midnight unless
         // Clear sky is chosen in Settings.
         theme: skiboTheme(app.prefs.theme),
-        home: app.node.hasIdentity ? HomeScreen(app: app) : OnboardingScreen(app: app),
+        home: app.ready ? HomeScreen(app: app) : OnboardingScreen(app: app),
         builder: (context, child) =>
-            app.rtc == null ? child! : CallLayer(app: app, child: child!),
+            !app.ready ? child! : CallLayer(app: app, child: child!),
       ),
     );
   }

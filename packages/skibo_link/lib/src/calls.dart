@@ -10,13 +10,20 @@ import 'times.dart';
 
 /// How a call ended, from this phone's side.
 abstract final class CallResult {
-  static const ok = 'ok', // talked
-      missed = 'missed', // rang here, nobody answered
-      declined = 'declined', // turned down (here, or by them for my call)
-      cancelled = 'cancelled', // I hung up before they answered
-      noAnswer = 'noanswer', // I rang until it gave up
-      busy = 'busy', // they were on another call
-      failed = 'failed', // no path, or no microphone
+  static const ok =
+          'ok', // talked
+      missed =
+          'missed', // rang here, nobody answered
+      declined =
+          'declined', // turned down (here, or by them for my call)
+      cancelled =
+          'cancelled', // I hung up before they answered
+      noAnswer =
+          'noanswer', // I rang until it gave up
+      busy =
+          'busy', // they were on another call
+      failed =
+          'failed', // no path, or no microphone
       silenced = 'silenced'; // held back by my settings
 }
 
@@ -103,34 +110,88 @@ class Calls {
       await _end(s, CallResult.failed);
       return CallProblem.helperBusy;
     }
+    if (s.phase == 'ended') return null;
     try {
-      await s.localR.initialize();
-      await s.remoteR.initialize();
-      s.local = await navigator.mediaDevices.getUserMedia({
-        'audio': true,
-        'video': video ? {'facingMode': 'user'} : false,
-      });
-    } catch (e) {
+      if (!await _capture(s, video)) return null;
+    } catch (_) {
+      if (s.phase == 'ended') return null;
       await _end(s, CallResult.failed);
       return CallProblem.noMicrophone;
     }
-    if (s.phase == 'ended') return null; // hung up meanwhile
-    s.localR.srcObject = s.local;
-    final pc = s.pc = await links.create(id);
+    try {
+      final pc = await _peer(s);
+      if (pc == null) return null;
+      final offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (s.phase == 'ended') return null;
+      if (!links.send(id, {'k': 'call-offer', 'id': s.id, 'sdp': offer.sdp, 'video': video})) {
+        await _end(s, CallResult.failed);
+        return CallProblem.unreachable;
+      }
+      s.speaker = video;
+      unawaited(Helper.setSpeakerphoneOn(video).catchError((_) {}));
+      s.ringTimer = Timer(t.s(40), () {
+        if (s.phase == 'calling') hangup(timedOut: true);
+      });
+      s.changed();
+      return null;
+    } catch (_) {
+      if (s.phase == 'ended') return null;
+      await _end(s, CallResult.failed);
+      return CallProblem.unreachable;
+    }
+  }
+
+  Future<bool> _capture(CallSession s, bool video) async {
+    // A hangup may arrive during any platform call, especially while
+    // Android is waiting for the microphone or camera permission.
+    for (final renderer in [s.localR, s.remoteR]) {
+      await renderer.initialize();
+      if (s.phase == 'ended') {
+        await renderer.dispose();
+        return false;
+      }
+    }
+    final local = await navigator.mediaDevices.getUserMedia({
+      'audio': true,
+      'video': video ? {'facingMode': 'user'} : false,
+    });
+    if (s.phase == 'ended') {
+      await _releaseMedia(local);
+      return false;
+    }
+    s.local = local;
+    s.localR.srcObject = local;
+    return true;
+  }
+
+  Future<RTCPeerConnection?> _peer(CallSession s) async {
+    final pc = await links.create(s.cid);
+    if (s.phase == 'ended') {
+      await Links.release(pc);
+      return null;
+    }
+    s.pc = pc;
     _wire(s);
     for (final track in s.local!.getTracks()) {
       await pc.addTrack(track, s.local!);
+      if (s.phase == 'ended') return null;
     }
-    final offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    links.send(id, {'k': 'call-offer', 'id': s.id, 'sdp': offer.sdp, 'video': video});
-    s.speaker = video;
-    unawaited(Helper.setSpeakerphoneOn(video));
+    return pc;
+  }
+
+  void _connecting(CallSession s) {
+    s.ringTimer?.cancel();
     s.ringTimer = Timer(t.s(40), () {
-      if (s.phase == 'calling') hangup(timedOut: true);
+      if (s.phase == 'connecting') unawaited(_failed(s));
     });
-    s.changed();
-    return null;
+    s.set('connecting');
+  }
+
+  Future<void> _failed(CallSession s) async {
+    if (s.phase == 'ended') return;
+    links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': 'declined'});
+    await _end(s, CallResult.failed);
   }
 
   void _wire(CallSession s) {
@@ -145,11 +206,11 @@ class Calls {
 
     links.watch(pc, s.way, kind);
     pc.onIceCandidate = (c) {
-      if (c.candidate == null) return;
+      if (s.phase == 'ended' || c.candidate == null) return;
       links.send(s.cid, {'k': 'call-ice', 'id': s.id, 'c': c.candidate, 'm': c.sdpMid, 'i': c.sdpMLineIndex});
     };
     pc.onTrack = (e) {
-      if (e.streams.isEmpty) return;
+      if (s.phase == 'ended' || e.streams.isEmpty) return;
       s.remote = e.streams.first;
       s.remoteR.srcObject = s.remote;
       s.changed();
@@ -165,7 +226,8 @@ class Calls {
       if (st == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         kind();
         if (s.phase == 'active') return;
-        s.started = DateTime.now();
+        s.ringTimer?.cancel();
+        s.started ??= DateTime.now();
         s.set('active');
       } else if (st == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
         _end(s, s.started == null ? CallResult.failed : null);
@@ -225,8 +287,6 @@ class Calls {
     }
     final s = CallSession(id, m['id'] as String, m['video'] == true, false, 'ringing')..offerSdp = m['sdp'] as String;
     current.value = s;
-    await s.localR.initialize();
-    await s.remoteR.initialize();
     // The app itself rings. The caller gives up after 40 s and says so; stop
     // a little later in case that word never arrives.
     s.ringTimer = Timer(t.s(45), () {
@@ -237,39 +297,30 @@ class Calls {
   Future<void> accept({required bool withVideo}) async {
     final s = current.value;
     if (s == null || s.phase != 'ringing') return;
-    s.ringTimer?.cancel();
-    s.set('connecting');
+    _connecting(s);
     try {
-      s.local = await navigator.mediaDevices.getUserMedia({
-        'audio': true,
-        'video': s.video && withVideo ? {'facingMode': 'user'} : false,
-      });
+      if (!await _capture(s, s.video && withVideo)) return;
+      s.camOff = s.video && !withVideo;
+      s.changed();
+      final pc = await _peer(s);
+      if (pc == null) return;
+      await pc.setRemoteDescription(RTCSessionDescription(s.offerSdp, 'offer'));
+      s.remoteSet = true;
+      final ans = await pc.createAnswer();
+      await pc.setLocalDescription(ans);
+      if (s.phase == 'ended') return;
+      if (!links.send(s.cid, {'k': 'call-answer', 'id': s.id, 'sdp': ans.sdp})) return await _failed(s);
+      if (s.camOff) links.send(s.cid, {'k': 'call-cam', 'id': s.id, 'off': true});
+      for (final c in s.pendingIce) {
+        await pc.addCandidate(c);
+      }
+      s.pendingIce.clear();
+      if (s.phase == 'ended') return;
+      s.speaker = s.video;
+      unawaited(Helper.setSpeakerphoneOn(s.video).catchError((_) {}));
     } catch (_) {
-      links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': 'declined'});
-      await _end(s, CallResult.failed);
-      return;
+      await _failed(s);
     }
-    if (s.phase == 'ended') return _stop(s); // they hung up meanwhile
-    s.localR.srcObject = s.local;
-    s.camOff = s.video && !withVideo;
-    s.changed();
-    final pc = s.pc = await links.create(s.cid);
-    _wire(s);
-    for (final track in s.local!.getTracks()) {
-      await pc.addTrack(track, s.local!);
-    }
-    await pc.setRemoteDescription(RTCSessionDescription(s.offerSdp, 'offer'));
-    s.remoteSet = true;
-    final ans = await pc.createAnswer();
-    await pc.setLocalDescription(ans);
-    links.send(s.cid, {'k': 'call-answer', 'id': s.id, 'sdp': ans.sdp});
-    if (s.camOff) links.send(s.cid, {'k': 'call-cam', 'id': s.id, 'off': true});
-    for (final c in s.pendingIce) {
-      await pc.addCandidate(c);
-    }
-    s.pendingIce.clear();
-    s.speaker = s.video;
-    unawaited(Helper.setSpeakerphoneOn(s.video));
   }
 
   Future<void> decline() async {
@@ -293,23 +344,32 @@ class Calls {
   Future<void> _onAnswer(String id, Map<String, dynamic> m) async {
     final s = _mine(id, m);
     if (s == null || !s.outgoing || s.remoteSet || s.pc == null || m['sdp'] is! String) return;
-    s.ringTimer?.cancel();
-    s.set('connecting');
-    await s.pc!.setRemoteDescription(RTCSessionDescription(m['sdp'] as String, 'answer'));
-    s.remoteSet = true;
-    for (final c in s.pendingIce) {
-      await s.pc!.addCandidate(c);
+    if (s.phase != 'calling') return;
+    _connecting(s);
+    try {
+      await s.pc!.setRemoteDescription(RTCSessionDescription(m['sdp'] as String, 'answer'));
+      s.remoteSet = true;
+      for (final c in s.pendingIce) {
+        await s.pc!.addCandidate(c);
+      }
+      s.pendingIce.clear();
+    } catch (_) {
+      await _failed(s);
     }
-    s.pendingIce.clear();
   }
 
   Future<void> _onIce(String id, Map<String, dynamic> m) async {
     final s = _mine(id, m);
     if (s == null) return;
-    final c = RTCIceCandidate(m['c'] as String?, m['m'] as String?, m['i'] as int?);
+    if (m['c'] is! String || (m['m'] != null && m['m'] is! String) || (m['i'] != null && m['i'] is! int)) return;
+    final c = RTCIceCandidate(m['c'] as String, m['m'] as String?, m['i'] as int?);
     if (s.pc != null && s.remoteSet) {
-      await s.pc!.addCandidate(c);
-    } else {
+      try {
+        await s.pc!.addCandidate(c);
+      } catch (_) {
+        // A stale candidate need not end an otherwise healthy call.
+      }
+    } else if (s.pendingIce.length < 128) {
       s.pendingIce.add(c);
     }
   }
@@ -342,19 +402,30 @@ class Calls {
     onEnd?.call(s.cid, out: s.outgoing, video: s.video, result: r, secs: r == CallResult.ok ? secs : 0);
   }
 
-  Future<void> _stop(CallSession s) async {
-    try {
-      for (final track in s.local?.getTracks() ?? const <MediaStreamTrack>[]) {
+  Future<void> _releaseMedia(MediaStream local) async {
+    for (final track in local.getTracks()) {
+      try {
         await track.stop();
-      }
-      await s.local?.dispose();
-      final pc = s.pc;
-      if (pc != null) await Links.release(pc);
-      s.localR.srcObject = null;
-      s.remoteR.srcObject = null;
-      await s.localR.dispose();
-      await s.remoteR.dispose();
+      } catch (_) {}
+    }
+    try {
+      await local.dispose();
     } catch (_) {}
+  }
+
+  Future<void> _stop(CallSession s) async {
+    final local = s.local, pc = s.pc;
+    if (local != null) await _releaseMedia(local);
+    if (pc != null) await Links.release(pc);
+    for (final renderer in [s.localR, s.remoteR]) {
+      if (renderer.textureId == null) continue;
+      try {
+        renderer.srcObject = null;
+      } catch (_) {}
+      try {
+        await renderer.dispose();
+      } catch (_) {}
+    }
   }
 
   void toggleMute() {

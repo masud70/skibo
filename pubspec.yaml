@@ -1,9 +1,9 @@
 name: skibo
-description: "Skibo: a private messenger that runs without servers"
+description: "Skibo: a private messenger without a central messaging server"
 publish_to: 'none'
 
 # Shown in the app under You (kVersion in lib/ui/settings.dart).
-version: 1.0.1+2
+version: 1.1.0+3
 
 environment:
   sdk: ^3.14.0

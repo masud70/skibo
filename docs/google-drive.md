@@ -1,92 +1,43 @@
-# Google Drive mailbox: set-up at Google (once)
+# Set up Skibo’s optional Google Drive mailbox
 
-When a contact can't be reached, Skibo can leave the sealed message in the
-sender's own Google Drive, and the contact's phone picks it up there.
+Skibo can place an encrypted message page in the sender’s Drive when the phones cannot establish a live connection. The mailbox is off by default. It is separate from the password-protected backup under **You → Storage and backup**. The rest of the app works without a Google account.
 
-Google lets an app write to someone's Drive only if it knows the app. So the
-app's maker registers Skibo at Google **once**. It takes about ten minutes and
-costs nothing. People who use Skibo don't do any of this: they turn on
-**You → Google Drive mailbox** and tap **Allow**.
+## Register the Android clients
 
-Until it's done, everything else in Skibo works. The switch only says "Google
-doesn't know this app yet".
+Use a Google account that can administer the project. You can keep passwords, access tokens, private keys and downloaded credentials private. Skibo uses the Android package name and the fingerprint of the certificate that signed the installed APK.
 
-## What you need
+1. Create or choose a project in [Google Cloud Console](https://console.cloud.google.com/). In that project, enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).
+2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and choose **Get started** if prompted. Set the app name to **Skibo**. Enter a support address and developer contact email. Choose **External** for personal Google accounts.
+3. Under **Audience**, keep the project in **Testing**. Add each Google account you will use as a **Test user**. [Google’s consent setup guide](https://developers.google.com/workspace/guides/configure-oauth-consent) covers the branding and audience settings.
+4. Under **Data Access → Add or remove scopes**, add only `https://www.googleapis.com/auth/drive.file` and save. This gives Skibo access to files the app creates or the user shares with it. See [Drive scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
+5. Under **Clients → Create client**, choose **Android**. Register one client for each package and signing certificate below. Use distinct names such as *Skibo release* and *Skibo device tests*. Follow [Create an Android OAuth client](https://developers.google.com/workspace/guides/create-credentials) if the console layout differs.
 
-A Google account, and these two values. They're how Google recognizes Skibo:
+| Installed build | Package | Signing certificate SHA-1 |
+| --- | --- | --- |
+| Signed release | `app.skibo.messenger` | `90:15:60:A9:68:9B:BD:3D:9D:46:8C:6D:67:89:A8:EC:10:E3:33:3F` |
+| Isolated test build signed with this Mac’s debug key | `app.skibo.linktest` | `AB:13:00:BA:65:5E:AE:CD:96:AF:06:B8:A3:19:13:00:6A:60:51:E0` |
 
-| | |
+For a different machine, signing key or distribution service, verify the actual APK with `apksigner verify --print-certs <apk>`. Register its package and signing certificate. The fingerprint describes the signer and differs from the file’s download checksum. The app uses Google Play services on Android. There is no client secret to paste into this repository.
+
+## Verify on the phones
+
+1. Open the registered build, then **You → Connections → Google Drive mailbox**. Pick a test account on the phone and review the permission. Skibo creates a temporary file of random bytes, checks that a link reader can fetch it and attempts to remove it.
+2. Open the chat on both phones. Wait for **Active now** after enabling the mailbox. Skibo exchanges file IDs and acknowledges them over a live link. A previous connection before enabling the mailbox is insufficient.
+3. To test both directions, enable it on both phones. A recipient can read a contact’s shared file without signing in. Sending a reply or receipt through Drive requires a mailbox on the returning phone. A working direct link, helper or directory can also carry the reply.
+4. Test with synthetic messages and a network where other paths are unavailable. A sent tick confirms that the page left the phone. A delivered tick requires confirmation from the recipient. A faster route may complete delivery before Drive is used.
+5. Turning the mailbox off stops new uploads and requests removal of the app’s mailbox folder. If cleanup fails, follow the in-app prompt or remove the **Skibo mailbox** folder in Drive. Keep backup files separate.
+
+## Privacy and availability
+
+Each accepted contact gets a small file in the sender’s **Skibo mailbox** folder. The app grants **anyone with the link** read access. Anyone who gets that link can download the encrypted bytes. File sharing can expose account details such as the owner's name, along with file size and access times. Only the intended recipient has the keys needed to read the message. A shared file can be overwritten, deleted or made inaccessible. Keep invitations and file IDs private.
+
+| Symptom | Check |
 | --- | --- |
-| Package name | `app.skibo.messenger` |
-| SHA-1 of the release key | `90:15:60:A9:68:9B:BD:3D:9D:46:8C:6D:67:89:A8:EC:10:E3:33:3F` |
+| Google doesn’t recognize this app | Confirm the selected project, Drive API, actual package and installed certificate fingerprint. Allow time for a newly registered client to propagate. |
+| Access blocked, Skibo has not completed the Google verification process | In the same project as the installed client, go to [Audience](https://console.cloud.google.com/auth/audience) → **Test users → Add users**. Add the exact account selected on the phone, save and reopen the prompt. While [Testing](https://support.google.com/cloud/answer/15549945?hl=en), adding the Android client alone is insufficient. |
+| Sign-in needed | Review the permission again on the phone. |
+| Link sharing is blocked | Check whether the organization allows sharing by link. Use a permitted account or leave the mailbox off. |
+| Google Play services missing | This Android account flow needs Google Play services. |
+| Mail waits after setup | Confirm both contacts have accepted each other and connected after setup. Check that the file still exists and is reachable on the receiving network. |
 
-The SHA-1 isn't a secret. Anyone can read it from the published app.
-
-## Steps
-
-1. **Make a project.** Open <https://console.cloud.google.com> and sign in.
-   At the top, open the project list, choose **New project**, name it `Skibo`
-   and create it. Make sure it's the selected project from here on.
-2. **Turn on Google Drive for it.** Go to **APIs & Services → Library**, search
-   for **Google Drive API**, open it and choose **Enable**.
-3. **Say what the app is.** Open **Google Auth Platform** in the menu and
-   choose **Get started**:
-   - App name: `Skibo`. Support email: yours. People see both when Skibo asks
-     them for permission.
-   - Audience: **External**.
-   - Contact email: yours. Only Google uses it.
-4. **Say what it may do.** Under **Data Access**, choose **Add or remove
-   scopes**, tick the one that ends in `/auth/drive.file`, then **Update** and
-   **Save**. Don't add others: this one covers only the files Skibo makes
-   itself, so Google doesn't have to check the app first.
-5. **Register the Android app.** Under **Clients**, choose **Create client**,
-   type **Android**, and enter the package name and the SHA-1 from above.
-   There's nothing to copy back: the code needs no ID and no key.
-6. **Publish it.** Under **Audience**, choose **Publish app**, so that the
-   status is **In production**. Skip this and only up to 100 people that you
-   list by hand can use it, and they have to allow it again every week.
-
-Google can take a few minutes, sometimes a few hours, to know about it
-everywhere.
-
-## Check that it works
-
-On a phone with a Skibo release build, turn on **You → Google Drive mailbox**,
-choose an account and tap **Allow**. Skibo writes a small file, reads it back
-the way a contact would, and removes it again. "The mailbox is ready" means
-all of that worked.
-
-| Skibo says | What to do |
-| --- | --- |
-| Google doesn't know this app yet | Check the package name and SHA-1 (step 5) and that the Drive API is on (step 2). Then wait a little. |
-| This Google account can't share files by link | A school or company has forbidden it. Use another account. |
-| This needs Google Play services | The phone has none, so the mailbox can't work on it. |
-
-## If you build Skibo with another key
-
-Google knows an app by its key. A build signed with your debug key needs its
-own Android client in step 5, with that key's SHA-1:
-
-```sh
-keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
-```
-
-## What is in the Drive, and who can read it
-
-- One folder, **Skibo mailbox**, with one small file for each contact that
-  mail was left for.
-- Whoever has a file's link can download it, but only that contact's phone can
-  open what's in it. The link goes to that contact alone, over the encrypted
-  connection between the two phones.
-- The contact needs no Google account to read it.
-- Skibo can't see anything else in the Drive.
-- Turning the mailbox off removes the folder and gives the permission back.
-
-## Limits
-
-Google allows each project 1,000,000 units of work a minute. Leaving a message
-takes 50 (a contact's first one 100), and picking it up takes none. That's
-about 20,000 messages a minute for all Skibo users together. Only
-messages that don't get through any other way within about two minutes go here,
-so it's rarely used. If the limit is ever reached, Google says "later", nothing
-is charged, and Skibo tries again.
+Before a public launch, review the production consent configuration and Google’s current publishing requirements in the project. Registration alone does not publish a build.

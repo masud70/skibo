@@ -1,5 +1,7 @@
 // Calls between phones of the pretend internet: ringing, answering, and
 // everything that can come in between.
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skibo_link/skibo_link.dart';
 
@@ -42,6 +44,32 @@ void main() {
     await until(() => all.every((p) => now(p) == null), what: 'the call to be over');
     await until(() => FakeMedia.open.isEmpty, what: 'microphone and pictures to be given back');
   }
+
+  test('hanging up while Android grants permission releases late media', () async {
+    final (a, b) = await two();
+    final grant = Completer<void>();
+    FakeMedia.permission = grant.future;
+    final ringing = a.link.call(b.id, video: true);
+    await until(() => FakeMedia.asked.contains('getUserMedia'), what: 'the permission prompt');
+    await a.link.calls.hangup();
+    grant.complete();
+    await ringing;
+    await over([a, b]);
+    expect(a.called.single.$3, CallResult.cancelled);
+    expect(b.called, isEmpty);
+  });
+
+  test('stopping the protocol releases an active call', () async {
+    final (a, b) = await two();
+    await a.link.call(b.id, video: false);
+    await until(() => phase(b) == 'ringing', what: 'ringing');
+    await b.link.calls.accept(withVideo: false);
+    await talking(a, b);
+    await a.link.stop();
+    expect(now(a), isNull);
+    await b.link.calls.hangup();
+    await over([a, b]);
+  });
 
   test('a call: it rings, they answer, both hear each other, one hangs up', () async {
     final (a, b) = await two();
@@ -182,7 +210,9 @@ void main() {
     w.friends([a, b, c]);
     w.friends([d, e, c]);
     await c.on();
-    await Future.wait([for (final p in [a, b, d, e]) p.on(wifi: false)]);
+    await Future.wait([
+      for (final p in [a, b, d, e]) p.on(wifi: false),
+    ]);
     await Future.wait([linked(a, b), linked(d, e)]);
     expect(await a.link.call(b.id, video: false), isNull);
     await until(() => phase(b) == 'ringing', what: 'the ring');

@@ -14,6 +14,7 @@ import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/invite.dart';
 import 'package:skibo/core/node.dart';
 import 'package:skibo/core/store.dart';
+import 'package:skibo/main.dart';
 import 'package:skibo/rtc/rtc.dart';
 import 'package:skibo/ui/backup.dart';
 import 'package:skibo/ui/call.dart';
@@ -26,7 +27,6 @@ import 'package:skibo/ui/photos.dart';
 import 'package:skibo/ui/settings.dart' show SettingsScreen, kVersion;
 import 'package:skibo/ui/skibo_logo_paths.dart';
 import 'package:skibo/ui/strands.dart';
-import 'package:skibo/ui/terms.dart';
 import 'package:skibo/ui/widgets.dart';
 import 'package:skibo_link/google_drive.dart';
 import 'package:skibo_link/skibo_link.dart' show LinkNetwork, SkiboLink;
@@ -484,7 +484,10 @@ void main() {
     });
 
     test('a phone low on battery helps nobody else, unless it is charging', () async {
-      expect(node.link.helpContacts, isTrue);
+      expect(node.link.helpContacts, isFalse);
+      app.prefs.terms = kTermsVersion;
+      await app.setHelpContacts(true);
+      expect(Prefs.fromJson(await node.store.readDoc('settings')).helpContacts, isTrue);
       for (final (battery, charging) in [(20, false), (20, true), (80, false)]) {
         phone.addAll({'battery': battery, 'charging': charging});
         await app.refreshPhone();
@@ -493,7 +496,8 @@ void main() {
       await app.setHelpContacts(false);
       expect(node.link.helping, isFalse);
       expect(Prefs.fromJson(await node.store.readDoc('settings')).helpContacts, isFalse);
-      expect(Prefs.fromJson({'reachable': true}).helpContacts, isTrue, reason: 'on, until someone turns it off');
+      expect(Prefs.fromJson({'reachable': true}).helpContacts, isFalse);
+      expect(Prefs.fromJson({'help': true, 'terms': 'old'}).helpContacts, isFalse);
     });
 
     test('woken up for a moment, it looks for rings and lets the phone sleep again', () async {
@@ -964,11 +968,30 @@ void main() {
       await Scrollable.ensureVisible(tester.element(help), alignment: 0.5);
       await tester.pumpAndSettle();
       expect(find.text('1 online'), findsOneWidget);
-      expect(tester.widget<SwitchListTile>(help).value, isTrue);
+      expect(tester.widget<SwitchListTile>(help).value, isFalse);
+      await tester.tap(help);
+      await tester.pumpAndSettle();
+      expect((app.prefs.helpContacts, node.link.helpContacts), (true, true));
       await tester.tap(help);
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(help).value, isFalse);
       expect((app.prefs.helpContacts, node.link.helpContacts), (false, false));
+    });
+
+    testWidgets('an upgrade keeps the identity behind the current terms', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      app.prefs.terms = 'older';
+      final me = node.me!.id;
+      await tester.pumpWidget(SkiboApp(app: app));
+      await tester.pumpAndSettle();
+      expect(find.text('Accept'), findsOneWidget);
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(app.ready, isFalse);
+      await tester.runAsync(() => app.acceptTerms(kTermsVersion));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(node.me!.id, me);
+      expect(app.ready, isTrue);
     });
 
     testWidgets('setup starts with the terms; accepting them leads to the identity', (tester) async {
@@ -982,11 +1005,14 @@ void main() {
       expect(find.text('Terms'), findsOneWidget);
       expect(find.text('Decline'), findsOneWidget);
       expect(find.text('Start'), findsNothing);
-      await tester.tap(find.text('Accept'));
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Accept'));
+        await node.store.settle();
+      });
       await tester.pumpAndSettle();
       expect(app.prefs.terms, kTermsVersion);
       expect(find.text('Start'), findsOneWidget);
-      expect(find.text('No servers'), findsOneWidget);
+      expect(find.text('No sign-up'), findsOneWidget);
       // Accepted once, it is not asked again.
       await show(tester, OnboardingScreen(app: app));
       expect(find.text('Start'), findsOneWidget);
@@ -1103,7 +1129,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.0.1');
+      expect(kVersion, '1.1.0');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -1316,6 +1342,16 @@ void main() {
       await app.autoBackup();
       expect(await app.backupNow(), isFalse);
       expect(named('backupWrite'), isEmpty);
+    });
+
+    test('a failed platform channel never records a successful backup', () async {
+      await app.setBackupPassword('long enough');
+      final place = (await app.addBackupPlace()).place!;
+      for (final error in [PlatformException(code: 'io'), MissingPluginException()]) {
+        messenger.setMockMethodCallHandler(_channel, (c) async => throw error);
+        expect(await app.backupNow(), isFalse);
+        expect((place.last, place.error), (0, Prefs.failed));
+      }
     });
 
     test('a place on this phone is no backup: refused, and its empty file removed', () async {

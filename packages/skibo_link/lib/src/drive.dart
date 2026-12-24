@@ -80,7 +80,9 @@ class DriveBox {
   }
 
   Future<void> _save() => host.saveDoc('drive', {
-    'mine': {for (final e in _mine.entries) e.key: [e.value.id, e.value.known]},
+    'mine': {
+      for (final e in _mine.entries) e.key: [e.value.id, e.value.known],
+    },
     'theirs': _theirs,
   });
 
@@ -108,7 +110,7 @@ class DriveBox {
   }
 
   /// This contact can get my mail from Drive.
-  bool ready(String id) => _on && drive != null && (_mine[id]?.known ?? false);
+  bool ready(String id) => _wants(id) && drive != null && (_mine[id]?.known ?? false);
 
   /// Contacts whose files I know: for the settings.
   int get files => _mine.length;
@@ -116,6 +118,9 @@ class DriveBox {
   /// This contact was deleted or blocked: my file for them goes. Where theirs
   /// is stays known for someone who is only blocked.
   void forget(String id) {
+    _last.remove(id);
+    _hot.remove(id);
+    _read.remove(id);
     final f = _mine.remove(id), gone = host.peer(id) == null && _theirs.remove(id) != null;
     if (f != null) unawaited(drive?.remove(f.id).catchError((_) {}) ?? Future.value());
     if (f != null || gone) unawaited(_save());
@@ -129,9 +134,11 @@ class DriveBox {
     log?.call(what);
   }
 
-  bool _wants(String id) {
+  bool _wants(String id) => _on && _trusted(id);
+
+  bool _trusted(String id) {
     final p = host.peer(id);
-    return _on && !_stopped && p != null && !p.blocked && p.known;
+    return !_stopped && p != null && !p.blocked && p.known;
   }
 
   /// A link came up: tell them where my mail for them will be. Every time,
@@ -152,12 +159,13 @@ class DriveBox {
   Future<void> _make(String id) async {
     try {
       if (!_wants(id) || !linked(id) || _mine.containsKey(id) || _resting) return;
-      final f = await drive!.create('skibo-${newId(6)}', Uint8List(0));
+      final d = drive!;
+      final f = await d.create('skibo-${newId(6)}', Uint8List(0));
       _pause = 0;
-      if (!_wants(id)) return unawaited(drive?.remove(f).catchError((_) {}) ?? Future.value());
+      if (!_wants(id) || d != drive) return unawaited(d.remove(f).catchError((_) {}));
       _mine[id] = _File(f);
       await _save();
-      if (linked(id)) send(id, {'k': 'drive', 'f': f});
+      if (_wants(id) && _mine[id]?.id == f && linked(id)) send(id, {'k': 'drive', 'f': f});
     } catch (e) {
       _trouble('Drive: no file made: $e');
     } finally {
@@ -167,6 +175,7 @@ class DriveBox {
 
   /// 'drive' messages over a link. True if it was one.
   Future<bool> onLink(String from, Map<String, dynamic> m) async {
+    if (!_trusted(from)) return m['k'] == 'drive' || m['k'] == 'drive-ok';
     final f = m['f'];
     switch (m['k']) {
       case 'drive':
@@ -174,6 +183,7 @@ class DriveBox {
         if (f != (_theirs[from] ?? '')) {
           f.isEmpty ? _theirs.remove(from) : _theirs[from] = f;
           _missing.remove(from);
+          _last.remove(from);
           await _save();
         }
         send(from, {'k': 'drive-ok', 'f': f});
@@ -198,11 +208,13 @@ class DriveBox {
     // Several messages within seconds go in one page.
     if (f.written case final at? when t.within(at, 5)) {
       await Future<void>.delayed(t.s(5) - DateTime.now().difference(at));
-      if (_stopped || linked(to)) return false;
+      if (!ready(to) || _mine[to] != f || d != drive || linked(to)) return false;
     }
     f.written = DateTime.now();
     try {
-      if (await d.update(f.id, page)) {
+      final updated = await d.update(f.id, page);
+      if (!ready(to) || _mine[to] != f || d != drive) return false;
+      if (updated) {
         _pause = 0;
         _hot[to] = DateTime.now();
         log?.call('left mail for ${host.peer(to)?.name} in Drive');
@@ -231,7 +243,7 @@ class DriveBox {
     if (_theirs.isEmpty) return;
     final all = [
       for (final id in _theirs.keys)
-        if (host.peer(id) case final p? when !p.blocked && !linked(id)) p,
+        if (host.peer(id) case final p? when p.known && !p.blocked && !linked(id)) p,
     ]..sort((a, b) => b.lastActive - a.lastActive);
     final due = [
       for (final p in all)
@@ -239,7 +251,11 @@ class DriveBox {
     ];
     if (!t.within(_round, (foreground ? 120 : 900) * (wifi ? 1 : 2))) {
       _round = DateTime.now();
-      final rest = [for (final p in all) if (!due.contains(p.id)) p.id], first = rest.take(4).toList();
+      final rest = [
+            for (final p in all)
+              if (!due.contains(p.id)) p.id,
+          ],
+          first = rest.take(4).toList();
       final longest = rest.skip(4).toList()
         ..sort((a, b) => (_read[a] ?? DateTime(0)).compareTo(_read[b] ?? DateTime(0)));
       due.addAll([...first, ...longest.take(4)]);
@@ -250,11 +266,12 @@ class DriveBox {
   /// Looks into one contact's file. True if there was something new.
   Future<bool> check(String id) async {
     final d = drive, f = _theirs[id];
-    if (d == null || f == null) return false;
+    if (d == null || f == null || !_trusted(id)) return false;
     _read[id] = DateTime.now();
     try {
       final page = await d.read(f);
-      if (page == null && _theirs[id] == f && (_missing[id] = (_missing[id] ?? 0) + 1) >= 5) {
+      if (!_trusted(id) || _theirs[id] != f || d != drive) return false;
+      if (page == null && (_missing[id] = (_missing[id] ?? 0) + 1) >= 5) {
         // They turned it off, or removed the file.
         _missing.remove(id);
         _theirs.remove(id);
@@ -265,8 +282,8 @@ class DriveBox {
       if (page.isEmpty) return false;
       final name = b64(Crypto.sha256(page).sublist(0, 9));
       if (_last[id] == name) return false;
-      _last[id] = name;
       if (!await mail.onBlob(page, from: id)) return false;
+      _last[id] = name;
       _hot[id] = DateTime.now();
       return true;
     } catch (_) {

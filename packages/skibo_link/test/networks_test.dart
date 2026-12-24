@@ -31,25 +31,29 @@ class Result {
   Result(this.a, this.b, this.phase, this.kind, this.ms, this.ports, this.log);
   @override
   String toString() =>
-      '${a.padRight(26)} ${b.padRight(26)} ${phase == LinkPhase.active ? kind!.name : phase.name} after ${(ms / 100).toStringAsFixed(1)} s, $ports ports';
+      '${a.padRight(26)} ${b.padRight(26)} ${phase == LinkPhase.active ? kind!.name : phase.name} after ${(ms / 1000).toStringAsFixed(1)} s, $ports ports';
 }
 
-Future<Result> meet(String a, String b, {bool helper = false, int wait = 3300}) async {
-  final w = World();
+Future<Result> meet(String a, String b, {bool helper = false}) async {
+  // The matrix runs seven worlds concurrently. The loopback sockets and
+  // signature checks use real CPU time, even as protocol clocks speed up.
+  // Keep the same 33 protocol seconds on a loaded CI machine.
+  final w = World(scale: 0.2);
+  final wait = w.sim.t.s(33);
   final na = kinds[a]!(), nb = kinds[b]!();
   final x = await w.phone('Anna', na), y = await w.phone('Ben', nb);
   final c = helper ? await w.phone('Cleo', Net.home()) : null;
   w.friends([x, y, ?c]);
   if (c != null) {
     await c.on();
-    await ms(300);
+    await Future<void>.delayed(w.sim.t.s(3));
   }
   await Future.wait([x.on(wifi: a.startsWith('Wi')), y.on(wifi: b.startsWith('Wi'))]);
   final since = Stopwatch()..start();
-  while (since.elapsedMilliseconds < wait && !(x.linkedTo(y) && y.linkedTo(x))) {
+  while (since.elapsed < wait && !(x.linkedTo(y) && y.linkedTo(x))) {
     await ms(5);
   }
-  final took = since.elapsedMilliseconds, s = x.status(y);
+  final took = (since.elapsedMilliseconds / w.scale).round(), s = x.status(y);
   if (s.phase == LinkPhase.active) {
     // What counts: a message and its receipt.
     final id = await x.send(y, 'over the link');

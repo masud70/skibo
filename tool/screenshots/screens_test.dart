@@ -30,7 +30,6 @@ import 'package:skibo/ui/call.dart';
 import 'package:skibo/ui/chat.dart';
 import 'package:skibo/ui/home.dart';
 import 'package:skibo/ui/onboarding.dart';
-import 'package:skibo/ui/terms.dart';
 
 const _out = 'site/assets/screens';
 const _logical = Size(392, 850);
@@ -169,10 +168,10 @@ void main() {
         'delivered',
         secs: 754,
       ),
-      Msg('2', false, _ago(9), 'Is it true there’s no server in between?', 'text', 'received'),
-      Msg('3', true, _ago(8), 'None at all. Your phone talks straight to mine.', 'text', 'seen'),
+      Msg('2', false, _ago(9), 'Does it work on mobile data?', 'text', 'received'),
+      Msg('3', true, _ago(8), 'Yes. We’re connected over Wi-Fi right now.', 'text', 'seen'),
       Msg('4', false, _ago(6), 'So nobody else can read this?', 'text', 'received'),
-      Msg('5', true, _ago(5), 'Only you and me. Not even Skibo.', 'text', 'seen'),
+      Msg('5', true, _ago(5), 'Just us. It’s encrypted end to end.', 'text', 'seen'),
       Msg('6', false, _ago(3), 'Love that', 'text', 'received'),
       Msg('7', false, _ago(2), 'Call you tonight?', 'text', 'received'),
     ];

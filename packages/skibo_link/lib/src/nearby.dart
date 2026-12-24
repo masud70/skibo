@@ -53,7 +53,12 @@ class Nearby {
     _sock = null;
     RawDatagramSocket? s;
     try {
-      s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, port, reuseAddress: true, reusePort: true);
+      s = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        port,
+        reuseAddress: true,
+        reusePort: !Platform.isAndroid,
+      );
       if (_stopped || turn != _joins) return s.close();
       s
         ..multicastLoopback = true
@@ -85,7 +90,8 @@ class Nearby {
       b64(Crypto.sha256(concat([utf8b('skibo/lan/v2'), bell, u64be(epoch)])).sublist(0, 12));
 
   /// My call.
-  Uint8List get packet => utf8b(jsonEncode({'skibo': 2, 'b': _mark(host.identity.bell, doorbellEpoch()), 'port': door.port}));
+  Uint8List get packet =>
+      utf8b(jsonEncode({'skibo': 2, 'b': _mark(host.identity.bell, doorbellEpoch()), 'port': door.port}));
 
   void _call() {
     try {
@@ -114,7 +120,11 @@ class Nearby {
     }
     if (m is! Map || m['skibo'] != 2) return;
     _heard++;
-    final e = doorbellEpoch(), peers = [for (final p in host.peers) if (!p.blocked) p];
+    final e = doorbellEpoch(),
+        peers = [
+          for (final p in host.peers)
+            if (!p.blocked) p,
+        ];
     final now = Object.hash(e, Object.hashAll([for (final p in peers) identityHashCode(p.bell)]));
     if (_for != now) {
       _for = now;

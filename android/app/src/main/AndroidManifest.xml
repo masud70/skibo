@@ -32,7 +32,7 @@
         <package android:name="com.google.android.apps.docs"/>
     </queries>
     <application
-        android:label="Skibo"
+        android:label="${skiboLabel}"
         android:name=".SkiboApplication"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

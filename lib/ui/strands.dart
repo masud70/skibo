@@ -27,7 +27,7 @@ LinearGradient strandGradient(int bg) => LinearGradient(
     );
 
 /// Strands: a photo or a few words shared with all your contacts for 24
-/// hours. They go from phone to phone like messages: no server holds them.
+/// hours. They use the same encrypted delivery routes as messages.
 class StrandsTab extends StatelessWidget {
   final AppState app;
   const StrandsTab({super.key, required this.app});
@@ -72,7 +72,7 @@ class StrandsTab extends StatelessWidget {
                   Icon(Icons.lock_outline, size: 16, color: cs.onSurfaceVariant),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text('Strands go straight to your contacts’ phones and disappear after 24 hours. '
+                    child: Text('Share with your contacts. Strands disappear after 24 hours. '
                         'A contact gets yours when their phone and yours are both online.',
                         style: t.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
                   ),

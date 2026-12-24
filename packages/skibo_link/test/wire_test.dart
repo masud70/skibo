@@ -15,7 +15,11 @@ Future<T> within<T>(Future<T> f, [int s = 5]) => f.timeout(Duration(seconds: s))
 
 /// A phone's wire, or a home device's.
 Future<Wire> _wire({bool keeps = false, int port = 0, LinkTimes t = const LinkTimes()}) async {
-  final w = Wire(Door(preferredPort: port), t: t, keeps: keeps);
+  final w = Wire(
+    Door(preferredPort: port),
+    t: t,
+    keeps: keeps,
+  );
   await w.door.open();
   w.start();
   addTearDown(() {
@@ -48,6 +52,34 @@ class _Stranger {
 }
 
 void main() {
+  test('only the address asked can confirm a ring and report a mapping', () async {
+    final w = await _wire(), to = await _Stranger.create(), other = await _Stranger.create();
+    final reports = <int>[];
+    w.onSeenAs = (_, _, port) => reports.add(port);
+    final result = w.put('127.0.0.1:${to.s.port}', randomBytes(20), 'test', randomBytes(12));
+    await until(() => to.heard.isNotEmpty);
+    void answer(_Stranger sender, int port) {
+      sender.s.send(
+        utf8.encode(
+          jsonEncode({
+            'n': kNet,
+            'y': 'r',
+            't': to.heard.single['t'],
+            'r': {'you': '127.0.0.1:$port'},
+          }),
+        ),
+        InternetAddress.loopbackIPv4,
+        w.door.port,
+      );
+    }
+
+    answer(other, 3000);
+    await ms(30);
+    answer(to, 4000);
+    expect(await result, isTrue);
+    expect(reports, [4000]);
+  });
+
   test('sign, verify and sealed boxes', () async {
     final seed = randomBytes(32);
     final pub = await Crypto.edPub(seed);
@@ -154,24 +186,50 @@ void main() {
     late void Function(String you) reply;
     w.door.debugSend = (ip, port, data) {
       final q = jsonDecode(utf8.decode(data)) as Map;
-      reply = (you) => w.door.debugReceive(ip, port, utf8.encode(jsonEncode({'n': kNet, 'y': 'r', 't': q['t'], 'r': {'you': you}})));
+      reply = (you) => w.door.debugReceive(
+        ip,
+        port,
+        utf8.encode(
+          jsonEncode({
+            'n': kNet,
+            'y': 'r',
+            't': q['t'],
+            'r': {'you': you},
+          }),
+        ),
+      );
     };
     final first = w.put('192.0.2.1:47801', key, '1', key);
     reply('203.0.113.5:4001');
-    expect([await first, seen], [true, ['203.0.113.5:4001']]);
+    expect(
+      [await first, seen],
+      [
+        true,
+        ['203.0.113.5:4001'],
+      ],
+    );
     final second = w.put('192.0.2.1:47801', key, '2', key);
     w.networkChanged();
     reply('203.0.113.5:4002');
-    expect([await second, seen], [false, ['203.0.113.5:4001']]);
+    expect(
+      [await second, seen],
+      [
+        false,
+        ['203.0.113.5:4001'],
+      ],
+    );
   });
 
   test('on the same Wi-Fi, only contacts know who calls', () async {
-    final anna = await TestHost.create('Anna'), ben = await TestHost.create('Ben'), carl = await TestHost.create('Carl');
+    final anna = await TestHost.create('Anna'),
+        ben = await TestHost.create('Ben'),
+        carl = await TestHost.create('Carl');
     anna.meet(ben);
     final known = ben.meet(anna);
     final heard = <String>[], at = InternetAddress('192.168.1.7');
-    Nearby of(TestHost h) => Nearby(h, Door(preferredPort: 0)..port = 47801, const LinkTimes())
-      ..onContact = (id, ip, port) => heard.add('${h.name}: ${h.people[id]!.name} ${fmtAddr(ip, port)}');
+    Nearby of(TestHost h) =>
+        Nearby(h, Door(preferredPort: 0)..port = 47801, const LinkTimes())
+          ..onContact = (id, ip, port) => heard.add('${h.name}: ${h.people[id]!.name} ${fmtAddr(ip, port)}');
     final a = of(anna), b = of(ben), c = of(carl);
     b.hear(a.packet, at);
     c.hear(a.packet, at);
@@ -181,7 +239,13 @@ void main() {
       ..hear(utf8b('hello'), at);
     expect(heard, ['Ben: Anna 192.168.1.7:47801']);
     // A new secret of hers, once Ben has it; and nothing while she is blocked.
-    anna.me = LinkIdentity(edSeed: anna.me.edSeed, ed: anna.me.ed, xSeed: anna.me.xSeed, x: anna.me.x, bell: randomBytes(32));
+    anna.me = LinkIdentity(
+      edSeed: anna.me.edSeed,
+      ed: anna.me.ed,
+      xSeed: anna.me.xSeed,
+      x: anna.me.x,
+      bell: randomBytes(32),
+    );
     b.hear(a.packet, at);
     expect(heard, hasLength(1));
     known.bell = anna.me.bell;
@@ -289,7 +353,13 @@ void main() {
     a.listen(key, (_) {});
     String? to;
     a.door.debugSend = (ip, port, _) => to = fmtAddr(ip, port);
-    final ring = {'n': kNet, 'y': 'q', 't': 'aa', 'q': 'put', 'a': {'k': b64(key), 'i': '1', 'd': b64(key)}};
+    final ring = {
+      'n': kNet,
+      'y': 'q',
+      't': 'aa',
+      'q': 'put',
+      'a': {'k': b64(key), 'i': '1', 'd': b64(key)},
+    };
     a.door.debugReceive(InternetAddress('2001:db8::1'), 47801, utf8.encode(jsonEncode(ring)));
     expect(to, '[2001:db8::1]:47801');
     expect(a.door.noIpv6Route, isFalse);

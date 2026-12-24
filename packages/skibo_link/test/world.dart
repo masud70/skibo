@@ -97,6 +97,7 @@ class Phone {
   static final _clock = Stopwatch()..start();
   Phone(this.w, this.host, this.at) {
     link
+      ..helpContacts = true // These test identities chose to help.
       ..log = ((m) => log.add('${_clock.elapsedMilliseconds} ${host.name}: $m'))
       ..onMessage = ((from, id, body) async {
         if (!got.any((g) => g.$2 == id)) got.add((from, id, body));

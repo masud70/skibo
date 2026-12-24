@@ -186,11 +186,16 @@ class Helpers {
 
   bool _fits(LinkPeer p) => p.known && !p.blocked && p.token == null;
 
+  bool _trusted(String id) {
+    final p = host.peer(id);
+    return p != null && _fits(p);
+  }
+
   /// A link came up: say whether I help.
   void up(String id) {
-    _said = willing();
-    send(id, {'k': 'caps', 'help': _said});
-    unawaited(_handOver(id));
+    final ok = willing() && _trusted(id);
+    send(id, {'k': 'caps', 'help': ok});
+    if (ok) unawaited(_handOver(id));
   }
 
   void down(String id) {
@@ -199,14 +204,20 @@ class Helpers {
 
   /// My contacts changed: helpers need my tags again.
   Future<void> refresh() async {
+    for (final p in host.peers.toList()) {
+      if (linked(p.id)) send(p.id, {'k': 'caps', 'help': willing() && _fits(p)});
+    }
     for (final h in _offers.toList()) {
       await _sendTags(h);
     }
   }
 
   Future<void> _sendTags(String helper) async {
-    final all = [for (final p in host.peers) if (_fits(p) && p.id != helper) p]
-      ..sort((a, b) => b.lastActive - a.lastActive);
+    if (!_trusted(helper)) return;
+    final all = [
+      for (final p in host.peers)
+        if (_fits(p) && p.id != helper) p,
+    ]..sort((a, b) => b.lastActive - a.lastActive);
     final tags = [for (final p in all.take(500)) ?await _tag(helper, p.id)];
     send(helper, {'k': 'mutual', 't': tags.join()});
   }
@@ -235,7 +246,10 @@ class Helpers {
     if (!linked(id)) return;
     send(id, {
       'k': 'common',
-      't': [for (final tag in _tags[id] ?? const <String>{}) if (_otherOf(id, tag) != null) tag].join(),
+      't': [
+        for (final tag in _tags[id] ?? const <String>{})
+          if (_otherOf(id, tag) != null) tag,
+      ].join(),
     });
   }
 
@@ -245,7 +259,7 @@ class Helpers {
   /// a direct way: nothing is passed on twice.
   List<String> forContact(String id) => [
     for (final h in _offers)
-      if ((_common[h]?.contains(id) ?? false) && linked(h) && paths.direct(h) != null) h,
+      if (_trusted(id) && _trusted(h) && (_common[h]?.contains(id) ?? false) && linked(h) && paths.direct(h) != null) h,
   ];
 
   /// The helper a path runs through.
@@ -273,7 +287,11 @@ class Helpers {
         final peer = host.peer(id), tag = await _tag(h, id);
         if (peer == null || tag == null) return;
         final ring = await rings.build(peer, 'meet', {'w': here().toJson()});
-        final r = await _ask(h, id, {'k': 'meet', 'to': tag, 'r': [for (final (_, c) in ring) b64(c)]});
+        final r = await _ask(h, id, {
+          'k': 'meet',
+          'to': tag,
+          'r': [for (final (_, c) in ring) b64(c)],
+        });
         if (r == null || r['k'] != 'meet-ok') continue;
         final back = await _openRing(r['r']);
         if (back == null || back.$1 != id) continue;
@@ -370,14 +388,14 @@ class Helpers {
   Future<bool> onLink(String from, Map<String, dynamic> m) async {
     switch (m['k']) {
       case 'caps':
-        if (m['help'] == true) {
+        if (m['help'] == true && _trusted(from)) {
           _offers.add(from);
           await _sendTags(from);
         } else if (_offers.remove(from)) {
           onChange?.call();
         }
       case 'mutual':
-        if (m['t'] is! String || !(host.peer(from)?.known ?? false)) return true;
+        if (!willing() || m['t'] is! String || !_trusted(from)) return true;
         final before = {for (final tag in _tags[from] ?? const <String>{}) ?_otherOf(from, tag)};
         _keepTags(from, _cut(m['t'] as String));
         _changed();
@@ -419,7 +437,7 @@ class Helpers {
         if (m['t'] is String && _mine[m['t']]?.$1 == from) _endTicket(m['t'] as String);
       case 'lane':
         final end = _ends[m['t']];
-        var ok = end != null && end.id == from;
+        var ok = end != null && end.id == from && willing();
         if (ok) {
           final on = m['on'] == true;
           if (on && _ends.values.any((e) => e.lane.call && e.lane != end.lane)) ok = false;
@@ -480,7 +498,11 @@ class Helpers {
     _waiting[number] = (helper, who.$1);
     onMet?.call(who.$1, who.$2, who.$3);
     final ring = await rings.build(peer, 'met', {'w': here().toJson()});
-    send(helper, {'k': 'meet-ok', 'id': number, 'r': [for (final (_, c) in ring) b64(c)]});
+    send(helper, {
+      'k': 'meet-ok',
+      'id': number,
+      'r': [for (final (_, c) in ring) b64(c)],
+    });
   }
 
   void _giveTickets(String from, Map<String, dynamic> m) {
@@ -495,7 +517,10 @@ class Helpers {
       if (end.id == from && end.other.id == meeting.other) _close(end.lane);
     }
     if (_ends.length >= maxLanes * 2) {
-      final idle = [for (final x in _ends.values) if (!x.lane.call && !t.within(x.lane.used, 15)) x.lane];
+      final idle = [
+        for (final x in _ends.values)
+          if (!x.lane.call && !t.within(x.lane.used, 15)) x.lane,
+      ];
       if (idle.isEmpty) {
         send(from, {'k': 'no', 'id': m['id']});
         return;
@@ -523,6 +548,10 @@ class Helpers {
     final name = b64(ticket), end = _ends[name];
     if (end == null) {
       if (_mine.containsKey(name)) paths.door.dispatch(inside, Door.ticketAddress(ticket), 1);
+      return;
+    }
+    if (!willing() || !_trusted(end.id) || !_trusted(end.other.id)) {
+      _close(end.lane);
       return;
     }
     final now = DateTime.now(), lane = end.lane, rate = lane.call ? _calling : _plain;
@@ -560,8 +589,10 @@ class Helpers {
 
   /// They are linked again: give them what I kept.
   Future<void> _handOver(String id) async {
-    for (final p in [...?_held[id]?.values]) {
-      if (!linked(id)) return;
+    for (final e in [...?_held[id]?.entries]) {
+      if (!willing() || !linked(id) || !_trusted(id)) return;
+      if (!_trusted(e.key)) continue;
+      final p = e.value;
       send(id, {'k': 'mail', 'p': b64(p.data)});
       await Future<void>.delayed(t.s(0.1));
     }
@@ -573,7 +604,7 @@ class Helpers {
     }
     final ok = willing();
     for (final lane in {for (final e in _ends.values) e.lane}) {
-      if (!ok || !t.within(lane.used, 60)) _close(lane);
+      if (!ok || !_trusted(lane.a.id) || !_trusted(lane.b.id) || !t.within(lane.used, 60)) _close(lane);
     }
     for (final e in _mine.entries.toList()) {
       final (helper, id, at) = e.value;
@@ -583,7 +614,10 @@ class Helpers {
     if (ok != _said) {
       _said = ok;
       for (final p in host.peers) {
-        if (linked(p.id)) send(p.id, {'k': 'caps', 'help': ok});
+        if (linked(p.id) && _fits(p)) {
+          send(p.id, {'k': 'caps', 'help': ok});
+          if (ok) unawaited(_handOver(p.id));
+        }
       }
     }
     final now = DateTime.now();

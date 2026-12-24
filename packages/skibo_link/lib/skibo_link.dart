@@ -1,15 +1,15 @@
 /// Skibo's connection protocol, as a module any app can use.
 ///
-/// It connects two phones directly, wherever they are, without any server:
-/// over the same Wi-Fi, IPv6 or IPv4, through a contact's phone if there is
-/// no direct way, and if there is no way at all it still gets messages
-/// across. An app gives it a [LinkHost] (who I am and who my contacts are)
+/// It tries nearby Wi-Fi, IPv6 and IPv4 first, then a willing mutual
+/// contact. Sealed messages can wait for pickup when calls cannot connect.
+/// An app gives it a [LinkHost] (who I am and who my contacts are)
 /// and uses [SkiboLink]:
 ///
 /// ```dart
 /// final link = SkiboLink(host);
 /// link.onMessage = (from, id, body) async { ...; return true; };
 /// await link.start();
+/// await link.startLinks();
 /// await link.connect(contact);              // a connection
 /// link.sendMessage(contact, id, {...});     // a message, now or later
 /// link.sendData(contact, {'k': 'typing'});  // data, only while connected
@@ -59,14 +59,14 @@ enum LinkPhase {
   /// Looking for a way to them.
   connecting,
 
-  /// No link, but messages get across another way.
+  /// A possible route for deferred mail. Delivery requires a receipt.
   messagesOnly,
 
   /// A number sent over the link came back: calls are possible.
   active,
 
   /// Not tried by itself, because there are many contacts. Opening the chat,
-  /// a message or a call connects within a moment.
+  /// a message or a call requests a connection.
   resting,
 }
 
@@ -94,7 +94,8 @@ class LinkNetwork {
 
   /// The IPv6 addresses on it that stay the same for days.
   final List<String> stable;
-  const LinkNetwork({this.wifi = true, this.interface, this.stable = const []});
+  final bool ipv6Route;
+  const LinkNetwork({this.wifi = true, this.interface, this.stable = const [], this.ipv6Route = true});
 }
 
 /// See the library's description.
@@ -284,6 +285,7 @@ class SkiboLink extends ChangeNotifier {
     _files?.cancel();
     _drive.stop();
     finder.stop();
+    final ending = calls.hangup();
     links.stop();
     helpers.stop();
     mail.stop();
@@ -294,6 +296,7 @@ class SkiboLink extends ChangeNotifier {
     nearby.stop();
     wire.stop();
     door.close();
+    await ending;
     await rings.settle();
   }
 
@@ -332,15 +335,33 @@ class SkiboLink extends ChangeNotifier {
   Map<String, List<String>> _own = const {};
 
   /// Off: links stay direct and messages keep to the phone book.
-  bool helpContacts = true;
+  bool _helpContacts = false, _changingNetwork = false;
+  bool get helpContacts => _helpContacts;
+  set helpContacts(bool value) {
+    if (value == _helpContacts) return;
+    _helpContacts = value;
+    if (_linking) helpers.tick();
+  }
+
+  /// Stop forwarding during the debounce interval on a network handover.
+  void suspendHelping() {
+    _changingNetwork = true;
+    if (_linking) helpers.tick();
+  }
+
   bool _power = true;
 
   /// Whether this phone passes packets on for its contacts right now.
   bool get helping => _willing();
-  bool _willing() => helpContacts && _net.wifi && _power;
+  bool _willing() => helpContacts && !_changingNetwork && _net.wifi && _power;
 
   /// The phone's battery: helping others stops when it gets low.
-  void setPower({required int percent, required bool charging}) => _power = charging || percent >= 30;
+  void setPower({required int percent, required bool charging}) {
+    final ok = charging || percent >= 30;
+    if (ok == _power) return;
+    _power = ok;
+    if (_linking) helpers.tick();
+  }
 
   Future<void> _refreshOwn() async {
     _own = await door.interfaces();
@@ -356,17 +377,29 @@ class SkiboLink extends ChangeNotifier {
     final by = _net.interface != null && _own.containsKey(_net.interface)
         ? [_own[_net.interface]!]
         : _net.wifi && _own.keys.any((n) => n.startsWith('wlan'))
-        ? [for (final e in _own.entries) if (e.key.startsWith('wlan')) e.value]
+        ? [
+            for (final e in _own.entries)
+              if (e.key.startsWith('wlan')) e.value,
+          ]
         : _own.values.toList();
-    final all = [for (final l in by) for (final a in l) ?parseAddr(a)];
-    final six = [for (final a in all) if (a.$1.type == InternetAddressType.IPv6) a];
+    final all = [
+      for (final l in by)
+        for (final a in l) ?parseAddr(a),
+    ];
+    final six = [
+      for (final a in all)
+        if (a.$1.type == InternetAddressType.IPv6) a,
+    ];
     bool lasting((InternetAddress, int) a) => _stable.contains(a.$1);
-    final v6 = door.noIpv6Route ? const <(InternetAddress, int)>[] : [...six.where(lasting), ...six.where((a) => !lasting(a))];
+    final v6 = !_net.ipv6Route || door.noIpv6Route
+        ? const <(InternetAddress, int)>[]
+        : [...six.where(lasting), ...six.where((a) => !lasting(a))];
+    final (ip, strict, ports) = seen.mapping;
     return Whereabouts(
       v6: v6.take(2).toList(),
-      v4: seen.ports.isEmpty ? null : seen.ip,
-      ports: seen.ports,
-      strict: seen.strict,
+      v4: ip,
+      ports: ports,
+      strict: strict,
       lan: _net.wifi
           ? all.where((a) => a.$1.type == InternetAddressType.IPv4 && isPrivateAddress(a.$1)).firstOrNull
           : null,
@@ -384,6 +417,8 @@ class SkiboLink extends ChangeNotifier {
   /// than before (or the same, connected anew).
   Future<void> setNetwork(LinkNetwork net, {bool changed = false}) async {
     _net = net;
+    if (changed) _changingNetwork = false;
+    if (_linking) helpers.tick();
     _stable = [for (final a in net.stable) ?InternetAddress.tryParse(a)];
     links.onWifi = net.wifi;
     finder.setWifi(net.wifi);
@@ -437,7 +472,9 @@ class SkiboLink extends ChangeNotifier {
         via: kind == PathKind.contact && p != null ? helpers.helperAt(p.ip) : null,
       );
     }
-    if (finder.connecting(id) || links.isConnecting(id) || links.isOnline(id)) return const LinkStatus(LinkPhase.connecting);
+    if (finder.connecting(id) || links.isConnecting(id) || links.isOnline(id)) {
+      return const LinkStatus(LinkPhase.connecting);
+    }
     if (_linking && (finder.resting(id) || !finder.wanted(id))) return const LinkStatus(LinkPhase.resting);
     return LinkStatus(finder.mailWay(id) ? LinkPhase.messagesOnly : LinkPhase.offline, nextTry: next);
   }
@@ -545,8 +582,31 @@ class SkiboLink extends ChangeNotifier {
   }
 
   static const _ours = {
-    'msg', 'ack', 'ring', 'rest', 'stay', 'caps', 'mutual', 'common', 'meet', 'meet-ok', 'meet-no', 'ticket', 'ticket-end', //
-    'lane', 'lane-ok', 'hold', 'held', 'no', 'mail', 'got', 'drive', 'drive-ok', 'path-ping', 'path-pong', 'link-ice', //
+    'msg',
+    'ack',
+    'ring',
+    'rest',
+    'stay',
+    'caps',
+    'mutual',
+    'common',
+    'meet',
+    'meet-ok',
+    'meet-no',
+    'ticket',
+    'ticket-end', //
+    'lane',
+    'lane-ok',
+    'hold',
+    'held',
+    'no',
+    'mail',
+    'got',
+    'drive',
+    'drive-ok',
+    'path-ping',
+    'path-pong',
+    'link-ice', //
     'call-offer', 'call-answer', 'call-ice', 'call-end', 'call-cam',
   };
 
@@ -584,9 +644,8 @@ class SkiboLink extends ChangeNotifier {
     await onData?.call(from, m);
   }
 
-  Future<bool> _onItem(String from, MailItem i) async => i.kind == 'm'
-      ? await onMessage?.call(from, i.id, i.body) ?? false
-      : await _take(from, i.kind, i.body);
+  Future<bool> _onItem(String from, MailItem i) async =>
+      i.kind == 'm' ? await onMessage?.call(from, i.id, i.body) ?? false : await _take(from, i.kind, i.body);
 
   Future<bool> _take(String from, String type, Map<String, dynamic> m) async {
     if (host.peer(from)?.blocked ?? false) return false;

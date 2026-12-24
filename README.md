@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <b>Chats, voice calls and video calls, straight from your phone to theirs.</b><br>
-  No servers. No phone number. No account.
+  <b>Private messages, voice calls and video calls for Android.</b><br>
+  No phone number. No sign-up. Invite only.
 </p>
 
 <p align="center">
@@ -30,19 +30,23 @@
   <img src="site/assets/screens/backup.png" width="200" alt="Backup settings">
 </p>
 
-Most messengers send everything through a company's computers. Skibo doesn't
-have any. Your messages and calls go directly to the person you're talking to,
-encrypted end to end, and your chats are kept on your phone.
+Skibo tries a direct connection between phones first. A mutual contact who
+opts in can help carry encrypted traffic. When a live link is unavailable,
+Skibo can leave sealed messages for later delivery. Your history stays on
+your phone unless you back it up.
+
+**This source tree targets Skibo 1.1.** Both contacts need a compatible build.
+The download button points to the latest published release, which may still be 1.0.x.
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="site/assets/icons/server-off.svg" width="32" alt=""><br><b>No servers</b><br>Nobody, including the makers of Skibo, can store or read your messages.</td>
+    <td width="33%" valign="top"><img src="site/assets/icons/server-off.svg" width="32" alt=""><br><b>End-to-end encrypted</b><br>Skibo has no central messaging server. Only the communicating phones have the keys to read their conversation.</td>
     <td width="33%" valign="top"><img src="site/assets/icons/no-number.svg" width="32" alt=""><br><b>No phone number</b><br>No number, no email, no account. You just pick a name.</td>
     <td width="33%" valign="top"><img src="site/assets/icons/invite.svg" width="32" alt=""><br><b>Invite only</b><br>People can reach you only if you've given them your invite.</td>
   </tr>
 </table>
 
-Android 7.0 or newer · About 16 MB · Free
+Android 7.0 or newer · Free
 
 ## Contents
 
@@ -79,7 +83,7 @@ Android 7.0 or newer · About 16 MB · Free
 
 <img src="site/assets/icons/invite.svg" width="28" align="left" alt="">
 
-Skibo has no directory to search, so you swap invites with people you know.
+There is no public list of names. One person shares an invite to start a new contact. After that Skibo tries to reconnect automatically, even after a move between networks.
 
 - **Share your invite:** tap the QR code icon at the top of **Chats**. Let the
   other person scan the code with their phone's camera, or tap **Share invite
@@ -111,7 +115,7 @@ At the top of a chat, you can see how your phones are connected:
 | --- | --- |
 | **Active now** · Same Wi-Fi, Direct, or Through *a contact* | Your phones are connected. Messages arrive at once, and you can call. A **green dot** on their picture means the same. |
 | **Connecting…** | Skibo is looking for a way. It takes a few seconds, 30 at most. |
-| **Messages only** | There's no way for a call right now, but messages get through. They take a little longer. |
+| **Messages only** | Skibo can try leaving sealed messages. Delivery depends on the recipient picking them up. Calls need a live link. |
 | **Offline** | Their phone can't be reached. Skibo tries again by itself and says when. |
 
 - **Long-press a chat**, or open the **⋮** menu inside it, to view, block or
@@ -220,13 +224,15 @@ over; add a place again to keep backing up.
 - **Connections:**
   - **Network:** which contacts are connected right now, and in what way. Tap
     one to open the chat.
-  - **Help my contacts connect:** when two of your contacts can't connect
-    directly, your phone passes their sealed messages and calls on. It can't
-    read them. It does this only on Wi-Fi, for one call at a time, and not when
-    the battery is low. On unless you turn it off.
-  - **Google Drive mailbox:** lets a message wait in your own Google Drive when
-    the other phone can't be reached (see
-    [below](#if-two-phones-cant-connect)). Off until you turn it on.
+  - **Help my contacts connect** is off by default. If you opt in, your phone
+    may introduce two accepted contacts, hold sealed messages and forward
+    encrypted traffic between them. It can help on Wi-Fi with at least 30%
+    battery or while charging. It forwards one call at a time.
+  - **Google Drive mailbox** is also off by default. After enabling it, connect
+    to each contact once so their phone learns the file link. Anyone with
+    the link can download the encrypted file. The recipient can read it without
+    signing into Google. To use Drive in both directions, enable it on both
+    phones. See [mailbox setup and privacy](docs/google-drive.md).
 
 <br clear="right">
 
@@ -247,43 +253,36 @@ background. It doesn't show a notification while it does this.
 
 ## If two phones can't connect
 
-You don't have to do anything: Skibo tries these ways by itself, the best one
-first.
+Skibo starts by looking nearby and trying saved addresses. It tries direct
+IPv6 and IPv4 where available. When a direct connection fails, a mutual
+contact who has enabled forwarding may be able to help with a live link.
+The app can also leave sealed messages in a public directory, with a helper
+or in the sender’s optional Drive mailbox.
 
-1. **Directly:** over the same Wi-Fi, or over the internet from anywhere, on
-   Wi-Fi or mobile data. This works between most networks.
-2. **Through a contact you both have,** whose phone is on Wi-Fi. Calls work
-   this way too.
-3. **Messages another way,** when neither works: the message waits, sealed, in
-   the public phone book (see [How it works](#how-phones-find-each-other)), on
-   a contact's phone, or in your Google Drive. Their phone picks it up there.
-4. **Again later:** after 1, 2, 4 and 8 minutes, then every 10 minutes, and at
-   once when a phone changes its network or you open the chat.
+An attempt usually lasts about 30 seconds. Foreground retries wait 1, 2, 4,
+then 8 minutes and finally 10 minutes between attempts. Background retries
+can wait 15 minutes. A network change may trigger an earlier attempt.
 
-What you can do to help:
-
-- **Open Skibo on both phones** and wait half a minute.
-- **Use Wi-Fi on one of them.** Two phones that are both on mobile data are
-  the hardest to connect, because many mobile networks block it.
-- **Add a contact you both know.** The more contacts you share, the more often
-  one of their phones can help.
-- **Turn on the Google Drive mailbox** under **You → Connections**, so that
-  messages also wait for someone whose phone is off for a day.
-- **Send a connection link.** In the chat, open the **⋮** menu, choose
-  **Share connection link**, and send it to the other person privately, for
-  example in another messaging app. They open it, or paste it under **Add
-  contact** and tap **Reconnect**. A link works for 10 minutes and can't be
-  used by anyone else. You need this only on networks that block the phone
-  book.
+- Open the chat on both phones and tap **Try now**. If possible, try a
+  different network on one of the phones.
+- A mutual contact can turn on **Help my contacts connect** under **You →
+  Connections**. Both phones need a working path to that contact for a call.
+- If discovery is blocked or the saved addresses are stale, open the chat’s
+  **⋮ → Share connection link**. Send it privately. The other person can
+  open it or paste it under **Add contact** and tap **Reconnect**. The link
+  is for that contact and lasts 10 minutes. It supplies address hints and
+  cannot override a firewall. A new invite is usually unnecessary.
 
 ### How phones find each other
 
-There's no Skibo server that knows where your phone is. Skibo uses a public
-phone book instead: the one that millions of BitTorrent programs around the
-world have kept together for years. Your phone leaves a small sealed note in it
-that says where it is now. Only your contacts know where to look for the note,
-and only they can open it. When your phone changes networks, it writes a new
-note, and the connection is back within seconds.
+Skibo uses local Wi-Fi discovery and the public BitTorrent distributed hash
+table (DHT). Each phone publishes a signed, encrypted contact note. People
+with the necessary invite or contact details can find the note and learn
+the phone’s addresses. Directory nodes see network addresses, lookups,
+encrypted bytes and timing. The app uses public bootstrap hostnames when
+its own address cache is empty or stale. It does not serve the DHT for
+strangers. Directory access currently needs IPv4 connectivity. An already
+known direct IPv6 path can work independently.
 
 The whole method, with figures, is described in
 [docs/skibo-connection-protocol.pdf](docs/skibo-connection-protocol.pdf).
@@ -304,10 +303,10 @@ never passes on your messages or calls.
 <table>
   <tr>
     <td width="50%" valign="top"><img src="site/assets/icons/lock.svg" width="28" alt=""><br><b>End-to-end encrypted.</b> Every message gets a new key. Calls are encrypted too.</td>
-    <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> Contacts, chats and calls stay on your phone, encrypted, plus an encrypted backup only if you turn it on.</td>
+    <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> History and contacts are encrypted on your phone. Delivery may leave temporary encrypted copies elsewhere. Backups are optional.</td>
   </tr>
   <tr>
-    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. So can contacts who help, and the computers of the public phone book, but those never see your name or what's in a note.</td>
+    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. So can contacts who help, and the computers of the public phone book, which can also observe timing and traffic volume.</td>
     <td valign="top"><img src="site/assets/icons/alert.svg" width="28" alt=""><br><b>Not for emergencies.</b> Skibo can't call emergency services.</td>
   </tr>
 </table>
@@ -323,13 +322,11 @@ never passes on your messages or calls.
 
 ## Good to know
 
-- **Your phones don't have to be online at the same moment.** A sent message
-  waits for the other phone, sealed, for about two hours after yours goes
-  offline. In your Google Drive, if you turn the mailbox on, it waits as long
-  as it takes.
-- **Some networks block direct connections** between phones, most often when
-  both are on mobile data. Then a call needs a contact you both have, and
-  messages take a few seconds longer.
+- **Delivery can be delayed.** A directory entry can expire, a helper can go
+  offline and a Drive file can be removed. Check for two ticks to know
+  that the other phone confirmed delivery.
+- **Some networks block every live path.** A call requires a direct path or
+  an available mutual helper. When all message paths fail, the outbox waits.
 - **Both phones need the same version.** Phones with Skibo 1.1 don't connect to
   phones with 1.0, so update both.
 - **Group chats and an iPhone version aren't available yet.**
@@ -344,7 +341,10 @@ never passes on your messages or calls.
 You need Flutter (3.50 or newer) and the Android SDK.
 
 ```sh
-flutter test                       # the tests
+flutter pub get
+flutter analyze
+flutter test
+(cd packages/skibo_link && flutter pub get && flutter analyze && flutter test)
 flutter build apk --release --split-per-abi \
   --target-platform android-arm,android-arm64 \
   --obfuscate --split-debug-info=build/symbols
@@ -355,7 +355,7 @@ trying it out. The screenshots in this README and on the website are drawn from
 the app's own screens with made-up people:
 `flutter test tool/screenshots/screens_test.dart`.
 
-**Releasing** (maintainers): push a tag such as `v1.0.1`. The *Release*
+**Releasing** (maintainers): push a tag such as `v1.1.0`. The *Release*
 workflow runs the tests, builds and signs the APKs, and publishes them on the
 releases page. The *Website* workflow publishes `site/` to GitHub Pages
 whenever it changes.

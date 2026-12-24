@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:skibo_link/core.dart';
 import 'package:skibo_link/src/book.dart';
 import 'package:skibo_link/src/spot.dart';
-import 'package:skibo_link/src/starters.dart';
 
 import 'sim.dart';
 
@@ -20,18 +19,6 @@ int nearer(List<int> to, List<int> a, List<int> b) {
 }
 
 void main() {
-  test('the starter list is whole: ordinary public addresses from many networks', () {
-    final all = Member.unpackAll(kStarters);
-    expect(all.length, greaterThan(100));
-    expect({for (final m in all) m.key}, hasLength(all.length));
-    final corners = <String, int>{};
-    for (final m in all) {
-      final c = m.ip.rawAddress.take(2).join('.');
-      corners[c] = (corners[c] ?? 0) + 1;
-    }
-    expect(corners.values.reduce(max), lessThanOrEqualTo(2));
-  });
-
   late Sim sim;
   Future<Book> phone(int n, LinkTimes t, List<SimMember> knows, {Net? at}) async {
     final d = Door(preferredPort: 0);
@@ -42,6 +29,99 @@ void main() {
     addTearDown(b.stop);
     return b;
   }
+
+  test('a fresh install shares bootstrap lookups and only asks public routers', () async {
+    const t = LinkTimes(0.1);
+    sim = Sim(t)..members(40, gone: 0);
+    final d = Door(preferredPort: 0);
+    sim.add(Host('new', 5, Net.home()), d);
+    await d.open();
+    addTearDown(d.close);
+    final names = <String>[];
+    final b = Book(
+      d,
+      t,
+      resolve: (name) async {
+        names.add(name);
+        if (name == 'dht.libtorrent.org') throw const SocketException('DNS offline');
+        return [InternetAddress.loopbackIPv4, sim.book.values.first.ip];
+      },
+    );
+    addTearDown(b.stop);
+    final results = await Future.wait([b.lookup(randomBytes(20)), b.lookup(randomBytes(20))]);
+    expect(results, everyElement(hasLength(8)));
+    expect(names, hasLength(3));
+    expect(names, everyElement(predicate<String>((s) => InternetAddress.tryParse(s) == null)));
+    expect(sim.dropped, 0);
+    await b.lookup(randomBytes(20));
+    expect(names, hasLength(3));
+  });
+
+  test('blocked bootstrap switches to mail, then recovers after a network change', () async {
+    const t = LinkTimes(0.1);
+    sim = Sim(t)..members(40, gone: 0);
+    final d = Door(preferredPort: 0);
+    sim.add(Host('new', 5, Net.home()), d);
+    await d.open();
+    addTearDown(d.close);
+    var offline = true;
+    final b = Book(d, t, resolve: (_) async => offline ? [] : [sim.book.values.first.ip]);
+    addTearDown(b.stop);
+    expect(await b.lookup(randomBytes(20)), isEmpty);
+    expect(b.works, isFalse);
+    offline = false;
+    b.networkChanged();
+    expect(b.works, isNull);
+    expect(await b.lookup(randomBytes(20)), hasLength(8));
+    expect(b.works, isTrue);
+  });
+
+  test('a full cache of silent members cannot hide fresh bootstrap referrals', () async {
+    const t = LinkTimes(0.1);
+    sim = Sim(t)..members(240, gone: 0);
+    final d = Door(preferredPort: 0);
+    sim.add(Host('returning', 5, Net.home()), d);
+    await d.open();
+    addTearDown(d.close);
+    final stale = sim.book.values.take(200).toList();
+    final live = sim.book.values.skip(200).toList();
+    for (final m in stale) {
+      m.alive = false;
+    }
+    for (final m in live) {
+      m.others = live;
+    }
+    final b = Book(
+      d,
+      t,
+      members: [for (final m in stale) Member(m.id, m.ip, m.port)..good = DateTime(2024)],
+      resolve: (_) async => [live.first.ip],
+    );
+    addTearDown(b.stop);
+    final results = await Future.wait([b.lookup(randomBytes(20)), b.lookup(randomBytes(20))]);
+    expect(results, everyElement(hasLength(8)));
+    expect(b.works, isTrue);
+  });
+
+  test('unsigned, altered or misdirected values cannot advance a writer', () async {
+    const t = LinkTimes(0.2);
+    sim = Sim(t)..members(8, gone: 0);
+    final b = await phone(5, t, sim.book.values.toList());
+    final place = await NotePlace.of(randomBytes(32)), w = Spot(place);
+    await w.ask(b);
+    final value = randomBytes(728);
+    await w.write(b, 7, value);
+    final target = hex(place.target), nodes = sim.book.values.toList();
+    final (key, seq, sig, v) = nodes.first.notes[target]!;
+    nodes[0].notes[target] = (key, seq, randomBytes(64), v);
+    nodes[1].notes[target] = (key, seq, sig, randomBytes(728));
+    nodes[2].notes[target] = (key, 9999999, sig, v);
+    nodes[3].notes[target] = (randomBytes(32), seq, sig, v);
+    final got = await b.ask(w.members, place.target, need: 8);
+    expect(got.where((r) => r.value != null), hasLength(4));
+    expect(got.where((r) => r.seq != null).map((r) => r.seq), everyElement(7));
+    expect((await b.ask(w.members, randomBytes(20))).every((r) => r.value == null), isTrue);
+  });
 
   test('two phones find the same members, though a third is silent and nobody knows everyone', () async {
     const t = LinkTimes(0.2);
@@ -115,7 +195,10 @@ void main() {
       // Longer than anyone waits for an answer, in the middle of the search.
       Timer(t.s(0.12), () => sleep(t.s(1.4)));
       final got = await b.lookup(target);
-      expect({for (final r in got) r.member.port == 6881 ? r.member.ip.address : ''}, {for (final m in by.take(8)) m.ip.address});
+      expect(
+        {for (final r in got) r.member.port == 6881 ? r.member.ip.address : ''},
+        {for (final m in by.take(8)) m.ip.address},
+      );
     }
   });
 }

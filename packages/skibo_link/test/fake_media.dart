@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 abstract final class FakeMedia {
   /// Whether the user lets the app use the microphone and the camera.
   static bool allowed = true;
+  static Future<void>? permission;
 
   /// What was asked for, in order.
   static final asked = <String>[];
@@ -18,6 +19,7 @@ abstract final class FakeMedia {
   static void install() {
     final m = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
     allowed = true;
+    permission = null;
     asked.clear();
     open.clear();
     m.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Method'), (c) async {
@@ -25,6 +27,7 @@ abstract final class FakeMedia {
       asked.add(c.method);
       switch (c.method) {
         case 'getUserMedia':
+          await permission;
           if (!allowed) throw PlatformException(code: 'getUserMedia', message: 'not allowed');
           final n = ++_n, video = (a['constraints'] as Map)['video'] != false;
           open.add('stream $n');

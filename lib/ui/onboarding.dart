@@ -70,7 +70,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      point(Icons.cloud_off_outlined, 'No servers'),
+                      point(Icons.person_outline, 'No sign-up'),
                       point(Icons.phonelink_lock_outlined, 'No number'),
                       point(Icons.group_outlined, 'Invite only'),
                     ],

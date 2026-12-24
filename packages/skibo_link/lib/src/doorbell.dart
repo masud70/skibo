@@ -71,10 +71,11 @@ class RingAssembler {
 
   /// Returns a verified ring once all its chunks are in, else null.
   Future<Ring?> add(Uint8List chunk) async {
-    if (chunk.length < 11) return null;
+    if (chunk.length < 11 || chunk.length > _chunk + 10) return null;
     final mid = hex(chunk.sublist(0, 8));
     final i = chunk[8], n = chunk[9];
     if (n == 0 || i >= n || n > 16 || _done.contains(mid)) return null;
+    if (_parts.length >= 128 && !_parts.containsKey(mid)) _parts.remove(_parts.keys.first);
     final parts = _parts[mid] ??= {};
     parts[i] = chunk.sublist(10);
     if (parts.length < n) return null;
@@ -89,6 +90,7 @@ class RingAssembler {
       final body = inner.sublist(96);
       if (!await Crypto.verify(from, concat([myEd, body]), sig)) return null;
       final msg = jsonDecode(utf8.decode(inflate(body))) as Map<String, dynamic>;
+      if (msg['t'] is! String) return null;
       final ts = DateTime.fromMillisecondsSinceEpoch(msg['ts'] as int);
       if (DateTime.now().difference(ts).abs() > ringMaxAge) return null;
       return Ring(from, msg);

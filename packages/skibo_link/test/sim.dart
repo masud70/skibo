@@ -253,7 +253,7 @@ class SimMember {
   final int port;
   final Uint8List _secret = randomBytes(8);
   List<SimMember> others = const [];
-  bool alive = true, cas = true;
+  bool alive = true, cas = true, omitUnchanged = false;
   final notes = <String, (Uint8List k, int seq, Uint8List sig, Uint8List v)>{};
   int puts = 0, gets = 0;
   static final _checked = <String>{};
@@ -276,6 +276,7 @@ class SimMember {
     switch (ascii(m['q']!)) {
       case 'ping':
         break;
+      case 'find_node':
       case 'get':
         gets++;
         final target = a['target'] as Uint8List, note = notes[hex(target)], known = a['seq'];
@@ -285,7 +286,7 @@ class SimMember {
         ]);
         r['token'] = _token(from);
         if (note != null) {
-          r['seq'] = note.$2;
+          if (!omitUnchanged || known != note.$2) r['seq'] = note.$2;
           if (known is! int || note.$2 > known) {
             r
               ..['k'] = note.$1

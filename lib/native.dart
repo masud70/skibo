@@ -239,7 +239,18 @@ class Native {
   Future<Uint8List?> backupOpen() => _invoke<Uint8List>('backupOpen');
 
   /// Replaces the backup file. Null when written, else "gone" or "failed".
-  Future<String?> backupWrite(String uri, Uint8List data) => _invoke<String>('backupWrite', {'uri': uri, 'data': data});
+  Future<String?> backupWrite(String uri, Uint8List data) async {
+    // Null is the platform's success reply. A missing or failed channel
+    // must never count as a completed backup.
+    if (data.length > 256 * 1024 * 1024) return 'failed';
+    try {
+      return await _ch.invokeMethod<String>('backupWrite', {'uri': uri, 'data': data});
+    } on MissingPluginException {
+      return 'failed';
+    } on PlatformException {
+      return 'failed';
+    }
+  }
 
   Future<void> backupForget(String uri) => _invoke('backupForget', uri);
 

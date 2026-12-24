@@ -42,7 +42,7 @@ class Wire {
   /// Logs every question, for running a home device.
   bool verbose = false;
 
-  final _asked = <String, Completer<Map<String, dynamic>?>>{};
+  final _asked = <String, (InternetAddress, int, Completer<Map<String, dynamic>?>)>{};
   final _mine = <String, _Listen>{};
   Timer? _tick;
   bool _stopped = true;
@@ -79,7 +79,7 @@ class Wire {
   }
 
   void _forget() {
-    for (final c in _asked.values) {
+    for (final (_, _, c) in _asked.values) {
       c.complete(null);
     }
     _asked.clear();
@@ -94,7 +94,8 @@ class Wire {
   Future<Map<String, dynamic>?> _ask(String addr, String what, [Map<String, Object> a = const {}]) {
     final to = parseAddr(addr);
     if (_stopped || to == null) return Future.value();
-    final id = newId(6), c = _asked[id] = Completer<Map<String, dynamic>?>();
+    final id = newId(8), c = Completer<Map<String, dynamic>?>();
+    _asked[id] = (to.$1, to.$2, c);
     _send(to.$1, to.$2, {'y': 'q', 't': id, 'q': what, 'a': a});
     return c.future.timeout(
       t.s(2),
@@ -118,13 +119,14 @@ class Wire {
     if (m['y'] == 'q') return _question(m, from, port);
     final r = m['r'];
     if (r is! Map<String, dynamic>) return;
-    final c = _asked.remove(m['t']);
-    if (c == null) return;
+    final waiting = _asked[m['t']];
+    if (m['y'] != 'r' || waiting == null || waiting.$1 != from || waiting.$2 != port) return;
+    _asked.remove(m['t']);
     final me = r['you'] is String ? parseAddr(r['you'] as String) : null;
     if (me != null && me.$2 > 0 && me.$2 < 65536 && !Door.isTicket(from) && !Door.isTicket(me.$1)) {
       onSeenAs?.call(from, me.$1, me.$2);
     }
-    c.complete(r);
+    waiting.$3.complete(r);
   }
 
   void _question(Map<String, dynamic> m, InternetAddress from, int port) {
@@ -151,12 +153,20 @@ class Wire {
           ..remove(addr)
           ..[addr] = DateTime.now().add(t.s(90));
         if (all.length > _maxPhones) all.remove(all.keys.first);
-        r = {'ids': [...?_kept[k]?.keys]};
+        r = {
+          'ids': [...?_kept[k]?.keys],
+        };
       case 'get' when keeps && k is String:
         final ring = _kept[k]?[id];
         if (ring != null) r = {'d': b64(ring.$1)};
     }
-    if (r != null) _send(from, port, {'y': 'r', 't': m['t'] as String, 'r': {...r, 'you': addr}});
+    if (r != null) {
+      _send(from, port, {
+        'y': 'r',
+        't': m['t'] as String,
+        'r': {...r, 'you': addr},
+      });
+    }
   }
 
   /// A ring arrived. False if it is not for me.

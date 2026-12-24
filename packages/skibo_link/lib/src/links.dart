@@ -30,7 +30,7 @@ class _Conn {
   final bool outgoing;
   RTCPeerConnection? pc;
   RTCDataChannel? dc;
-  Timer? timer, retry, lateIce, probe, doubt;
+  Timer? timer, retry, lateIce, probe, doubt, idle;
   String? probeId;
   DateTime? asked; // when the number went out
   bool open = false;
@@ -451,12 +451,22 @@ class Links {
     onChange?.call(id);
   }
 
+  // A quiet data channel can silently stop carrying packets without ICE
+  // reporting a disconnect. Require a fresh round trip after five idle
+  // seconds. Incoming traffic cannot extend an outstanding probe deadline.
+  void _watchIdle(String id, _Conn c) {
+    c.idle?.cancel();
+    if (_conns[id] != c || !isOnline(id) || c.probe != null) return;
+    c.idle = Timer(t.s(5), () => checkNow(id));
+  }
+
   /// A channel can still report "open" long after its path vanished. Give
   /// ICE a chance to move, but require a round trip on this very channel. A
   /// delayed offer cannot displace a working link.
   void _check(String id, _Conn c, {num wait = 4}) {
     // They already have a new link ready: they do not wait for this one.
     if (c.probe != null && c.replacement == null && wait >= 4) return;
+    c.idle?.cancel();
     c.probe?.cancel();
     c.probeId ??= newId(8);
     c.asked ??= DateTime.now();
@@ -497,7 +507,7 @@ class Links {
   }
 
   void _drop(String id, _Conn conn) {
-    for (final x in [conn.timer, conn.retry, conn.lateIce, conn.probe, conn.doubt]) {
+    for (final x in [conn.timer, conn.retry, conn.lateIce, conn.probe, conn.doubt, conn.idle]) {
       x?.cancel();
     }
     _retire(id, conn.sid);
@@ -549,6 +559,7 @@ class Links {
     } catch (_) {
       return;
     }
+    if (m['k'] != 'path-pong') _watchIdle(id, c);
     switch (m['k']) {
       case 'path-ping':
         final number = m['id'];
@@ -568,6 +579,7 @@ class Links {
         if (stale != null) _retire(id, stale.$1);
         c.replacement = null;
         if (!isOnline(id)) _up(id, c);
+        _watchIdle(id, c);
       case 'link-ice':
         final line = m['c'];
         if (line is String && line.startsWith('candidate:')) await _addCandidates(c, [line]);

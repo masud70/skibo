@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -33,7 +32,6 @@ class _InviteScreenState extends State<InviteScreen> {
         builder: (context, snap) {
           final link = snap.data;
           if (link == null) return const Center(child: CircularProgressIndicator());
-          if (!kReleaseMode) debugPrint('skibo invite: $link');
           return ListView(padding: const EdgeInsets.all(24), children: [
             Center(
               child: Container(
@@ -57,7 +55,7 @@ class _InviteScreenState extends State<InviteScreen> {
             FilledButton.icon(
               icon: const Icon(Icons.ios_share),
               label: const Text('Share invite link'),
-              onPressed: () => app.native.share('Add me on Skibo, the messenger with no servers:\n$link'),
+              onPressed: () => app.native.share('Here’s my private invite to Skibo.\n$link'),
             ),
             const SizedBox(height: 10),
             OutlinedButton.icon(

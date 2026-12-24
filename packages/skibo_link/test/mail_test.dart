@@ -115,7 +115,11 @@ void main() {
       'none': null,
       'a': [id, 'hello', 'Größe', '', 'a-b_c'],
       'm': [
-        [id, 'm', {'c': sealed, 'n': 0}],
+        [
+          id,
+          'm',
+          {'c': sealed, 'n': 0},
+        ],
       ],
     };
     final p = pack(v);
@@ -148,6 +152,80 @@ void main() {
     expect(s.ports, [6401, 6402, 6403, 6404, 6405]);
     expect(Whereabouts(v4: me, ports: s.ports, strict: true).groups, [100]);
     expect(Whereabouts(v4: me, ports: const [6400, 7000, 8000], strict: true).groups, isEmpty);
+  });
+
+  test('sparse reports preserve strict classification but expire old port hints', () async {
+    final s = SeenAs(const LinkTimes(0.001)), me = InternetAddress('81.2.0.9');
+    InternetAddress by(int i) => InternetAddress('51.15.0.$i');
+    for (var i = 1; i <= 5; i++) {
+      s.add(by(i), me, 6400 + i);
+    }
+    expect(s.strict, isTrue);
+    await ms(210);
+    s.add(by(1), me, 6490);
+    expect(s.strict, isTrue);
+    expect(s.ports, isEmpty);
+    s.clear();
+    expect(s.ip, isNull);
+  });
+
+  test('one noisy observer cannot change the published address or NAT type', () {
+    final s = SeenAs(t), me = InternetAddress('81.2.0.9');
+    InternetAddress by(int i) => InternetAddress('51.15.0.$i');
+    for (var i = 1; i <= 5; i++) {
+      s.add(by(i), me, kPort);
+    }
+    for (var i = 0; i < 120; i++) {
+      s.add(by(6), InternetAddress('81.2.0.8'), kPort + i);
+    }
+    expect(s.ip, me);
+    expect(s.strict, isFalse);
+    s.add(by(6), me, kPort + 1);
+    expect(s.strict, isFalse);
+    expect(s.ports, [kPort]);
+    s.clear();
+    expect(s.ip, isNull);
+  });
+
+  test('missing conditional sequence and one lost replica cause no new writes', () async {
+    final a = await phone('Anna');
+    await a.bell.publish();
+    int writes() => sim.book.values.fold(0, (n, m) => n + m.puts);
+    final before = writes();
+    for (final m in sim.book.values) {
+      m.omitUnchanged = true;
+    }
+    sim.book.values.firstWhere((m) => m.notes.isNotEmpty).notes.clear();
+    for (var i = 0; i < 5; i++) {
+      await a.bell.look();
+    }
+    await ms(200);
+    expect(writes(), before);
+  });
+
+  test('a ringer leaves old lines removed by the owner out of a new note', () async {
+    final a = await phone('Anna'), b = await phone('Ben'), c = await phone('Cleo');
+    await friends([a, b, c]);
+    await a.bell.publish();
+    final secret = a.host.me.bell;
+    final box = await NoteBox.of(secret, NoteBox.dayOf(secret, DateTime.now()));
+    final target = hex(box.place.target);
+    final holders = sim.book.values.where((m) => m.notes.containsKey(target)).toList();
+    await c.bell.ring(c.host.people[a.host.id]!, Line(Line.meet, Phone.now, c.here()));
+    await ms(250);
+    final stale = holders.first.notes[target]!;
+    await a.bell.look();
+    await ms(6200);
+    await a.bell.publish();
+    // One replica is still showing the consumed line. The others have
+    // the owner's sweep. A different contact must use the newest version.
+    holders.first.notes[target] = stale;
+    final anna = b.host.people[a.host.id]!;
+    await b.bell.read(anna);
+    expect(await b.bell.ring(anna, Line(Line.meet, Phone.now, b.here())), isTrue);
+    await ms(300);
+    final latest = holders.map((m) => m.notes[target]!).reduce((x, y) => x.$2 > y.$2 ? x : y);
+    expect((await box.open(latest.$4, latest.$2))!.used, hasLength(1));
   });
 
   test('a phone writes where it is; its contacts read it', () async {
@@ -274,9 +352,7 @@ void main() {
       Uint8List bell;
       do {
         bell = randomBytes(32);
-      } while (justBefore
-          ? NoteBox.intoDay(bell, now) < 86400 - 1800
-          : NoteBox.intoDay(bell, now) > 1800);
+      } while (justBefore ? NoteBox.intoDay(bell, now) < 86400 - 1800 : NoteBox.intoDay(bell, now) > 1800);
       final me = a.host.me;
       a.host.me = LinkIdentity(edSeed: me.edSeed, ed: me.ed, xSeed: me.xSeed, x: me.x, bell: bell);
       await friends([a, b]);
@@ -371,7 +447,10 @@ void main() {
       await from.pairs.prepare();
       a.newLines.clear();
       await a.bell.publish();
-      expect(await from.bell.ring(from.host.people[a.host.id]!, Line(Line.meet, Phone.now, from.here()), token: token), isTrue);
+      expect(
+        await from.bell.ring(from.host.people[a.host.id]!, Line(Line.meet, Phone.now, from.here()), token: token),
+        isTrue,
+      );
       await from.mail.add(a.host.id, MailItem('hello', {'n': 'Ben'}, kind: 'hello'));
       await from.mail.leave(a.host.id);
       await until(() => from.sent.contains('hello'), what: 'the page');

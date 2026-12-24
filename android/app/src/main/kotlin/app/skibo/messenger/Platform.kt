@@ -384,7 +384,15 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 Thread {
                     val bytes = try {
                         context.contentResolver.openInputStream(uri)?.use { input ->
-                            if (input.available() > MAX_BACKUP) null else input.readBytes().takeIf { it.size <= MAX_BACKUP }
+                            val bytes = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                if (bytes.size() + n > MAX_BACKUP) return@use null
+                                bytes.write(buffer, 0, n)
+                            }
+                            bytes.toByteArray()
                         }
                     } catch (_: Exception) {
                         null
@@ -428,6 +436,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
      * Skibo look whether the file is still there, to tell "gone" from "failed".
      */
     private fun writeDocument(uri: Uri, data: ByteArray): String? {
+        if (data.size > MAX_BACKUP) return "failed"
         for (mode in arrayOf("wt", "w")) {
             try {
                 val out = context.contentResolver.openOutputStream(uri, mode) ?: continue
@@ -634,7 +643,11 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 }
 
                 override fun onLost(network: Network) {
-                    if (network == current) current = null
+                    if (network == current) {
+                        current = null
+                        route = null
+                        invoke("network")
+                    }
                 }
             })
         } catch (_: Exception) {

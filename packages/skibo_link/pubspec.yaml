@@ -1,5 +1,5 @@
 name: skibo_link
-description: "Skibo's connection protocol: direct links, messages, data and calls between phones, without servers"
+description: "Skibo's connection protocol: direct links, messages, data and calls between phones without a central messaging server"
 publish_to: 'none'
 version: 2.0.0
 

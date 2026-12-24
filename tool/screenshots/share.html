@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Skibo • Android share preview</title>
+  <link rel="stylesheet" href="../../site/style.css">
+  <style>
+    body { width:1200px; height:630px; overflow:hidden; position:relative;
+      margin:0; background:var(--navy); font-family:system-ui,sans-serif; }
+    .title { display:flex; gap:16px; align-items:center; margin-bottom:54px; }
+    .title img:first-child { border-radius:14px; }
+    article { position:absolute; left:68px; top:62px; z-index:1; }
+    article h1 { font-size:76px; line-height:1.04; letter-spacing:-3px; margin:0; font-weight:760; }
+    article p { margin:29px 0 38px; font-size:26px; line-height:1.4; color:#b9c9df; }
+    article b { border-radius:24px; color:var(--navy); background:var(--sky); display:inline-block;
+      font-size:20px; padding:9px 24px; }
+    aside { position:absolute; top:26px; left:637px; border-radius:50%; height:706px; width:706px;
+      background:linear-gradient(145deg,#8ad8ff 10%,#2970bd 90%); }
+    aside img { position:absolute; width:310px; border:7px solid #081129; border-radius:38px;
+      box-shadow:0 20px 46px #07122780; }
+    aside img:first-child { left:-21px; top:134px; }
+    aside img:last-child { left:207px; top:54px; }
+  </style>
+</head>
+<body>
+  <article>
+    <div class="title">
+      <img src="../../site/assets/icon.svg" alt="" width="59" height="59">
+      <img src="../../site/assets/logo-wordmark.svg" alt="Skibo" width="142">
+    </div>
+    <h1>Private chats.<br><span class="sky">By invitation.</span></h1>
+    <p>End-to-end encrypted messages,<br>voice calls and video calls.</p>
+    <b>Free for Android</b>
+  </article>
+  <aside>
+    <img src="../../site/assets/screens/chats.png" alt="Chats">
+    <img src="../../site/assets/screens/chat.png" alt="A conversation with a contact">
+  </aside>
+</body>
+</html>

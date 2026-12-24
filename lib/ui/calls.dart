@@ -115,7 +115,7 @@ class _NoCalls extends StatelessWidget {
           const SizedBox(height: 16),
           Text('No calls yet', style: t.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
-          Text('Open a chat and tap the phone or camera to call. Calls go straight to the other phone.',
+          Text('Open a chat and tap the phone or camera to call. Calls need a live connection.',
               textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
         ]),
       ),

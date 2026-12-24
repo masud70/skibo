@@ -28,6 +28,7 @@ android {
         // Override with -PskiboAppId=... (or ORG_GRADLE_PROJECT_skiboAppId) to install
         // a second copy side by side, e.g. to test two "phones" on one device.
         applicationId = (project.findProperty("skiboAppId") as String?) ?: "app.skibo.messenger"
+        manifestPlaceholders["skiboLabel"] = if (applicationId == "app.skibo.messenger") "Skibo" else "Skibo Test"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24

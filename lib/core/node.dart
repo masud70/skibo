@@ -14,8 +14,8 @@ export 'models.dart';
 
 /// The Skibo engine: who I am, my contacts, and what we write to each other,
 /// kept encrypted on this phone. Getting it to the other phone is [link]'s
-/// part, which needs no server either: only the two phones, a contact's
-/// phone in between, or a public phone book.
+/// part. Routes include a direct link, a willing mutual contact, the
+/// public directory and an optional Drive mailbox.
 class SkiboNode implements LinkHost {
   final Store store;
   final Vault vault;

@@ -20,6 +20,7 @@ class _Spot extends Spot {
   /// same moment, and each reached a part of the members.
   List<Note> others = [];
   int silent = 0;
+  DateTime? checked;
 
   /// My own place: what I last wrote as my part.
   Uint8List? written;
@@ -61,6 +62,7 @@ class Bell {
 
   /// Members of the book known to keep my note, on the last try.
   int copies = 0;
+  String? publishedStamp;
 
   Bell({required this.host, required this.pairs, required this.book, required this.t, required this.here});
 
@@ -107,7 +109,10 @@ class Bell {
   /// Keeps the newest note in these answers, and what else there is.
   Future<void> _take(_Spot s, List<BookReply> got) async {
     // Members that are behind may have a line that nobody else has.
-    final behind = [for (final r in got) if (r.value == null && r.seq != null && r.seq! < s.seq) r.member];
+    final behind = [
+      for (final r in got)
+        if (r.value == null && r.seq != null && r.seq! < s.seq) r.member,
+    ];
     if (behind.isNotEmpty) {
       got = [...got, ...await book.ask(behind, s.place.target, need: behind.length)];
     }
@@ -153,11 +158,13 @@ class Bell {
   /// Writes what [change] makes of the note. If a member refuses, or many
   /// are silent, someone else may have written a moment before: then once
   /// more, with their lines in it.
-  Future<int> _change(_Spot s, Note Function(Note n) change) async {
-    final n = s.writable(t).length, took = await _write(s, change(_merged(s)));
+  Future<int> _change(_Spot s, Note Function(Note n) change, {bool owner = false}) async {
+    // Only the owner can tell which older lines have already been consumed.
+    Note base() => owner ? _merged(s) : s.note ?? Note.empty();
+    final n = s.writable(t).length, took = await _write(s, change(base()));
     if ((took >= min(5, n) && !s.refused) || _stopped) return took;
     await _ask(s, all: true);
-    return max(took, await _write(s, change(_merged(s))));
+    return max(took, await _write(s, change(base())));
   }
 
   // ---------------------------------------------------------------- my note
@@ -178,10 +185,8 @@ class Bell {
   Future<bool>? _publishing;
   bool _again = false;
 
-  /// Writes down where this phone is now, for the reason [why] (it is for the
-  /// log). True if members took it.
-  Future<bool> publish([String why = 'asked to']) {
-    log?.call('to write down where I am: $why');
+  /// Writes down where this phone is now. True if members took it.
+  Future<bool> publish() {
     final running = _publishing;
     if (running != null) {
       _again = true;
@@ -211,14 +216,15 @@ class Bell {
       await _absorb(s);
       // Only now is it known how the network sees this phone.
       _counter = max(_counter + 1, _now);
-      final own = await OwnPart(_counter, _now, current ? here() : const Whereabouts()).seal(me.edSeed, day);
-      s.written = own;
-      final took = await _change(s, (n) => _swept(n.withOwn(own)));
+      final at = current ? here() : const Whereabouts();
+      final own = await OwnPart(_counter, _now, at).seal(me.edSeed, day);
+      final took = await _change(s, (n) => _swept(n.withOwn(own)), owner: true);
+      if (took > 0) s.written = own;
       await _absorb(s);
       if (current && day == NoteBox.dayOf(bell, DateTime.now())) {
-        log?.call('wrote down where I am: $took members have it');
         copies = took;
         if (took > 0) {
+          publishedStamp = at.stamp;
           published = DateTime.now();
           ok = true;
         }
@@ -262,9 +268,22 @@ class Bell {
         } else {
           s.silent = 0;
           // Those that had it forgot it: write it again.
-          final had = [for (final r in got) if (s.keepers.length < 2 || s.keepers.contains(r.member)) r];
-          if (current && published != null && before >= 0 && had.isNotEmpty && had.every((r) => r.seq == null)) {
-            unawaited(publish('they forgot it'));
+          if (current &&
+              s.written != null &&
+              before >= 0 &&
+              _publishing == null &&
+              got.any((r) => r.seq == null && s.keepers.contains(r.member)) &&
+              !t.within(s.checked, 60)) {
+            // A conditional GET can omit even the sequence number for an
+            // unchanged item. Count authenticated full replies before repair.
+            s.checked = DateTime.now();
+            final all = await book.ask(s.members, s.place.target, need: s.members.length);
+            s.heard(all);
+            await _take(s, all);
+            final stored = all.where((r) => r.value != null).map((r) => r.member).toSet();
+            if (all.isNotEmpty && stored.length < 4 && !_stopped && _publishing == null) {
+              unawaited(publish());
+            }
           }
         }
       }
@@ -272,8 +291,8 @@ class Bell {
       // A contact wrote at the same moment as I did and put back what I had
       // there before.
       final mine = s.written, there = s.note?.own;
-      if (current && mine != null && there != null && !bytesEqual(mine, there)) {
-        unawaited(publish('something older was put back'));
+      if (current && _publishing == null && mine != null && there != null && !bytesEqual(mine, there)) {
+        unawaited(publish());
       }
     }
   }
@@ -392,7 +411,11 @@ class Bell {
       if (over()) return;
       // Whoever did not take my line may hold another one; the others only
       // say so if there is something newer.
-      final mine = s.keepers.toSet(), rest = [for (final m in s.members) if (!mine.contains(m)) m];
+      final mine = s.keepers.toSet(),
+          rest = [
+            for (final m in s.members)
+              if (!mine.contains(m)) m,
+          ];
       final got = await Future.wait([
         book.ask(mine.toList(), s.place.target, seq: s.seq),
         if (rest.isNotEmpty) book.ask(rest, s.place.target, need: rest.length),
@@ -401,10 +424,11 @@ class Bell {
         s.heard(g);
         await _take(s, g);
       }
-      final n = _merged(s);
-      if (over() || (n.has(slot) && s.others.isEmpty)) return;
-      log?.call('someone wrote at the same moment; putting both together');
-      await _write(s, n.has(slot) ? n : n.withLine(slot));
+      final n = s.note;
+      if (over() || n == null || n.has(slot)) return;
+      // A concurrent writer displaced our line. Restore this line alone,
+      // preserving the latest owner section and its other lines.
+      await _write(s, n.withLine(slot, instead: _longLine[id]));
     }
   }
 }

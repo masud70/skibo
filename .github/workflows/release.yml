@@ -54,8 +54,17 @@ jobs:
 
       - run: flutter pub get
 
+      - name: Check the connection protocol
+        working-directory: packages/skibo_link
+        run: |
+          flutter pub get
+          flutter analyze --no-pub
+          flutter test --no-pub
+
+      - run: flutter analyze --no-pub
+
       - name: Tests
-        run: flutter test
+        run: flutter test --no-pub
 
       - name: Release key
         env:
@@ -92,6 +101,7 @@ jobs:
             echo "For an older 32-bit phone, use **skibo-arm32.apk**."
             echo
             echo "Already have Skibo? This version installs over it and keeps your chats."
+            echo "Upgrade both phones. The connection protocol in 1.1 is incompatible with 1.0.x."
             echo
             echo "## SHA-256"
             echo

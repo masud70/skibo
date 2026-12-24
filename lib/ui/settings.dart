@@ -10,7 +10,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.0.1';
+const kVersion = '1.1.0';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -140,8 +140,8 @@ class SettingsScreen extends StatelessWidget {
               secondary: const Icon(Icons.volunteer_activism_outlined),
               title: const Text('Help my contacts connect'),
               subtitle: const Text(
-                'When two of your contacts can’t connect directly, your phone passes their sealed packets on. '
-                'Only on Wi-Fi, and not when the battery is low.',
+                'Forward encrypted chats and calls and hold sealed messages for mutual contacts. '
+                'Uses Wi-Fi and battery. Pauses below 30% unless charging.',
               ),
               value: app.prefs.helpContacts,
               onChanged: app.setHelpContacts,
@@ -158,7 +158,7 @@ class SettingsScreen extends StatelessWidget {
                               : app.prefs.mailboxLeft
                               ? 'Off. Its files are removed as soon as Google can be reached.'
                               : 'When a contact can’t be reached, your message waits sealed in your own Google Drive. '
-                                    'Their phone picks it up there.'),
+                                    'Connect once after switching this on to share the mailbox link.'),
                 style: !app.mailboxBusy && _mailboxProblem != null ? TextStyle(color: cs.error) : null,
               ),
               value: app.prefs.mailbox && app.mailboxTrouble != DriveTrouble.signIn,

@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skibo · Messages and calls, phone to phone</title>
-  <meta name="description" content="Skibo is a free messenger for Android. Chats, voice and video calls go straight from your phone to theirs, end-to-end encrypted. No servers, no phone number, no account.">
+  <meta name="description" content="Skibo is a free messenger for Android. End-to-end encrypted messages and calls, with no phone number or sign-up.">
   <meta name="theme-color" content="#0B1530">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/icon-512.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Skibo · Messages and calls, phone to phone">
-  <meta property="og:description" content="Chats and calls that go straight from your phone to theirs. No servers, no phone number, no account. Free for Android.">
+  <meta property="og:description" content="Private chats and calls by invitation. Free for Android. No phone number required.">
   <meta property="og:url" content="https://masud70.github.io/skibo/">
   <meta property="og:image" content="https://masud70.github.io/skibo/assets/social-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Skibo: No server in between. Private chats and calls, straight from your phone to theirs.">
+  <meta property="og:image:alt" content="Skibo for Android. Encrypted messages and calls.">
   <meta name="twitter:image" content="https://masud70.github.io/skibo/assets/social-card.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="style.css">
@@ -73,8 +73,8 @@
       <div class="wrap hero-grid">
         <div class="hero-text">
           <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Free messenger for Android</p>
-          <h1>Talk phone to phone.<br><span class="sky">Nothing in between.</span></h1>
-          <p class="lede">Messages, voice calls and video calls that travel straight from your phone to theirs, encrypted end to end. No servers. No phone number. No account.</p>
+          <h1>Talk phone to phone.<br><span class="sky">By invitation.</span></h1>
+          <p class="lede">Send messages and make voice and video calls with end-to-end encryption. Pick a name, share an invite and start talking.</p>
           <div class="cta">
             <a class="btn primary" href="#download">
               <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>Download for Android
@@ -84,7 +84,7 @@
           <ul class="facts">
             <li>Version __VERSION__</li>
             <li>Android 7 or newer</li>
-            <li>About 16 MB</li>
+            <li>Voice and video</li>
           </ul>
         </div>
         <div class="hero-art" aria-hidden="true">
@@ -92,7 +92,7 @@
           <figure class="phone back"><img src="assets/screens/chats.png" alt="" width="784" height="1700"></figure>
           <figure class="phone front"><img src="assets/screens/chat.png" alt="" width="784" height="1700"></figure>
           <div class="chip chip-a"><svg class="ic"><use href="#i-lock"/></svg>End-to-end encrypted</div>
-          <div class="chip chip-b"><svg class="ic"><use href="#i-server-off"/></svg>No server</div>
+          <div class="chip chip-b"><svg class="ic"><use href="#i-server-off"/></svg>No sign-up</div>
         </div>
       </div>
     </section>
@@ -104,8 +104,8 @@
         <ul class="not-grid">
           <li>
             <svg class="ic big" aria-hidden="true"><use href="#i-server-off"/></svg>
-            <h3>No servers</h3>
-            <p>There's no company computer in the middle. Nobody, including us, can store or read what you send.</p>
+            <h3>No central server</h3>
+            <p>Skibo tries a direct link first. There’s no central Skibo messaging server.</p>
           </li>
           <li>
             <svg class="ic big" aria-hidden="true"><use href="#i-hash-off"/></svg>
@@ -115,7 +115,7 @@
           <li>
             <svg class="ic big" aria-hidden="true"><use href="#i-qr"/></svg>
             <h3>Invite only</h3>
-            <p>People reach you only with your invite code. No directory, no strangers, no spam.</p>
+            <p>Share your invite privately. There’s no public list of names or phone numbers.</p>
           </li>
         </ul>
       </div>
@@ -126,7 +126,7 @@
       <div class="wrap">
         <p class="kicker">Everything you need</p>
         <h2>A messenger that feels familiar</h2>
-        <p class="section-lede">All the everyday things, built so that your words, voice and photos never pass through anyone else's hands.</p>
+        <p class="section-lede">Your chats stay encrypted, even when a mutual contact helps your phones connect.</p>
         <div class="feature-grid">
           <article class="feature">
             <svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg>
@@ -136,7 +136,7 @@
           <article class="feature">
             <svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg>
             <h3>Voice calls</h3>
-            <p>Clear calls over a direct, encrypted link, with Skibo's own ringtone, even on a locked phone.</p>
+            <p>Make voice and video calls over a live, encrypted link. Check the route at the top of your chat.</p>
           </article>
           <article class="feature">
             <svg class="ic" aria-hidden="true"><use href="#i-video"/></svg>
@@ -168,14 +168,14 @@
         <div>
           <p class="kicker">How it works</p>
           <h2>Phones that find each other</h2>
-          <p class="section-lede">Skibo phones form their own small network. They help each other find the right phone, then step aside: the conversation itself goes directly between you and the person you're talking to.</p>
+          <p class="section-lede">Skibo tries nearby Wi-Fi and saved addresses. Phones can also find each other using encrypted notes in the public BitTorrent directory. A mutual contact can opt in to forward encrypted traffic when a direct link fails.</p>
           <ol class="steps">
             <li><span>1</span><div><h3>Install and pick a name</h3><p>No sign-up. Your identity is a key made on your phone.</p></div></li>
             <li><span>2</span><div><h3>Swap invites</h3><p>Show your QR code or send your invite link to people you know.</p></div></li>
-            <li><span>3</span><div><h3>Talk directly</h3><p>Messages and calls go phone to phone, encrypted with keys only your two phones hold.</p></div></li>
+            <li><span>3</span><div><h3>Check the connection</h3><p>Active now means you can call. Messages only means Skibo can try leaving encrypted messages for later.</p></div></li>
           </ol>
         </div>
-        <figure class="diagram" aria-label="Two phones connected directly; other Skibo phones only help them find each other.">
+        <figure class="diagram" aria-label="Two phones try a direct link first. An opted-in mutual contact can also help.">
           <svg viewBox="0 0 440 360" role="img" aria-hidden="true">
             <defs>
               <linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="118" y1="0" x2="322" y2="0"><stop offset="0" stop-color="#7FD4FF"/><stop offset="1" stop-color="#FF5F40"/></linearGradient>
@@ -190,7 +190,7 @@
             <g class="device" transform="translate(322 196)"><rect width="62" height="112" rx="12"/><rect class="screen" x="6" y="10" width="50" height="86" rx="5"/></g>
             <g class="lock" transform="translate(205 236)"><rect x="0" y="12" width="30" height="22" rx="5"/><path d="M6 12V8a9 9 0 0 1 18 0v4" fill="none"/></g>
             <text x="220" y="345" text-anchor="middle">direct, end-to-end encrypted</text>
-            <text x="220" y="150" text-anchor="middle" class="muted">other Skibo phones help them meet</text>
+            <text x="220" y="150" text-anchor="middle" class="muted">a mutual contact can help</text>
           </svg>
         </figure>
       </div>
@@ -204,12 +204,12 @@
       </div>
       <div class="gallery" tabindex="0" aria-label="Screenshots, scroll sideways">
         <figure><div class="phone"><img loading="lazy" src="assets/screens/chats.png" alt="The Chats tab with a list of conversations" width="784" height="1700"></div><figcaption>Your chats</figcaption></figure>
-        <figure><div class="phone"><img loading="lazy" src="assets/screens/chat.png" alt="A conversation about Skibo having no server" width="784" height="1700"></div><figcaption>Straight to their phone</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/chat.png" alt="A private chat in Skibo" width="784" height="1700"></div><figcaption>Private messages</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/call.jpg" alt="A voice call on a direct connection" width="784" height="1700"></div><figcaption>Direct calls</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/strands.png" alt="Strands from contacts, for 24 hours" width="784" height="1700"></div><figcaption>Strands for 24 hours</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/backup.png" alt="Storage and backup: saved on this phone, backed up to Google Drive and a memory card" width="784" height="1700"></div><figcaption>Backup where you choose</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/chats-clear-sky.png" alt="The Chats tab in the light Clear sky look" width="784" height="1700"></div><figcaption>Clear sky look</figcaption></figure>
-        <figure><div class="phone"><img loading="lazy" src="assets/screens/welcome.png" alt="The first screen: no servers, no number, invite only" width="784" height="1700"></div><figcaption>Start with just a name</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/welcome.png" alt="Pick a name to get started" width="784" height="1700"></div><figcaption>Start with just a name</figcaption></figure>
       </div>
     </section>
 
@@ -243,12 +243,12 @@
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
             <h3>Your messages and calls</h3>
-            <p>Go directly to the other phone, end-to-end encrypted. Every message gets a new key.</p>
+            <p>Only the two phones hold the keys to your conversation. Encrypted messages may wait in the directory, on a helper’s phone or in an optional Drive mailbox.</p>
           </div>
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-phone-device"/></svg>
             <h3>Your chats and contacts</h3>
-            <p>Stored on your phone, encrypted. Nowhere else, unless you turn on backup.</p>
+            <p>Your chat history and contacts are encrypted on your phone. You can also save a separate encrypted backup.</p>
           </div>
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-backup"/></svg>
@@ -258,7 +258,7 @@
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg>
             <h3>What others can see</h3>
-            <p>As with any direct call, the people you talk to, and Skibo phones that help phones meet, can see your phone's internet address.</p>
+            <p>Your contacts, helpers and public directory nodes can see network addresses and traffic timing. Keep your invite private.</p>
           </div>
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-battery"/></svg>
@@ -268,7 +268,7 @@
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-sos"/></svg>
             <h3>Not for emergencies</h3>
-            <p>Skibo can't call emergency services, and gets through only when both phones are online.</p>
+            <p>Skibo can’t call emergency services. Live calls need a working path between both phones. Messages may arrive late.</p>
           </div>
         </div>
         <p class="note">This website has no cookies, no trackers and no outside fonts.</p>
@@ -282,11 +282,19 @@
         <h2>Good to know</h2>
         <details>
           <summary>Is Skibo free?</summary>
-          <p>Yes. No ads, no subscriptions, and nothing to sell: there are no servers to pay for.</p>
+          <p>Yes. There are no ads or subscriptions. Your provider’s data charges may apply.</p>
         </details>
         <details>
-          <summary>How do messages arrive if there's no server?</summary>
-          <p>Your phone connects to your contact's phone directly. If their phone is off or offline, the message waits on yours and goes as soon as both phones are reachable at the same time.</p>
+          <summary>What if a phone is offline?</summary>
+          <p>Skibo keeps trying and can leave an encrypted copy for pickup. A clock means waiting, one tick means sent, two grey ticks mean delivered, and two blue ticks mean seen. Delivery depends on both phones getting a usable route.</p>
+        </details>
+        <details>
+          <summary>Can my phone help other people connect?</summary>
+          <p>Only if you turn on <strong>You → Connections → Help my contacts connect</strong>. Your phone can hold sealed messages and pass encrypted packets between two of your accepted contacts on Wi-Fi. It helps with one call at a time and pauses below 30% battery unless charging. You can switch this off at any time.</p>
+        </details>
+        <details>
+          <summary>How does the optional Google Drive mailbox work?</summary>
+          <p>Enable it under <strong>You → Connections</strong>, then connect to each contact once to exchange file links. Anyone with a file’s link can download the encrypted bytes. Only the recipient can open the message. Reading a contact’s file needs no Google sign-in. To send through Drive in both directions, enable it on both phones. Backups have separate settings.</p>
         </details>
         <details>
           <summary>What if I lose my phone?</summary>
@@ -306,7 +314,7 @@
         </details>
         <details>
           <summary>Some calls don't connect. Why?</summary>
-          <p>A few networks block direct connections between phones. Messages wait until the phones meet on a network that allows it. The README has tips for when two phones can't connect.</p>
+          <p>Calls need a live connection. When the networks block a direct path and no mutual helper is available, try changing networks on one phone. You can also share a private, ten-minute connection link to refresh addresses.</p>
         </details>
       </div>
     </section>
@@ -337,7 +345,7 @@
         <a href="https://github.com/masud70/skibo#readme">Guide</a>
         <a href="https://github.com/masud70/skibo/releases">Releases</a>
       </nav>
-      <p class="muted">No servers. Just phones.</p>
+      <p class="muted">Private by invitation.</p>
     </div>
   </footer>
 

@@ -220,7 +220,10 @@ class Finder {
   Set<String> _want() {
     if (t.within(_wantedAt, 5)) return _wanted;
     _wantedAt = DateTime.now();
-    final all = [for (final p in host.peers) if (!p.blocked) p]..sort(_order);
+    final all = [
+      for (final p in host.peers)
+        if (!p.blocked) p,
+    ]..sort(_order);
     return _wanted = {
       for (final (i, p) in all.indexed)
         if (i < _limit || _rank(p) <= _byItself) p.id,
@@ -297,15 +300,17 @@ class Finder {
     _step(s);
   }
 
+  int _retryDelay(_Seek s) => foreground ? const [60, 120, 240, 480, 600][min(s.failed, 4)] : 900;
+
   void _end(_Seek s, {required bool failed}) {
     s
       ..began = null
       ..urgent = false;
     if (failed) {
-      final wait = const [60, 120, 240, 480, 600][min(s.failed, 4)];
+      final wait = _retryDelay(s);
       s
         ..failed += 1
-        ..next = DateTime.now().add(t.s(foreground ? wait : max(wait, 900)));
+        ..next = DateTime.now().add(t.s(wait));
     } else {
       s
         ..failed = 0
@@ -373,7 +378,7 @@ class Finder {
     }
     // On a strict network their port is one of a group of 64, and only open
     // for me if they knocked here first: then I was told a moment ago.
-    if (at != null && at.groups.isNotEmpty && !seen.strict && s.rounds < 3 && t.within(s.heard, 60)) {
+    if (s.trying && at != null && at.groups.isNotEmpty && !seen.strict && s.rounds < 3 && t.within(s.heard, 60)) {
       s.rounds++;
       paths.knockGroups(p.id, at.v4!, at.groups);
     }
@@ -387,11 +392,8 @@ class Finder {
     s
       ..at = at
       ..time = time;
-    if (!same) {
-      s
-        ..rounds = 0
-        ..heard = DateTime.now();
-    }
+    // Fresh address reports must not reset the per-attempt packet budget.
+    if (!same) s.heard = DateTime.now();
     unawaited(host.learned(s.id, [for (final (ip, port) in at.direct) fmtAddr(ip, port)]));
     final p = host.peer(s.id);
     if (p != null && !same) _knock(s, p);
@@ -560,7 +562,7 @@ class Finder {
   /// They need to know which ports I get now, and look for it in my note.
   Future<void> _showPorts(_Seek s, LinkPeer p) async {
     await _freshPorts(s, p);
-    await _publish('my ports, for ${p.name}');
+    await _publish();
   }
 
   void _onMet(String id, Whereabouts at, int time) {
@@ -596,7 +598,7 @@ class Finder {
       final p = host.peer(id);
       if (p != null) _knock(_of(id), p);
     }
-    unawaited(_publish('moved'));
+    unawaited(_publish());
     _looked = DateTime.now();
     for (final id in _want().take(maxAttempts)) {
       links.isOnline(id) ? unawaited(_tellMoved(id)) : begin(id, urgent: true);
@@ -666,8 +668,7 @@ class Finder {
       // been given another address without the phone noticing.
       final now = here().stamp;
       if (_stamp != null && _stamp != now && seen.ip != null) {
-        final a = _stamp!.split(' '), b = now.split(' ');
-        await _publish('seen elsewhere: ${a.length} -> ${b.length} parts, ${a.where((x) => !b.contains(x)).map((x) => x.contains(':') ? 'with port' : 'without').toList()} -> ${b.where((x) => !a.contains(x)).map((x) => x.contains(':') ? 'with port' : 'without').toList()}');
+        await _publish();
       }
     } finally {
       _looking = false;
@@ -676,16 +677,16 @@ class Finder {
 
   /// Something about my note changed besides my address.
   Future<void> publish() async {
-    if (!_stopped) await _publish('asked to');
+    if (!_stopped) await _publish();
   }
 
   int _writing = 0;
 
-  Future<void> _publish(String why) async {
+  Future<void> _publish() async {
     _published = DateTime.now();
     _writing++;
     try {
-      if (await bell.publish(why)) _stamp = here().stamp;
+      if (await bell.publish()) _stamp = bell.publishedStamp;
     } finally {
       _writing--;
     }
@@ -721,7 +722,7 @@ class Finder {
       room--;
     }
     if (!t.within(_looked, _rhythm)) unawaited(look());
-    if (!t.within(_published, bell.published == null ? 20 : 3600)) unawaited(_publish('it is time'));
+    if (!t.within(_published, bell.published == null ? 20 : 3600)) unawaited(_publish());
     if (!t.within(_kept, 3)) {
       _kept = DateTime.now();
       unawaited(mail.tick());
@@ -791,6 +792,6 @@ class Finder {
   DateTime? nextTry(String id) {
     final s = _all[id];
     if (s == null || !_want().contains(id)) return null;
-    return s.trying ? s.began!.add(t.s(90)) : s.next;
+    return s.trying ? s.began!.add(t.s(30 + _retryDelay(s))) : s.next;
   }
 }

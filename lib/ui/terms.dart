@@ -4,17 +4,13 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import 'widgets.dart';
 
-/// The version of [kTerms]. Changing the terms means a new version, and setup
-/// asks for it again.
-const kTermsVersion = '2026-12-23.1';
-
 /// Skibo's terms, short and in plain words. A draft: have a lawyer review it
 /// before Skibo is published.
 const kTerms = <(String, String)>[
   (
-    'No servers',
-    'Skibo connects your phone directly to your contacts’ phones. Its makers run no servers, and nobody but '
-        'the people you talk to can read your messages, calls or strands.',
+    'How Skibo connects',
+    'Skibo tries to connect phones directly. Its makers run no messaging servers. Only '
+        'you and the people you talk to can read messages and strands or hear calls.',
   ),
   (
     'Your keys, your data',
@@ -26,19 +22,21 @@ const kTerms = <(String, String)>[
   (
     'How phones find each other',
     'Your phone leaves a small sealed note in a public phone book that BitTorrent programs around the world '
-        'keep together. The note says where your phone is, and only your contacts can open it.',
+        'keep together. The note says where your phone is, and people with your invite or contact details can open it.',
   ),
   (
     'When phones can’t connect',
     'A message can then wait, sealed, in that phone book, on the phone of a contact you both have, or, if you '
         'turn it on, in your own Google Drive. A call can run through such a contact’s phone. Nobody on the way '
-        'can open any of it. Your phone helps your contacts in the same way, only on Wi-Fi. You can turn that '
-        'off under You.',
+        'can open the content. You can let your phone forward calls or hold encrypted messages for mutual contacts over Wi-Fi. This uses data and battery. '
+        'Forwarding is off by default. You can enable it under You → Connections.',
   ),
   (
     'What others can see',
     'The people you talk to, contacts who help, and the computers of the public phone book can see your '
-        'device’s internet address. The phone book’s computers never see your name or what is in a note.',
+        'device’s internet address. Directory nodes can observe timing and encrypted data. A helper learns that two contacts communicate. '
+        'Contacts can share encrypted files from their Drive mailbox. Your phone can download them without signing in. '
+        'Anyone with the file link can download the encrypted bytes. Google can see file and access details.',
   ),
   (
     'Running in the background',

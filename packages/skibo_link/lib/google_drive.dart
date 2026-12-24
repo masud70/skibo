@@ -148,8 +148,8 @@ class GoogleDrive implements LinkDrive {
   @override
   Future<void> remove(String id) => _mine(() => _delete(id));
 
-  /// Reads a contact's file as anyone can who has its link. Google is told
-  /// nothing about who reads.
+  /// Reads a contact's file as anyone can who has its link. This request uses
+  /// no access token. The network request still reveals an IP address.
   @override
   Future<Uint8List?> read(String id) async {
     var url = _open.replace(path: '/download', queryParameters: {'export': 'download', 'id': id});

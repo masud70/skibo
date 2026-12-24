@@ -1,6 +1,9 @@
 // Mail by Google Drive, and a new doorbell secret.
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skibo_link/skibo_link.dart';
+import 'package:skibo_link/src/drive.dart';
 
 import 'sim.dart';
 import 'support.dart';
@@ -18,6 +21,36 @@ void main() {
 
   Future<void> linked(Phone a, Phone b) =>
       until(() => a.linkedTo(b) && b.linkedTo(a), what: 'a link ${a.host.name} – ${b.host.name}');
+
+  test('a pending request cannot cause Drive reads and disabling cancels delayed writes', () async {
+    final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());
+    final peer = a.host.meet(b.host)..known = false;
+    final box = DriveBox(host: a.host, mail: a.link.mail, t: const LinkTimes(0.01))..use(a.drive, on: true);
+    addTearDown(box.stop);
+    const hint = {'k': 'drive', 'f': 'contact_file_123'};
+    await box.onLink(b.id, hint);
+    expect(await box.check(b.id), isFalse);
+    expect(a.drive.reads, 0);
+    peer.known = true;
+    await box.onLink(b.id, hint);
+    peer.blocked = true;
+    await box.tick(foreground: true, wifi: true);
+    expect(a.drive.reads, 0);
+    peer.blocked = false;
+    box.linked = (_) => true;
+    box.send = (id, m) {
+      if (m['k'] == 'drive') box.onLink(id, {'k': 'drive-ok', 'f': m['f']});
+      return true;
+    };
+    box.up(b.id);
+    await until(() => box.ready(b.id));
+    box.linked = (_) => false;
+    expect(await box.write(b.id, Uint8List(20)), isTrue);
+    final queued = box.write(b.id, Uint8List(25));
+    box.use(a.drive, on: false);
+    expect(await queued, isFalse);
+    expect(a.drive.writes, 1);
+  });
 
   test('on a network where nothing else gets out, mail goes by Drive at once, and word of it comes back', () async {
     final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());

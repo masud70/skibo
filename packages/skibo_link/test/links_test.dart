@@ -198,9 +198,33 @@ void main() {
     expect(links.isOnline(bob), isFalse);
     dc.pong();
     expect(links.isOnline(bob), isTrue);
-    await tester.pump(const Duration(seconds: 35));
+    for (var i = 0; i < 7; i++) {
+      await tester.pump(const Duration(seconds: 5));
+      dc.pong();
+    }
     expect(rings.answers, hasLength(sent));
     links.stop();
+  });
+
+  testWidgets('a silent failure is detected even when WebRTC still reports open', (tester) async {
+    final peers = <_Peer>[];
+    create = (_) async => (peers..add(_Peer())).last;
+    final dc = await linked(tester, peers, 'quiet');
+    final n = dc.messages.length;
+    await tester.pump(const Duration(seconds: 4));
+    dc.receive({'k': 'data'});
+    await tester.pump(const Duration(seconds: 4));
+    expect(dc.messages, hasLength(n));
+    await tester.pump(const Duration(seconds: 1));
+    expect(dc.messages.last['k'], 'path-ping');
+    expect(dc.messages, hasLength(n + 1));
+    dc.receive({'k': 'path-pong', 'id': 'stale'});
+    await tester.pump(const Duration(seconds: 4));
+    expect(links.isOnline(bob), isFalse);
+    expect(peers.first.disposed, isTrue);
+    expect(peers, hasLength(2));
+    links.stop();
+    await tester.pump(const Duration(seconds: 10));
   });
 
   testWidgets('a channel that opens but stays silent is given up', (tester) async {
@@ -248,7 +272,9 @@ void main() {
     expect(channel.messages.last, {'k': 'link-ice', 'c': _late});
     channel.receive(channel.messages.last);
     offer('delayed');
-    await tester.pump(const Duration(seconds: 9));
+    await tester.pump(const Duration(seconds: 5));
+    channel.pong();
+    await tester.pump(const Duration(seconds: 4));
     expect(peer.added, [_late]);
     expect((links.isOnline(bob), peers.length, peer.closed), (true, 1, false));
     links.stop();

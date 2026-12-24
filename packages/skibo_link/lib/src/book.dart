@@ -10,7 +10,6 @@ import 'bencode.dart';
 import 'bytes.dart';
 import 'crypto.dart';
 import 'door.dart';
-import 'starters.dart';
 import 'times.dart';
 
 /// One computer in the public phone book.
@@ -40,7 +39,7 @@ class Member {
 
   /// A public IPv4 address with an ordinary port.
   static bool usable(InternetAddress ip, int port) =>
-      ip.type == InternetAddressType.IPv4 && port > 1023 && Door.sendable(ip) && !isPrivateAddress(ip);
+      ip.type == InternetAddressType.IPv4 && port > 1023 && port <= 65535 && Door.sendable(ip) && !isPrivateAddress(ip);
 
   static String packAll(Iterable<Member> all) => b64(concat([for (final m in all) m.pack()]));
 
@@ -86,8 +85,10 @@ class Book {
   /// A member saw this phone at this address.
   void Function(InternetAddress by, InternetAddress ip, int port)? onSeenAs;
 
-  /// Used before the starter list: members from an invite, or saved earlier.
-  Book(this.door, this.t, {Iterable<Member> members = const []}) {
+  /// Use the phone's own cache and invites first. Port zero is also used
+  /// for isolated tests, which must never contact the public directory.
+  final Future<List<InternetAddress>> Function(String)? resolve;
+  Book(this.door, this.t, {Iterable<Member> members = const [], this.resolve}) {
     door.onBook = _on;
     learn(members);
   }
@@ -117,8 +118,7 @@ class Book {
   void _trim() {
     if (_members.length <= _keep) return;
     // Keep those that answered most recently.
-    final by = _members.values.toList()
-      ..sort((a, b) => (b.good ?? DateTime(0)).compareTo(a.good ?? DateTime(0)));
+    final by = _members.values.toList()..sort((a, b) => (b.good ?? DateTime(0)).compareTo(a.good ?? DateTime(0)));
     _members
       ..clear()
       ..addEntries([for (final m in by.take(_keep * 3 ~/ 4)) MapEntry(m.key, m)]);
@@ -126,25 +126,76 @@ class Book {
 
   /// The best members to remember for next time, or to put in an invite.
   List<Member> best(int n) {
-    final good = [for (final m in _members.values) if (m.good != null) m]
-      ..sort((a, b) => b.good!.compareTo(a.good!));
+    final good = [
+      for (final m in _members.values)
+        if (m.good != null) m,
+    ]..sort((a, b) => b.good!.compareTo(a.good!));
     return good.take(n).toList();
   }
 
-  /// The members this phone could ask, starting from the list in the app if
-  /// it knows too few of its own. Never in a test (any port will do there):
-  /// tests must not bother the real phone book.
-  void _ensureSome() {
-    if (_members.length < 24 && door.preferredPort != 0) learn(Member.unpackAll(kStarters));
-  }
+  // Public bootstrap services documented at
+  // https://www.libtorrent.org/reference-Settings.html#dht-bootstrap-nodes
+  // Ask for neighbours of our random ID. No contact target is sent here.
+  static const _routers = {'dht.libtorrent.org': 25401, 'router.bittorrent.com': 6881, 'dht.transmissionbt.com': 6881};
+  Future<void>? _starting;
+  DateTime? _started;
+  int _network = 0;
+  bool _bootstrapFailed = false;
+  // Do not let a full, stale cache evict fresh referrals before the first
+  // real lookup has a chance to confirm them.
+  final _referrals = <Member>{};
 
-  // ------------------------------------------------------------------- asking
+  Future<void> _ensureSome({bool stale = false}) async {
+    if (_stopped || (door.preferredPort == 0 && resolve == null)) return;
+    if (_starting != null) return _starting;
+    if ((!stale && _members.length >= 8) || t.within(_started, 30)) return;
+    _started = DateTime.now();
+    final network = _network;
+    _referrals.clear();
+    final seeds = <Member>{};
+    Future<bool> askRouter(String name, int port) async {
+      try {
+        final resolved = resolve?.call(name) ?? InternetAddress.lookup(name, type: InternetAddressType.IPv4);
+        final ips = await resolved.timeout(t.s(2));
+        if (_stopped || network != _network) return false;
+        final ip = ips.where((a) => Member.usable(a, port)).firstOrNull;
+        if (ip == null) return false;
+        final router = Member(randomBytes(20), ip, port);
+        if (!seeds.add(router)) return false;
+        final result = await _ask(router, 'find_node', {
+          'target': id,
+          'want': const ['n4'],
+        }, 2);
+        if (result == null || _stopped || network != _network) return false;
+        final others = _others(result);
+        _referrals.addAll(others);
+        learn(others);
+        return others.isNotEmpty;
+      } on SocketException {
+        // No DNS on this network. LAN and saved contacts can still work.
+      } on TimeoutException {
+        // A slow resolver must not block the other bootstrap services.
+      }
+      return false;
+    }
+
+    _starting = _most([for (final r in _routers.entries) askRouter(r.key, r.value)], 2);
+    try {
+      await _starting;
+      // A cold start has at most three routers, too few for the usual
+      // ten-timeout test. Allow the mail fallback as soon as all fail.
+      if (network == _network && _members.isEmpty) _bootstrapFailed = true;
+    } finally {
+      if (network == _network) _starting = null;
+    }
+  }
 
   DateTime? _lastAnswer, _askedSince;
   int _unanswered = 0;
 
   /// Whether the phone book answers on this network: null until known.
   bool? get works {
+    if (_bootstrapFailed && _members.isEmpty) return false;
     if (t.within(_lastAnswer, 90)) return true;
     if (_unanswered >= 10 && _askedSince != null && !t.within(_askedSince, 3)) return false;
     return _lastAnswer == null ? null : true;
@@ -152,6 +203,11 @@ class Book {
 
   /// A new network: what worked before says nothing.
   void networkChanged() {
+    _network++;
+    _referrals.clear();
+    _bootstrapFailed = false;
+    _starting = null;
+    _started = null;
     _lastAnswer = _askedSince = null;
     _unanswered = 0;
     _took.clear();
@@ -221,6 +277,7 @@ class Book {
     if (waiting == null || waiting.$1 != '${from.address}:$port') return;
     _pending.remove(key);
     door.heardFrom(from);
+    _bootstrapFailed = false;
     _lastAnswer = DateTime.now();
     final took = _lastAnswer!.difference(waiting.$3).inMicroseconds / 1000000 / t.scale;
     if (took < 5) _took.add(took);
@@ -233,6 +290,10 @@ class Book {
       if (a != null && Door.sendable(a.$1) && a.$2 > 0) onSeenAs?.call(from, a.$1, a.$2);
     }
     final r = m['r'];
+    if (r is Map<String, Object> && (r['id'] is! Uint8List || (r['id'] as Uint8List).length != 20)) {
+      waiting.$2.complete(null);
+      return;
+    }
     if (!waiting.$2.isCompleted) waiting.$2.complete(r is Map<String, Object> ? r : const {});
   }
 
@@ -256,14 +317,36 @@ class Book {
     return [for (var i = 0; i + 26 <= nodes.length && i < 26 * 20; i += 26) ?Member.unpack(nodes.sublist(i, i + 26))];
   }
 
-  static BookReply _reply(Member m, Map<String, Object> r) {
-    final token = r['token'], seq = r['seq'], v = r['v'];
-    return BookReply(
-      m,
-      token is Uint8List && token.length <= 64 ? token : null,
-      seq is int && seq >= 0 ? seq : null,
-      v is Uint8List && v.length <= 1000 ? v : null,
-    );
+  // BEP 44 requires the requesting node to verify both the target and
+  // signature. A member's unsigned sequence hint must not advance a writer.
+  final _verified = <String, Future<bool>>{};
+  static Uint8List _signed(int seq, Uint8List value) => concat([ascii.encode('3:seqi${seq}e1:v'), bencode(value)]);
+
+  Future<BookReply> _reply(Member m, Map<String, Object> r, Uint8List target, {int? newer}) async {
+    final token = r['token'], seq = r['seq'], v = r['v'], k = r['k'], sig = r['sig'];
+    final permit = token is Uint8List && token.length <= 64 ? token : null;
+    final empty = BookReply(m, permit, null, null);
+    if (seq is! int || seq < 0) return empty;
+    if (v == null && newer != null && seq <= newer) return BookReply(m, permit, seq, null);
+    if (v is! Uint8List ||
+        v.length > 996 ||
+        k is! Uint8List ||
+        k.length != 32 ||
+        sig is! Uint8List ||
+        sig.length != 64 ||
+        !bytesEqual(hc.sha1.convert(k).bytes, target)) {
+      return empty;
+    }
+    final signed = _signed(seq, v);
+    // Replicas normally return the same signed bytes. Check them only once.
+    final key = b64(Crypto.sha256(concat([k, sig, signed])));
+    if (_verified.length >= 64) _verified.remove(_verified.keys.first);
+    try {
+      if (await (_verified[key] ??= Crypto.verify(k, signed, sig))) return BookReply(m, permit, seq, v);
+    } catch (_) {
+      // A malformed signed item is just a missing replica.
+    }
+    return empty;
   }
 
   /// Finds the up-to-eight members closest to [target], asking each what it
@@ -275,7 +358,34 @@ class Book {
     int width = 12,
     void Function(BookReply r)? early,
   }) async {
-    _ensureSome();
+    final network = _network;
+    await _ensureSome();
+    if (_stopped || network != _network) return const [];
+    final started = _started;
+    final result = await _search(target, k, width, early);
+    if (result.isNotEmpty ||
+        _stopped ||
+        network != _network ||
+        (started == _started && t.within(started, 30)) ||
+        (door.preferredPort == 0 && resolve == null)) {
+      return result;
+    }
+    // A long absence can leave even a full address cache entirely stale.
+    await _ensureSome(stale: true);
+    if (_stopped || network != _network) return const [];
+    final fresh = _referrals.toList();
+    if (fresh.isEmpty) return result;
+    return _search(target, k, width, early, start: fresh);
+  }
+
+  Future<List<BookReply>> _search(
+    Uint8List target,
+    int k,
+    int width,
+    void Function(BookReply r)? early, {
+    List<Member>? start,
+  }) async {
+    final network = _network;
     int cmp(Member a, Member b) {
       for (var i = 0; i < 20; i++) {
         final d = (a.id[i] ^ target[i]) - (b.id[i] ^ target[i]);
@@ -284,7 +394,7 @@ class Book {
       return 0;
     }
 
-    final near = _members.values.toList()..sort(cmp);
+    final near = (start ?? _members.values.toList())..sort(cmp);
     // Close ones first, and a few others in case those are gone.
     final cand = {for (final m in near.take(16)) m.key: m};
     for (var i = 0; i < 8 && near.length > 16; i++) {
@@ -304,21 +414,30 @@ class Book {
 
     void step() {
       if (done.isCompleted) return;
-      if (_stopped) return finish();
+      if (_stopped || network != _network) return finish();
       final order = cand.values.toList()..sort(cmp), patience = _patience;
-      final best = [for (final m in order) if (ok.containsKey(m.key)) m].take(k).toList();
+      final best = [
+        for (final m in order)
+          if (ok.containsKey(m.key)) m,
+      ].take(k).toList();
       final full = best.length == k;
       // Once eight have answered, only closer ones matter.
       bool counts(Member m) => !full || cmp(m, best.last) < 0;
-      List<int> open() => [for (final e in flying.entries) if (counts(cand[e.key]!)) e.value];
+      List<int> open() => [
+        for (final e in flying.entries)
+          if (counts(cand[e.key]!)) e.value,
+      ];
       for (final m in order) {
         if (asked.contains(m.key) || !counts(m)) continue;
         // Every third member or so is silent. They must not hold up the rest.
         if (open().where((at) => now - at < patience * 10).length >= width) break;
         asked.add(m.key);
         flying[m.key] = now;
-        _ask(m, 'get', {'target': target, 'want': const ['n4']}, 4).then((r) {
-          flying.remove(m.key);
+        _ask(m, 'get', {
+          'target': target,
+          'want': const ['n4'],
+        }, 4).then((r) async {
+          if (_stopped || network != _network) return finish();
           if (r == null || r['id'] is! Uint8List) {
             cand.remove(m.key);
           } else {
@@ -326,9 +445,10 @@ class Book {
             for (final n in _others(r)) {
               if (cand.length < 400) cand.putIfAbsent(n.key, () => n);
             }
-            final reply = ok[m.key] = _reply(real, r);
-            if (reply.value != null) early?.call(reply);
+            final reply = ok[m.key] = await _reply(real, r, target);
+            if (!_stopped && network == _network && reply.value != null) early?.call(reply);
           }
+          flying.remove(m.key);
           step();
         });
       }
@@ -345,7 +465,10 @@ class Book {
     });
     await done.future;
     again.cancel();
-    final best = [for (final m in cand.values) if (ok.containsKey(m.key)) m]..sort(cmp);
+    final best = [
+      for (final m in cand.values)
+        if (ok.containsKey(m.key)) m,
+    ]..sort(cmp);
     return [for (final m in best.take(k)) ok[m.key]!];
   }
 
@@ -360,21 +483,24 @@ class Book {
     num wait = 1.2,
     void Function(BookReply r)? early,
   }) async {
+    final network = _network;
     final got = <BookReply>[];
-    await _most(
-      [
-        for (final m in who)
-          _ask(m, 'get', {'target': target, 'want': const ['n4'], 'seq': ?seq}, wait).then((r) {
-            if (r == null || r['id'] is! Uint8List) return false;
-            _heard(m, r);
-            final reply = _reply(m, r);
-            got.add(reply);
-            if (reply.value != null) early?.call(reply);
-            return true;
-          }),
-      ],
-      min(need, who.length),
-    );
+    await _most([
+      for (final m in who)
+        _ask(m, 'get', {
+          'target': target,
+          'want': const ['n4'],
+          'seq': ?seq,
+        }, wait).then((r) async {
+          if (r == null || r['id'] is! Uint8List) return false;
+          _heard(m, r);
+          final reply = await _reply(m, r, target, newer: seq);
+          if (_stopped || network != _network) return false;
+          got.add(reply);
+          if (reply.value != null) early?.call(reply);
+          return true;
+        }),
+    ], min(need, who.length));
     return List.of(got); // late answers still go into the other one
   }
 
@@ -389,8 +515,7 @@ class Book {
     List<BookReply> at, {
     bool guarded = false,
   }) async {
-    final v = bencode(value);
-    final sig = await Crypto.sign(place.seed, concat([ascii.encode('3:seqi${seq}e1:v'), v]));
+    final sig = await Crypto.sign(place.seed, _signed(seq, value));
     final took = <Member>[];
     var refused = false;
     await _most([
@@ -419,7 +544,7 @@ class Book {
 
   /// A few random members, only to see which port this phone gets now.
   Future<void> ping(int n) async {
-    _ensureSome();
+    await _ensureSome();
     final some = _members.values.toList()..shuffle(_rng);
     await _most([
       for (final m in some.take(n))
