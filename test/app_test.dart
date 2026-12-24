@@ -205,7 +205,13 @@ class _Hidden implements DriveBackup {
 class _Node extends SkiboNode {
   @override
   Future<void> start() async {} // no network here
-  _Node() : super(Store(Directory.systemTemp.createTempSync('skibo_app_test')), MemoryVault());
+  _Node() : super(Store(Directory.systemTemp.createTempSync('skibo_app_test')), MemoryVault()) {
+    _folders.add(store.dir);
+  }
+
+  /// Deleted after the last test: the app may still be saving something when a
+  /// test ends, above all on a slow computer.
+  static final _folders = <Directory>[];
 
   late final links = _Link(this);
   @override
@@ -424,9 +430,13 @@ void main() {
     calls.clear();
   });
 
-  tearDown(() {
-    messenger.setMockMethodCallHandler(_channel, null);
-    node.store.dir.deleteSync(recursive: true);
+  tearDown(() => messenger.setMockMethodCallHandler(_channel, null));
+
+  tearDownAll(() async {
+    await settle();
+    for (final folder in _Node._folders) {
+      folder.deleteSync(recursive: true);
+    }
   });
 
   group('messages', () {
@@ -690,8 +700,14 @@ void main() {
       await tester.pump();
       expect(find.byType(HomeScreen), findsOneWidget);
       expect(named('openFullScreenSettings'), isEmpty);
-      final saved = await tester.runAsync(() => node.store.readDoc('settings'));
-      expect(Prefs.fromJson(saved).askedPermissions, isTrue);
+      final saved = await tester.runAsync(() async {
+        for (var i = 0; i < 200; i++) {
+          if (Prefs.fromJson(await node.store.readDoc('settings')).askedPermissions) return true;
+          await settle(25);
+        }
+        return false;
+      });
+      expect(saved, isTrue);
     });
 
     test('a new account is not asked again once it is set up', () async {
@@ -2449,6 +2465,9 @@ void main() {
         await tester.runAsync(() async {
           await tester.tap(box);
           await settle(50);
+          for (var i = 0; i < 200 && app.mailboxBusy; i++) {
+            await settle(25);
+          }
         });
         await tester.pumpAndSettle();
       }
@@ -2943,9 +2962,21 @@ void main() {
           _ => null,
         };
       });
-      node.store.dir.deleteSync(recursive: true);
       await install();
     });
+
+    /// The first backup and the mailbox are through, however long they take.
+    Future<void> started() async {
+      bool done() {
+        final place = app.drivePlace!, tried = place.last > 0 || place.error.isNotEmpty;
+        return tried && !app.backingUp && app.prefs.mailboxAccount.isNotEmpty && !app.mailboxBusy;
+      }
+
+      for (var i = 0; i < 200 && !done(); i++) {
+        await settle(25);
+      }
+      expect(done(), isTrue);
+    }
 
     /// Setup as far as [step], in real time: files are read and written.
     Future<void> setUpTo(WidgetTester tester, Finder step) async {
@@ -3000,9 +3031,8 @@ void main() {
         await app.createIdentity('Masud');
         rosa = node.add('Rosa', 1);
         me = node.me!.id;
-        await settle(100);
+        await started();
         expect(await app.backupNow(), isTrue);
-        node.store.dir.deleteSync(recursive: true);
         await install();
       });
       expect(node.hasIdentity, isFalse);
@@ -3026,7 +3056,6 @@ void main() {
         me = node.me!.id;
         final key = await BackupKey.fromPassword('long enough', memory: 8192, iterations: 1);
         google.put(mine, DriveBackup.nameFor(me), await sealBackup(await node.exportArchive(), key));
-        node.store.dir.deleteSync(recursive: true);
         await install();
       });
       await setUpTo(tester, find.text('Your Skibo account was found'));
@@ -3097,7 +3126,7 @@ void main() {
     test('another account: backup and mailbox move there, and then the old one is emptied', () async {
       app.prefs.google = mine;
       await app.createIdentity('Masud');
-      await settle(100);
+      await started();
       expect(google.of(mine), hasLength(1));
       drive.accountName = google.picks = other;
       google.put(other, DriveBackup.nameFor('someone'), Uint8List(9), DriveBackup.aboutFile('Ana', 1));
@@ -3127,7 +3156,7 @@ void main() {
     test('the old copy stays until the new one is complete', () async {
       app.prefs.google = mine;
       await app.createIdentity('Masud');
-      await settle(100);
+      await started();
       app.prefs.mediaBackup = MediaBackup.wifi; // and this phone is not on Wi-Fi
       drive.accountName = google.picks = other;
       expect(await app.changeGoogle((_, _) async => true), isTrue);
@@ -3164,7 +3193,7 @@ void main() {
     test('deleting the backup turns the automatic one off, so it does not come back by itself', () async {
       app.prefs.google = mine;
       await app.createIdentity('Masud');
-      await settle(100);
+      await started();
       await app.deleteDriveBackup();
       expect(google.of(mine), isEmpty);
       expect((app.prefs.backupEvery, app.drivePlace!.last), (Prefs.manual, 0));
@@ -3191,7 +3220,7 @@ void main() {
       });
       app.prefs.google = mine;
       await app.createIdentity('Masud');
-      await settle(100);
+      await started();
       await app.setBackupPassword('long enough');
       app.prefs.backupPlaces.add(BackupPlace(uri: 'content://x', name: 'OneDrive'));
       expect(await app.backupNow(), isTrue);
@@ -3240,7 +3269,7 @@ void main() {
         app.prefs.google = mine;
         google.error = 'ask';
         await app.createIdentity('Masud');
-        await settle(100);
+        await started();
       });
       expect(app.drivePlace!.error, 'auth');
       await tester.pumpWidget(MaterialApp(home: HomeScreen(app: app)));
