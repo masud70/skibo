@@ -19,7 +19,7 @@ import 'native.dart';
 import 'rtc/rtc.dart';
 
 /// Networking starts only after this revision has been accepted.
-const kTermsVersion = '2026-12-24.1';
+const kTermsVersion = '2026-12-24.2';
 
 /// Secrets (identity keys, storage key) live in Android Keystore-backed storage.
 class SecureVault implements Vault {
@@ -251,7 +251,7 @@ class AppState extends ChangeNotifier {
     final node = SkiboNode(Store(dir), SecureVault())..log = kReleaseMode ? null : (m) => debugPrint('skibo: $m');
     await node.load();
     final app = AppState._(node);
-    node.publishGallery = (a, source) => app.native.publish(a.kind.name, a.mime, source);
+    node.publishGallery = (a, source) => app.native.publish(a.kind.name, a.mime, a.label, source);
     node.validGallery = app.native.galleryValid;
     node.readGallery = (location) => app.native.mediaReader(location: location);
     app.prefs = Prefs.fromJson(await node.store.readDoc('settings'));

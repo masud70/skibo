@@ -82,6 +82,12 @@ flutter {
 dependencies {
     // NotificationCompat: message, call and ongoing-call notifications.
     implementation("androidx.core:core:1.16.0")
+    // Android's gallery picker, for sending photos and videos (Platform.kt).
+    implementation("androidx.activity:activity:1.13.0")
     // Google's own sign-in, for the mailbox in the user's Google Drive (Drive.kt).
     implementation("com.google.android.gms:play-services-auth:22.0.0")
+    // Reads QR codes, all on the phone (CodeScanner.kt).
+    implementation("com.google.zxing:core:3.5.4")
+    // The camera pictures it reads. flutter_webrtc brings the library itself: keep its version.
+    compileOnly("io.github.webrtc-sdk:android:150.7871.10")
 }

@@ -26,7 +26,7 @@ class SkiboNode implements LinkHost {
   Future<String> Function(Attachment, Stream<Uint8List>)? publishGallery;
   Future<bool> Function(String, int)? validGallery;
   Stream<Uint8List> Function(String)? readGallery;
-  final _publishing = <Msg>{};
+  final _publishing = <Msg, Future<void>>{};
   final _preparing = <String, List<Msg>>{};
   List<Msg> preparing(String cid) => _preparing[cid] ?? const [];
   final _withdrawn = <String, Set<String>>{};
@@ -975,11 +975,19 @@ class SkiboNode implements LinkHost {
     return bytes.takeBytes();
   }
 
-  /// Publish only complete transfers. A failed write leaves the encrypted
-  /// original intact, so a storage error can be retried without a download.
-  Future<void> publish(String cid, Msg m) async {
+  /// Saves a complete transfer in the phone's own folders: photos, videos and
+  /// audio of both sides, and the files I receive. Whoever sends a file has it
+  /// already. A failed write leaves the encrypted original intact, so a
+  /// storage error can be retried without a download.
+  Future<void> publish(String cid, Msg m) {
     final put = publishGallery;
-    if (put == null || !m.complete || !m.media!.kind.gallery || inGallery(m) || !_publishing.add(m)) return;
+    if (put == null || !m.complete || inGallery(m) || (m.out && !m.media!.kind.gallery)) return Future.value();
+    return _publishing[m] ??= _publish(put, cid, m).whenComplete(() {
+      _publishing.remove(m);
+    });
+  }
+
+  Future<void> _publish(Future<String> Function(Attachment, Stream<Uint8List>) put, String cid, Msg m) async {
     try {
       final location = await put(m.media!, mediaStream(cid, m));
       if (location.isEmpty || !contacts.containsKey(cid)) return;
@@ -988,9 +996,7 @@ class SkiboNode implements LinkHost {
       _emit('status', cid, m);
       await mediaFiles.remove(cid, m.id, m.out);
     } catch (_) {
-      log?.call('Could not save attachment to gallery');
-    } finally {
-      _publishing.remove(m);
+      log?.call('Could not save attachment');
     }
   }
 

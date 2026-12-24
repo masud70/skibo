@@ -9,7 +9,20 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart'
-    show Icon, IconButton, Icons, InkWell, ListTile, MaterialApp, NavigationBar, Slider, SwitchListTile, Theme;
+    show
+        BottomSheet,
+        Icon,
+        IconButton,
+        Icons,
+        InkWell,
+        ListTile,
+        Material,
+        MaterialApp,
+        NavigationBar,
+        Slider,
+        SnackBar,
+        SwitchListTile,
+        Theme;
 import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/invite.dart';
@@ -17,21 +30,26 @@ import 'package:skibo/core/node.dart';
 import 'package:skibo/core/store.dart';
 import 'package:skibo/main.dart';
 import 'package:skibo/rtc/rtc.dart';
+import 'package:skibo/ui/audio_list.dart';
 import 'package:skibo/ui/backup.dart';
 import 'package:skibo/ui/call.dart';
 import 'package:skibo/ui/chat.dart';
+import 'package:skibo/ui/chat_media.dart' show ChatAttachment;
 import 'package:skibo/ui/contacts.dart';
 import 'package:skibo/ui/home.dart';
 import 'package:skibo/ui/network.dart';
 import 'package:skibo/ui/onboarding.dart';
 import 'package:skibo/ui/photos.dart';
+import 'package:skibo/ui/scan.dart';
 import 'package:skibo/ui/settings.dart' show SettingsScreen, kVersion;
 import 'package:skibo/ui/skibo_logo_paths.dart';
+import 'package:skibo/ui/status.dart' show LinkLine;
 import 'package:skibo/ui/strands.dart';
 import 'package:skibo/ui/widgets.dart';
 
-import '../packages/skibo_link/test/fake_media.dart' show FakeStream, FakeTrack;
+import '../packages/skibo_link/test/fake_media.dart' show FakeMedia, FakeStream, FakeTrack;
 
+import 'package:qr_flutter/qr_flutter.dart' show QrErrorCorrectLevel, QrImageView;
 import 'package:skibo_link/google_drive.dart';
 import 'package:skibo_link/skibo_link.dart' show LinkNetwork, SkiboLink;
 
@@ -941,15 +959,81 @@ void main() {
       await open(tester);
       await tester.pumpAndSettle();
       expect(find.byTooltip('Download'), findsOneWidget);
-      expect(find.text('Not downloaded · 5.0 MB'), findsOneWidget);
+      expect(find.textContaining('5.0 MB · PDF', findRichText: true), findsOneWidget);
       expect(find.byTooltip('Unsend'), findsOneWidget);
-      expect(find.text('Waiting for receiver permission'), findsOneWidget);
+      expect(find.textContaining('Waiting to be accepted', findRichText: true), findsOneWidget);
       expect(find.text('Attachment unsent'), findsOneWidget);
       expect(find.text('hidden caption'), findsNothing);
       // Nothing written: the button records.
       expect(find.byTooltip('Send'), findsNothing);
       expect(find.byTooltip('Record a voice note'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a received file opens with a tap, and neither side is offered another copy', (tester) async {
+      var opens = true;
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return switch (c.method) {
+          'galleryValid' => true,
+          'openFile' => opens,
+          _ => null,
+        };
+      });
+      node.validGallery = app.native.galleryValid;
+      final time = DateTime.now().millisecondsSinceEpoch;
+      Attachment file(String name) => Attachment.describe(MediaKind.file, 5000000, name: name);
+      (await node.messages(rosa)).addAll([
+        Msg('in', false, time, '', 'media', 'received', media: file('theirs.pdf'), location: 'content://media/f1'),
+        Msg('out', true, time + 1, '', 'media', 'delivered', media: file('mine.pdf'), location: 'private:f2'),
+      ]);
+      await open(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      final tile = find.byType(ChatAttachment);
+      expect(tile, findsNWidgets(2));
+      // The only picture on them is the tick of the one I sent.
+      final icons = tester.widgetList<Icon>(find.descendant(of: tile, matching: find.byType(Icon)));
+      expect(icons.map((i) => i.semanticLabel), ['Delivered']);
+      expect(find.byTooltip('Download'), findsNothing);
+      await tester.tap(find.text('mine.pdf'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(named('openFile'), isEmpty);
+      await tester.tap(find.text('theirs.pdf'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(named('openFile').single.arguments, 'content://media/f1');
+      expect(find.byType(SnackBar), findsNothing);
+      // No app for it: where to find it.
+      opens = false;
+      await tester.tap(find.text('theirs.pdf'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Download/Skibo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('the line under the name is the same on phones of any width', (tester) async {
+      Future<String> line(double width, double text) async {
+        await open(tester);
+        tester.view.physicalSize = Size(width * 2.5, 2150);
+        tester.platformDispatcher.textScaleFactorTestValue = text;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pump();
+        final t = find.descendant(of: find.byType(LinkLine), matching: find.byType(RichText));
+        return tester.widget<RichText>(t).text.toPlainText();
+      }
+
+      for (final (phase, kind, want) in [
+        (LinkPhase.active, PathKind.sameWifi, 'Same Wi-Fi'),
+        (LinkPhase.active, PathKind.ipv6, 'Direct, IPv6'),
+        (LinkPhase.messagesOnly, null, 'Messages only'),
+      ]) {
+        node.links.set(rosa, phase, kind: kind, next: kind == null ? const Duration(minutes: 4) : null);
+        for (final (width, text) in [(360.0, 1.0), (384.0, 1.0), (393.0, .92), (800.0, .85)]) {
+          expect(await line(width, text), want, reason: '$width wide, text $text');
+        }
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets('the button records while nothing is written, and sends once something is', (tester) async {
@@ -961,6 +1045,10 @@ void main() {
         tester.getTopLeft(find.text('Take a photo')).dy,
         lessThan(tester.getTopLeft(find.text('Choose a photo')).dy),
       );
+      // Only the choices, with nothing to read under them.
+      final sheet = find.byType(BottomSheet);
+      expect(find.descendant(of: sheet, matching: find.byType(ListTile)), findsNWidgets(6));
+      expect(find.descendant(of: sheet, matching: find.byType(Text)), findsNWidgets(7));
       await tester.tapAt(const Offset(20, 20));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Record a voice note'), findsOneWidget);
@@ -1050,6 +1138,105 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a file is as tall as a voice note, with the time on its last line', (tester) async {
+      messenger.setMockMethodCallHandler(_channel, (c) async => c.method == 'galleryValid' ? true : null);
+      node.validGallery = app.native.galleryValid;
+      final time = DateTime.now().millisecondsSinceEpoch;
+      Msg sent(String id, Attachment a, {bool out = true, String text = ''}) =>
+          Msg(id, out, time, text, 'media', out ? 'seen' : 'received', media: a, location: 'content://media/$id');
+      const long = 'A very long name of a report about nothing much at all, the third and final version.pdf';
+      (await node.messages(rosa)).addAll([
+        sent('voice', Attachment.describe(MediaKind.voice, 48000, ms: 12400)),
+        sent('pdf', Attachment.describe(MediaKind.file, 50000, name: 'report.pdf')),
+        sent('long', Attachment.describe(MediaKind.file, 50000, name: long), out: false),
+        sent('bare', Attachment.describe(MediaKind.file, 50000, name: 'notes')),
+        Msg(
+          'new',
+          false,
+          time,
+          '',
+          'media',
+          'offered',
+          media: Attachment.describe(MediaKind.file, 50000, name: 'b.pdf'),
+        ),
+        sent('said', Attachment.describe(MediaKind.file, 50000, name: 'c.pdf'), text: 'Here it is'),
+      ]);
+      await open(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      double height(String id) =>
+          tester.getSize(find.ancestor(of: find.byKey(ValueKey(id)), matching: find.byType(Material)).first).height;
+      final voice = height('voice');
+      for (final id in ['pdf', 'long', 'bare', 'new']) {
+        expect(height(id), moreOrLessEquals(voice, epsilon: 2), reason: id);
+      }
+      expect(height('said'), greaterThan(voice + 20), reason: 'a caption goes under it, and the time under that');
+      expect(find.textContaining('50 KB · PDF', findRichText: true), findsNWidgets(4));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('photos and videos come from the gallery, audio from a list of what is on the phone', (tester) async {
+      var allowed = true;
+      List<Map> list = [
+        {'id': 7, 'title': 'Morning rain', 'artist': 'Ana', 'ms': 65000, 'size': 1200000},
+        {'id': 3, 'title': 'Lecture two', 'artist': '', 'ms': 0, 'size': 9000000},
+      ];
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return switch (c.method) {
+          'galleryAccess' => true,
+          'audioAccess' => allowed,
+          'audioList' => list,
+          'audioOpen' => {'handle': 'song', 'size': 9000000, 'name': 'lecture.mp3', 'mime': 'audio/mpeg'},
+          _ => null,
+        };
+      });
+      await open(tester);
+      await choose(tester, 'Choose a photo');
+      await choose(tester, 'Choose a video');
+      expect(named('pickMedia').map((c) => c.arguments), ['photo', 'video']);
+      expect(named('audioAccess'), isEmpty, reason: 'asked only when choosing audio');
+      // The list, and what is typed narrows it.
+      await choose(tester, 'Choose audio');
+      expect(find.text('1:05 · 1.2 MB · Ana'), findsOneWidget);
+      expect(find.text('9.0 MB'), findsOneWidget);
+      await tester.enterText(find.byType(EditableText).last, 'rain ana');
+      await tester.pumpAndSettle();
+      expect(find.text('Lecture two'), findsNothing);
+      expect(find.text('Morning rain'), findsOneWidget);
+      await tester.enterText(find.byType(EditableText).last, 'zzz');
+      await tester.pumpAndSettle();
+      expect(find.text('Nothing found.'), findsOneWidget);
+      await tester.enterText(find.byType(EditableText).last, '');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Lecture two'));
+      await tester.pumpAndSettle();
+      expect(named('audioOpen').single.arguments, 3);
+      expect(find.text('Audio · 9.0 MB'), findsOneWidget, reason: 'in the composer, not sent yet');
+      expect(node.attachments, isEmpty);
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pumpAndSettle();
+      // Going back chooses nothing. The folder opens the phone's own files.
+      await choose(tester, 'Choose audio');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(named('pickMedia'), hasLength(2));
+      await choose(tester, 'Choose audio');
+      await tester.tap(find.byTooltip('Look in files'));
+      await tester.pumpAndSettle();
+      expect(named('pickMedia').last.arguments, 'audio');
+      // Nothing to list, or not allowed to: still a way to the files.
+      list = [];
+      await choose(tester, 'Choose audio');
+      await tester.tap(find.text('Look in files'));
+      await tester.pumpAndSettle();
+      expect(named('pickMedia'), hasLength(4));
+      allowed = false;
+      await choose(tester, 'Choose audio');
+      expect(find.byType(AudioList), findsNothing);
+      expect(named('pickMedia'), hasLength(5));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('choosing a large general file makes a bounded draft without reading the original', (tester) async {
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
@@ -1084,7 +1271,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(node.attachments, [(rosa, MediaKind.audio, 2300, 'A caption')]);
       expect(node.sent, isEmpty);
-      expect(find.text('Waiting for a direct connection'), findsOneWidget);
+      expect(find.text('Waiting for connection'), findsOneWidget);
       expect(find.byTooltip('Remove attachment'), findsNothing);
       expect(find.text('Message'), findsOneWidget);
     });
@@ -1275,6 +1462,97 @@ void main() {
       await tester.pumpWidget(MaterialApp(theme: skiboTheme(look), home: home));
       await tester.pump();
     }
+
+    testWidgets('the invite code has the bird in the middle, and can spare what it hides', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      for (final look in kLooks) {
+        await show(tester, InviteScreen(app: app), look: look.id);
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+        final code = find.byType(QrImageView), bird = find.byType(SkiboMark);
+        expect(tester.getCenter(bird), offsetMoreOrLessEquals(tester.getCenter(code), epsilon: 1));
+        final hidden = find.ancestor(of: bird, matching: find.byType(Container)).first;
+        // Measured with a scanner: a fifth of the width, and not less than M.
+        expect(tester.getSize(hidden).width / tester.getSize(code).width, lessThanOrEqualTo(.201));
+        expect(tester.widget<QrImageView>(code).errorCorrectionLevel, QrErrorCorrectLevel.M);
+        // On white in both looks, so never in the pale ink of Midnight.
+        expect(tester.widget<SkiboMark>(bird).ink, kNavy);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('scanning a code: only a Skibo link counts, and the camera is given back', (tester) async {
+      FakeMedia.install();
+      await tester.runAsync(() => node.createIdentity('Me'));
+      const wrong = 'https://example.com/menu';
+      final link = Invite(PeerCard('Nadia', Uint8List(32), Uint8List(32), Uint8List(32), const []), 'tok').toLink();
+      final asked = <Completer<String?>>[];
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        if (c.method == 'scanCode') return (asked..add(Completer())).last.future;
+        if (c.method == 'scanStop' && asked.isNotEmpty && !asked.last.isCompleted) asked.last.complete();
+        return null;
+      });
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 60));
+          // Closing the picture waits outside the test's own clock.
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
+      }
+
+      const leaving = [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused];
+      void leave() => leaving.forEach(go);
+      void comeBack() => [...leaving.reversed.skip(1), AppLifecycleState.resumed].forEach(go);
+
+      await show(tester, AddContactScreen(app: app));
+      await tester.tap(find.text('Scan a QR code'));
+      await settle();
+      expect(find.byType(ScanScreen), findsOneWidget);
+      expect(FakeMedia.open, hasLength(2), reason: 'a camera and its picture');
+      asked.single.complete(wrong);
+      await settle();
+      expect(find.textContaining('isn’t a Skibo code'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(asked, hasLength(2), reason: 'it goes on looking');
+      // Away from the screen the camera is off, and it comes back with it.
+      leave();
+      await settle();
+      expect(FakeMedia.open.where((o) => o.startsWith('stream')), isEmpty);
+      comeBack();
+      await settle();
+      expect(FakeMedia.open.where((o) => o.startsWith('stream')), hasLength(1));
+      asked.last.complete('Join me: $link');
+      await settle();
+      expect(find.byType(ScanScreen), findsNothing);
+      expect(FakeMedia.open, isEmpty);
+      expect(find.text('Nadia'), findsOneWidget);
+      expect(find.text('Add Nadia'), findsOneWidget);
+      expect(find.text('Scan a QR code'), findsNothing);
+
+      // Not allowed: how to allow it, and no asking over and over.
+      FakeMedia.allowed = false;
+      await tester.enterText(find.byType(EditableText), '');
+      await tester.pump();
+      await tester.tap(find.text('Scan a QR code'));
+      await settle();
+      go(AppLifecycleState.inactive);
+      go(AppLifecycleState.resumed);
+      await settle();
+      expect(FakeMedia.asked.where((m) => m == 'getUserMedia'), hasLength(3));
+      await tester.tap(find.text('Open settings'));
+      expect(methods(), contains('openAppSettings'));
+      FakeMedia.allowed = true;
+      leave();
+      comeBack();
+      await settle();
+      expect(find.text('Open settings'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await settle();
+      expect(FakeMedia.open, isEmpty);
+    });
 
     testWidgets('every tab opens, in both looks', (tester) async {
       await tester.runAsync(() => node.createIdentity('Me'));

@@ -404,7 +404,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                         ),
-                        LinkLine(app: widget.app, c: c, size: 13, narrow: true),
+                        LinkLine(app: widget.app, c: c, size: 13, short: true),
                       ],
                     ),
                   ),
@@ -718,8 +718,8 @@ class _Bubble extends StatelessWidget {
     );
     final caption = m.media != null && m.text.isNotEmpty && m.st != 'cancelled' ? m.text : '';
     final tile = ChatAttachment.tile(m);
-    // A voice note or audio without a caption keeps the time on its last line.
-    final inline = ChatAttachment.sound(m) && caption.isEmpty;
+    // A voice note, audio or file without a caption keeps the time on its last line.
+    final inline = ChatAttachment.row(m) && caption.isEmpty;
     // On a photo or video without a caption, the time sits on the picture.
     final corner = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),

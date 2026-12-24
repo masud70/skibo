@@ -23,8 +23,9 @@ const kTerms = <(String, String)>[
     'Photos, recordings and files',
     'Attachments transfer directly between phones. You can choose when to ask for permission on each network. '
         'Completed photos, videos and audio, including voice notes, are saved in public media folders on this phone. '
-        'Gallery apps and their cloud sync features can access them. They remain when you delete a chat. '
-        'Other files are kept encrypted until you export a copy. You can include attachments in encrypted backups.',
+        'Other files you receive are saved in its Download folder. '
+        'Gallery apps, file apps and their cloud sync features can access them. They remain when you delete a chat. '
+        'You can include attachments in encrypted backups.',
   ),
   (
     'How phones find each other',

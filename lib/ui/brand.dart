@@ -278,11 +278,13 @@ class _ArtPainter extends CustomPainter {
 /// The bird and its dot. With [tile] it is the app icon exactly as on the
 /// phone's home screen, in its original colours whatever the look: a midnight
 /// bird and coral dot on sky. [size] is the tile's side, or the bird's width
-/// without a tile.
+/// without a tile. [ink]: the bird's colour, where it is not on the look's own
+/// ground.
 class SkiboMark extends StatelessWidget {
   final double size;
   final bool tile;
-  const SkiboMark({super.key, this.size = 40, this.tile = false});
+  final Color? ink;
+  const SkiboMark({super.key, this.size = 40, this.tile = false, this.ink});
 
   @override
   Widget build(BuildContext context) {
@@ -292,7 +294,7 @@ class SkiboMark extends StatelessWidget {
         label: 'Skibo',
         child: CustomPaint(
           size: Size(size, size / skiboSymbol.aspect),
-          painter: _ArtPainter(skiboSymbol, b.ink, kCoral),
+          painter: _ArtPainter(skiboSymbol, ink ?? b.ink, kCoral),
         ),
       );
     }

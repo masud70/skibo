@@ -37,10 +37,11 @@ class LinkLine extends StatelessWidget {
   final Contact c;
   final double size;
 
-  /// For narrow places: where both halves do not fit, only the one that says
-  /// more is shown.
-  final bool narrow;
-  const LinkLine({super.key, required this.app, required this.c, this.size = 14, this.narrow = false});
+  /// For narrow places: only the half that says more, "Same Wi-Fi" in green or
+  /// "Messages only". Never both where they happen to fit: that would look
+  /// different from phone to phone.
+  final bool short;
+  const LinkLine({super.key, required this.app, required this.c, this.size = 14, this.short = false});
 
   @override
   Widget build(BuildContext context) {
@@ -49,28 +50,16 @@ class LinkLine extends StatelessWidget {
     final active = s.phase == LinkPhase.active && !c.blocked;
     final (state, more) = c.blocked ? ('Blocked', null) : statusText(app.node, s);
     final plain = TextStyle(fontSize: size, color: c.blocked ? cs.error : cs.onSurfaceVariant);
-    final green = plain.copyWith(color: onlineText(context), fontWeight: FontWeight.w600);
-    final both = TextSpan(
-      children: [
-        TextSpan(text: state, style: active ? green : plain),
-        if (more != null) TextSpan(text: ' · $more', style: plain),
-      ],
-    );
-    Widget line(InlineSpan text) => Text.rich(text, maxLines: 1, overflow: TextOverflow.ellipsis);
-    if (!narrow || more == null) return line(both);
-    return LayoutBuilder(
-      builder: (context, box) {
-        final style = DefaultTextStyle.of(context).style;
-        final p = TextPainter(
-          text: TextSpan(style: style, children: [both]),
-          textDirection: Directionality.of(context),
-          textScaler: MediaQuery.textScalerOf(context),
-          maxLines: 1,
-        )..layout();
-        final fits = p.width <= box.maxWidth;
-        p.dispose();
-        return fits ? line(both) : line(TextSpan(text: active ? more : state, style: active ? green : plain));
-      },
+    final first = active ? plain.copyWith(color: onlineText(context), fontWeight: FontWeight.w600) : plain;
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: short && active ? more ?? state : state, style: first),
+          if (more != null && !short) TextSpan(text: ' · $more', style: plain),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
     );
   }
 }

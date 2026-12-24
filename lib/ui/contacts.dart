@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../app_state.dart';
 import '../core/invite.dart';
 import 'chat.dart';
+import 'scan.dart';
 import 'status.dart';
 import 'widgets.dart';
 
@@ -40,15 +41,14 @@ class _InviteScreenState extends State<InviteScreen> {
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(24),
                     border: Border.all(color: cs.outlineVariant)),
-                child: QrImageView(data: link, padding: EdgeInsets.zero, backgroundColor: Colors.white,
-                    errorCorrectionLevel: QrErrorCorrectLevel.L),
+                child: InviteCode(link),
               ),
             ),
             const SizedBox(height: 20),
             Text(app.node.me!.name, textAlign: TextAlign.center,
                 style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            Text('Let a friend scan this with their phone camera, or send them the link. '
+            Text('Let a friend scan this under Add contact in Skibo, or with their phone camera. You can also send them the link. '
                 'Anyone with it can add you, so share it only with people you trust.',
                 textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
             const SizedBox(height: 24),
@@ -72,6 +72,30 @@ class _InviteScreenState extends State<InviteScreen> {
       ),
     );
   }
+}
+
+/// [link] as a QR code with the Skibo bird in the middle.
+class InviteCode extends StatelessWidget {
+  final String link;
+  const InviteCode(this.link, {super.key});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+        // The white square hides a part of the code. Readers fill in that much
+        // by themselves, but not much more: keep it at a fifth of the width.
+        final side = box.maxWidth / 5;
+        return Stack(alignment: Alignment.center, children: [
+          QrImageView(data: link, padding: EdgeInsets.zero, backgroundColor: Colors.white,
+              errorCorrectionLevel: QrErrorCorrectLevel.M),
+          Container(
+            width: side,
+            height: side,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(side * .2)),
+            child: SkiboMark(size: side * .8, ink: kNavy),
+          ),
+        ]);
+      });
 }
 
 class AddContactScreen extends StatefulWidget {
@@ -109,6 +133,18 @@ class _AddContactScreenState extends State<AddContactScreen> {
     }
   }
 
+  Future<void> _scan() async {
+    if (widget.app.rtc?.call.value != null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('End your call before scanning.')));
+      return;
+    }
+    final link = await Navigator.of(context)
+        .push<String>(MaterialPageRoute(builder: (_) => ScanScreen(app: widget.app)));
+    if (link == null || !mounted) return;
+    _text.text = link;
+    _parse();
+  }
+
   Future<void> _add() async {
     setState(() => _busy = true);
     try {
@@ -142,9 +178,19 @@ class _AddContactScreenState extends State<AddContactScreen> {
         Text(_connecting
             ? 'Use this encrypted link to update a contact’s address or finish an invitation you sent. '
               'Keep both phones in Skibo while they connect.'
-            : 'Paste a Skibo invite or connection link. You can also scan an invite with your phone camera.',
+            : inv != null
+                ? 'Check that this is who you want to add.'
+                : 'Scan the QR code on your friend’s phone, or paste a Skibo invite or connection link.',
             style: t.bodyLarge?.copyWith(color: cs.onSurfaceVariant)),
         const SizedBox(height: 16),
+        if (inv == null && !_connecting) ...[
+          FilledButton.icon(
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Scan a QR code'),
+            onPressed: _busy ? null : _scan,
+          ),
+          const SizedBox(height: 16),
+        ],
         TextField(
           controller: _text,
           minLines: 3,

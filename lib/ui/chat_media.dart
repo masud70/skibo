@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../core/node.dart';
+import 'audio_list.dart';
 import 'backup.dart' show sizeText;
 import 'media_viewer.dart';
 import 'photos.dart';
@@ -86,13 +87,6 @@ Future<Picked?> chooseMedia(BuildContext context, AppState app, VoidCallback onP
               title: Text(label),
               onTap: () => Navigator.pop(ctx, id),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 12, 24, 4),
-            child: Text(
-              'Files transfer directly after the receiver allows them. Choose a file to send an original without conversion.',
-              style: Theme.of(ctx).textTheme.bodySmall,
-            ),
-          ),
         ],
       ),
     ),
@@ -102,14 +96,14 @@ Future<Picked?> chooseMedia(BuildContext context, AppState app, VoidCallback onP
   try {
     final kind = source == 'camera' ? MediaKind.photo : MediaKind.values.byName(source);
     if (kind == MediaKind.voice) return await recordVoice(context, app);
-    if (kind.gallery) await app.native.galleryAccess();
+    final storage = kind.gallery && await app.native.galleryAccess();
     if (!context.mounted) return null;
     if (source == 'camera') {
       final raw = await pickPhoto(context, PhotoChoice.camera, maxSide: 2048, quality: 92);
       if (raw == null) return null;
       return (draft: MediaDraft.memory(kind, (await _photo(app, raw))!), send: false);
     }
-    final raw = await app.native.pickMedia(source);
+    final raw = kind == MediaKind.audio && storage ? await pickAudio(context, app) : await app.native.pickMedia(source);
     if (raw == null) return null;
     return (draft: raw is Map ? MediaDraft.picked(kind, raw) : MediaDraft.memory(kind, raw as Uint8List), send: false);
   } catch (_) {
@@ -259,8 +253,8 @@ class _RecorderState extends State<_Recorder> with WidgetsBindingObserver {
               const SizedBox(height: 6),
               // How long it is so far, big enough to read at a glance.
               Text(
-                _clock(ms),
-                semanticsLabel: 'Length ${_clock(ms)}',
+                clockText(ms),
+                semanticsLabel: 'Length ${clockText(ms)}',
                 style: text.displayMedium?.copyWith(
                   color: cs.onSurface,
                   fontWeight: FontWeight.w300,
@@ -401,7 +395,7 @@ class DraftPreview extends StatelessWidget {
           draft.kind == MediaKind.file
               ? 'File · Original quality'
               : draft.attachment.ms > 0
-              ? '${_clock(draft.attachment.ms)} · Tap to listen'
+              ? '${clockText(draft.attachment.ms)} · Tap to listen'
               : 'Tap to preview',
         ),
         trailing: IconButton(icon: const Icon(Icons.close_rounded), tooltip: 'Remove attachment', onPressed: remove),
@@ -587,7 +581,8 @@ class ChatAudio extends ChangeNotifier with WidgetsBindingObserver {
   }
 }
 
-String _clock(int ms) => '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}';
+/// Minutes and seconds, as on a player.
+String clockText(int ms) => '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLeft(2, '0')}';
 
 /// What is playing in this chat, above the messages: it can be paused or
 /// closed while its bubble is far up.
@@ -629,7 +624,7 @@ class NowPlaying extends StatelessWidget {
               ),
               if (audio.length > 0)
                 Text(
-                  '${_clock(audio.position)} / ${_clock(audio.length)}',
+                  '${clockText(audio.position)} / ${clockText(audio.length)}',
                   style: TextStyle(
                     fontSize: 12.5,
                     color: cs.onSurfaceVariant,
@@ -761,8 +756,8 @@ class ChatAttachment extends StatefulWidget {
   /// caption goes under it.
   final Widget? corner;
 
-  /// At the end of a voice note's or audio's last line: the time and ticks,
-  /// when no caption goes under it. No line of their own.
+  /// At the end of a voice note's, audio's or file's last line: the time and
+  /// ticks, when no caption goes under it. No line of their own.
   final Widget? meta;
 
   /// How wide [meta] is, with a gap: the room a line keeps for it at its end.
@@ -783,9 +778,8 @@ class ChatAttachment extends StatefulWidget {
   static bool tile(Msg m) =>
       m.media != null && m.st != 'cancelled' && (m.media!.kind == MediaKind.photo || m.media!.kind == MediaKind.video);
 
-  /// A voice note or audio: it can carry the time and ticks on its own line ([meta]).
-  static bool sound(Msg m) =>
-      m.media != null && m.st != 'cancelled' && (m.media!.kind == MediaKind.voice || m.media!.kind == MediaKind.audio);
+  /// A voice note, audio or a file: it can carry the time and ticks on its own line ([meta]).
+  static bool row(Msg m) => m.media != null && m.st != 'cancelled' && !tile(m);
 
   /// How wide photos, videos and players are in a bubble.
   static double width(BuildContext context) => min(MediaQuery.sizeOf(context).width * .72, 300);
@@ -805,8 +799,8 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _location = m.location;
-    if (m.complete && a.kind.gallery && m.location.startsWith('private:')) {
-      // Recover an interrupted gallery publication after an app restart.
+    if (m.location.startsWith('private:')) {
+      // Recover an interrupted save after an app restart.
       unawaited(widget.app.node.publish(widget.cid, m));
     }
     unawaited(_validate());
@@ -916,7 +910,7 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
         app.rtc!.retry(cid);
         app.rtc!.media.refresh(cid);
       } else {
-        if (a.kind.gallery) await app.native.galleryAccess();
+        await app.native.galleryAccess();
         await app.node.requestMedia(cid, m);
       }
       return;
@@ -927,20 +921,31 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
         if (mounted) setState(() => _missing = true);
         return;
       }
-      if (a.kind == MediaKind.file) {
-        final ok = await app.native.exportFile(a.label, app.node.mediaStream(cid, m));
-        if (ok && mounted) mediaNotice(context, 'Copy saved.');
-        return;
-      }
+      final file = a.kind == MediaKind.file;
       if (!app.node.inGallery(m) && m.complete) {
         if (!await app.native.galleryAccess()) {
-          if (mounted) mediaNotice(context, 'Allow gallery access to save this media.');
+          if (mounted) {
+            mediaNotice(
+              context,
+              file ? 'Allow storage access to save this file.' : 'Allow gallery access to save this media.',
+            );
+          }
           return;
         }
         await app.node.publish(cid, m);
       }
       if (a.kind != MediaKind.photo && !app.node.inGallery(m)) {
-        if (mounted) mediaNotice(context, 'Couldn’t save to the gallery yet. Check free space and try again.');
+        if (mounted) {
+          mediaNotice(
+            context,
+            'Couldn’t save ${file ? 'this file' : 'to the gallery'} yet. Check free space and try again.',
+          );
+        }
+        return;
+      }
+      if (file) {
+        final ok = await app.native.openFile(m.location);
+        if (!ok && mounted) mediaNotice(context, 'No app on this phone opens this file. It is in Download/Skibo.');
         return;
       }
       if (a.kind == MediaKind.photo && !app.node.inGallery(m) && a.size > 2048 * 2048 * 4) {
@@ -987,6 +992,7 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
         final waiting = !m.out && !_available, sending = preparing || m.canUnsend;
         // They may download it: one tap.
         final allow = m.st == 'offered' && c?.blocked == false && c?.known == true;
+        // Short: the time goes after it on the same line.
         final String? status;
         if (preparing) {
           status = 'Preparing · ${(m.prepared * 100).floor()}%';
@@ -1001,16 +1007,14 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
         } else if (waiting && m.st == 'failed') {
           status = 'Couldn’t download · Tap to retry';
         } else if (sending && m.awaitingPermission && progress == null) {
-          status = 'Waiting for receiver permission';
+          status = 'Waiting to be accepted';
         } else if (waiting || sending) {
           status = !direct
-              ? 'Waiting for a direct connection'
+              ? 'Waiting for connection'
               : !rtc.supportsMedia(cid)
               ? 'Your contact needs to update Skibo'
               : progress == null
-              ? (sending
-                    ? (m.permissionRevision > 0 ? 'Waiting for download' : 'Waiting for receiver permission')
-                    : 'Queued')
+              ? (sending ? (m.permissionRevision > 0 ? 'Waiting for download' : 'Waiting to be accepted') : 'Queued')
               : '${sending ? 'Sending' : 'Receiving'} · ${(progress * 100).round()}%';
         } else {
           status = null;
@@ -1020,10 +1024,12 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
                 _missing ||
                 m.st == 'unavailable' ||
                 m.st == 'offered' ||
+                (m.out && a.kind == MediaKind.file) || // the sender has it already
                 (sending && !(a.kind == MediaKind.photo && _available)) ||
                 (waiting && (c?.blocked != false || c?.known != true)));
-        // Download, retry or unsend: the one thing to do now. As big as play on a voice note or audio.
-        final round = ChatAttachment.sound(m) ? 40.0 : 44.0;
+        // Download, retry or unsend: the one thing to do now. As big as play on a voice note or audio
+        // (a photo or video makes its own, larger).
+        const round = 40.0;
         final _Round? action = sending
             ? _Round(
                 icon: Icons.close_rounded,
@@ -1175,10 +1181,10 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
     final file = a.kind == MediaKind.file, ending = file ? _ending(a.label) : '';
     final Widget leading =
         action ??
-        (file && ending.isNotEmpty
+        (file && ending.isNotEmpty && !_opening
             ? Container(
                 width: 40,
-                height: 46,
+                height: 40,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: color.withValues(alpha: .13), borderRadius: BorderRadius.circular(8)),
                 child: Text(
@@ -1186,10 +1192,10 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
                   style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: ending.length > 3 ? 10 : 12),
                 ),
               )
-            : _Round(icon: mediaIcon(a.kind), color: color, busy: _opening, size: sound ? 40 : 44));
-    final size = a.ms > 0 ? '${_clock(a.ms)} · ${sizeText(a.size)}' : sizeText(a.size);
-    // On a voice note or audio the download button says it is not here yet.
-    final detail = status ?? (allow ? (sound ? size : 'Not downloaded · $size') : null);
+            : _Round(icon: mediaIcon(a.kind), color: color, busy: _opening, size: 40));
+    // The download button says it is not here yet.
+    final detail =
+        status ?? [if (a.ms > 0) clockText(a.ms), sizeText(a.size), if (ending.isNotEmpty) ending].join(' · ');
     return SizedBox(
       width: w,
       child: InkWell(
@@ -1210,14 +1216,13 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
                         Expanded(
                           child: Text(
                             a.label,
-                            maxLines: 2,
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: color, fontWeight: FontWeight.w600, fontSize: 15),
                           ),
                         ),
                         // What it is, as on the player, when a button stands in its place.
-                        if (sound && action != null)
-                          Icon(mediaIcon(a.kind), size: 18, color: color.withValues(alpha: .55)),
+                        if (action != null) Icon(mediaIcon(a.kind), size: 18, color: color.withValues(alpha: .55)),
                       ],
                     ),
                     const SizedBox(height: 2),
@@ -1230,7 +1235,7 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
                             Text.rich(
                               TextSpan(
                                 children: [
-                                  TextSpan(text: detail ?? size),
+                                  TextSpan(text: detail),
                                   WidgetSpan(child: SizedBox(width: widget.metaRoom, height: 12)),
                                 ],
                               ),
@@ -1243,27 +1248,10 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
                         ),
                       )
                     else
-                      Text(
-                        detail ?? (ending.isEmpty ? size : '$size · $ending'),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: small,
-                      ),
+                      Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis, style: small),
                   ],
                 ),
               ),
-              if (file && action == null && _available && !_opening)
-                Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: Icon(
-                    Icons.download_rounded,
-                    size: 22,
-                    semanticLabel: 'Save a copy',
-                    color: color.withValues(alpha: .7),
-                  ),
-                ),
-              if (_opening && file)
-                SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2, color: color)),
             ],
           ),
         ),
@@ -1301,7 +1289,7 @@ class _PlayerState extends State<_Player> {
       final at = _drag?.round() ?? (mine ? audio.position : 0);
       final playing = mine && audio.playing, loading = mine && audio.loading;
       final time = total > 0
-          ? (playing || at > 0 ? '${_clock(at)} / ${_clock(total)}' : _clock(total))
+          ? (playing || at > 0 ? '${clockText(at)} / ${clockText(total)}' : clockText(total))
           : sizeText(a.size);
       final slider = SliderTheme.of(context).copyWith(
         trackHeight: 3,

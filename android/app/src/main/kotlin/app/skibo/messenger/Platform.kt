@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,9 +23,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -55,11 +59,13 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     private var pickedPhoto = false
     private var voiceReply: MethodChannel.Result? = null
     private var galleryReply: MethodChannel.Result? = null
+    private var audioReply: MethodChannel.Result? = null
     private val backupCache = File(context.cacheDir, "skibo-backups").apply {
         mkdirs()
         listFiles()?.forEach { it.delete() }
     }
     private val media = ChatMedia(context, engine.renderer)
+    private val scanner = CodeScanner()
     /** A call brought Skibo over a locked screen. */
     private var overLock = false
     val notes = Notes(context)
@@ -253,19 +259,37 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             "pickMedia" -> {
                 if (documentReply != null) return result.success(null)
                 pickedPhoto = call.arguments == "photo"
-                pickDocument(REQUEST_MEDIA, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(when (call.arguments) {
-                        "photo" -> "image/*"
-                        "video" -> "video/*"
-                        "audio" -> "audio/*"
-                        else -> "*/*"
-                    }))
+                val document = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                when (call.arguments) {
+                    "photo" -> pickDocument(REQUEST_MEDIA, result, gallery(true), document.setType("image/*"))
+                    "video" -> pickDocument(REQUEST_MEDIA, result, gallery(false), document.setType("video/*"))
+                    "audio" -> pickDocument(REQUEST_MEDIA, result, document.setType("audio/*"))
+                    else -> pickDocument(REQUEST_MEDIA, result, document.setType("*/*"))
+                }
             }
-            "exportFile" -> pickDocument(REQUEST_EXPORT, result, Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/octet-stream")
-                .putExtra(Intent.EXTRA_TITLE, call.arguments as String))
+            "audioAccess" -> {
+                val a = activity ?: return result.success(false)
+                val need = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+                    else Manifest.permission.READ_EXTERNAL_STORAGE
+                if (a.checkSelfPermission(need) == PackageManager.PERMISSION_GRANTED) {
+                    result.success(true)
+                } else {
+                    audioReply?.success(false)
+                    audioReply = result
+                    a.requestPermissions(arrayOf(need), PERMISSION_AUDIO)
+                }
+            }
+            "audioList" -> files.audio(result)
+            "audioOpen" -> files.chosen(ContentUris.withAppendedId(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, (call.arguments as Number).toLong()), false, result)
+            "openFile" -> files.view(call.arguments as String, result) { uri, type ->
+                try {
+                    activity?.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) != null
+                } catch (_: Exception) {
+                    false // no app for it
+                }
+            }
             "discardDraft" -> {
                 files.discard(call.arguments as String)
                 result.success(null)
@@ -275,9 +299,20 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             "mediaReader" -> files.reader(args["handle"] as? String, args["location"] as? String, result)
             "mediaRead" -> files.read(call.arguments as String, result)
             "mediaClose" -> files.close(call.arguments as String, result)
-            "galleryStart" -> files.gallery(args["kind"] as String, args["mime"] as String, result)
+            "galleryStart" -> files.gallery(args["kind"] as String, args["mime"] as String,
+                args["name"] as String, result)
             "mediaWrite" -> files.write(args["id"] as String, args["data"] as ByteArray, result)
             "mediaFinish" -> files.finish(args["id"] as String, args["ok"] == true, result)
+            "scanCode" -> scanner.start(call.arguments as String, result)
+            "scanStop" -> {
+                scanner.stop()
+                result.success(null)
+            }
+            "openAppSettings" -> {
+                openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")))
+                result.success(null)
+            }
             // Never asks: whether a ringing video call may show the camera already.
             "callAccess" -> result.success(
                 listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO).all {
@@ -421,6 +456,11 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             galleryReply = null
             return
         }
+        if (code == PERMISSION_AUDIO) {
+            audioReply?.success(ok)
+            audioReply = null
+            return
+        }
         if (code != PERMISSION_NOTIFICATIONS) return
         permissionReply?.success(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         permissionReply = null
@@ -479,12 +519,6 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 if (!ok || uri == null) return reply.success(null)
                 files.chosen(uri, pickedPhoto, reply)
             }
-            REQUEST_EXPORT -> {
-                val reply = documentReply.also { documentReply = null } ?: return
-                val uri = data?.data
-                if (!ok || uri == null) return reply.success(null)
-                files.export(uri, reply)
-            }
             REQUEST_BACKUP_CREATE -> {
                 val reply = documentReply.also { documentReply = null } ?: return
                 val uri = data?.data
@@ -522,18 +556,45 @@ class Platform(private val context: Context, engine: FlutterEngine) {
 
     private var documentReply: MethodChannel.Result? = null
 
-    /** Android's own "save to" or "open" screen: any app that keeps files can be chosen. */
-    private fun pickDocument(code: Int, result: MethodChannel.Result, intent: Intent) {
+    /**
+     * The gallery, to choose one photo or video: Android's own picker, which
+     * shows Skibo only what is chosen. Phones without it have a gallery app,
+     * whose answer Skibo can read if it may read the storage (Android 9 and
+     * older). Null when there is neither.
+     */
+    private fun gallery(photo: Boolean): Intent? {
+        if (PickVisualMedia.isPhotoPickerAvailable(context)) {
+            val type = if (photo) PickVisualMedia.ImageOnly else PickVisualMedia.VideoOnly
+            return PickVisualMedia().createIntent(context, PickVisualMediaRequest.Builder().setMediaType(type).build())
+        }
+        if (Build.VERSION.SDK_INT < 29 &&
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return Intent(Intent.ACTION_PICK).setDataAndType(
+            if (photo) MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            if (photo) "image/*" else "video/*")
+    }
+
+    /**
+     * Opens the first of [screens] that this phone has, such as Android's own
+     * "save to" or "open" screen, where any app that keeps files can be chosen.
+     */
+    private fun pickDocument(code: Int, result: MethodChannel.Result, vararg screens: Intent?) {
         val a = activity ?: return result.success(null)
         if (documentReply != null) return result.success(null)
         documentReply = result
-        try {
-            @Suppress("DEPRECATION")
-            a.startActivityForResult(intent, code)
-        } catch (_: Exception) {
-            documentReply = null
-            result.success(null)
+        for (screen in screens) {
+            try {
+                @Suppress("DEPRECATION")
+                a.startActivityForResult(screen ?: continue, code)
+                return
+            } catch (_: Exception) {
+                // Not on this phone: the next one.
+            }
         }
+        documentReply = null
+        result.success(null)
     }
 
     /** Replaces the backup file. Null when written, else why not: "gone" (no longer allowed, or deleted) or "failed". */
@@ -801,8 +862,8 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         // Drive.REQUEST owns 7305. Never route a picker result to OAuth.
         private const val REQUEST_MEDIA = 7306
         private const val PERMISSION_VOICE = 7307
-        private const val REQUEST_EXPORT = 7308
         private const val PERMISSION_GALLERY = 7309
+        private const val PERMISSION_AUDIO = 7310
         private const val MAX_BACKUP = 256 * 1024 * 1024
         private const val TAG = "Skibo"
     }

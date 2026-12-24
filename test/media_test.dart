@@ -30,7 +30,10 @@ void main() {
         codes[match[2]!] = match[1]!;
       }
     }
-    expect(codes.values, containsAll(['REQUEST_MEDIA', 'REQUEST', 'PERMISSION_VOICE', 'REQUEST_EXPORT']));
+    expect(
+      codes.values,
+      containsAll(['REQUEST_MEDIA', 'REQUEST', 'PERMISSION_VOICE', 'PERMISSION_GALLERY', 'PERMISSION_AUDIO']),
+    );
   });
 
   test('separate reception rules, backup policy and defaults survive restart', () {
@@ -237,6 +240,58 @@ void main() {
       final saved = await b.node.messages(a.id);
       expect(saved.firstWhere((m) => m.id == file.id).approved, isTrue);
       expect(saved.firstWhere((m) => m.id == first.id).st, 'cancelled');
+    });
+
+    test('a received file saves itself under its name, and the sender gets no second copy', () async {
+      final home = Net.home();
+      final a = await w.phone('A', home), b = await w.phone('B', home);
+      await w.meet(a, b);
+      await b.node.applyRule(ReceiveRule.ask);
+      final saved = <(String, Uint8List)>[];
+      var full = true;
+      Future<String> save(Attachment a, Stream<Uint8List> source) async {
+        final bytes = BytesBuilder();
+        await for (final part in source) {
+          bytes.add(part);
+        }
+        saved.add((a.label, bytes.takeBytes()));
+        if (full) throw const FileSystemException('No space left');
+        return 'Download/Skibo/${a.label}';
+      }
+
+      a.node.publishGallery = (_, _) async => fail('the sender has this file already');
+      b.node.publishGallery = save;
+      final data = Uint8List(234567)..[556] = 88;
+      final sent = await a.node.sendFile(
+        b.id,
+        Attachment.describe(MediaKind.file, data.length, name: 'book.pdf'),
+        Stream.value(data),
+      );
+      await until(() => b.node.contacts[a.id]!.unread == 1, what: 'the offer');
+      final got = (await b.node.messages(a.id)).single;
+      expect(got.st, 'offered');
+      expect(saved, isEmpty);
+      // Allowed once: everything after that happens by itself.
+      await b.node.requestMedia(a.id, got);
+      await a.state(b, sent, 'delivered');
+      await until(() => saved.length == 1, what: 'the first try');
+      await ms(50);
+      // No room for it: it stays here, encrypted, for another try.
+      expect(b.node.inGallery(got), isFalse);
+      expect(await b.node.mediaBytes(a.id, got), orderedEquals(data));
+      full = false;
+      await Future.wait([b.node.publish(a.id, got), b.node.publish(a.id, got)]);
+      expect(saved.length, 2, reason: 'one more, though asked twice');
+      expect(saved.last.$1, 'book.pdf');
+      expect(saved.last.$2, orderedEquals(data));
+      expect(got.location, 'Download/Skibo/book.pdf');
+      expect(await b.node.mediaFiles.sealedFile(a.id, got.id, false).exists(), isFalse);
+      // Seen too: still nothing is saved on the sender's phone.
+      await b.node.markRead(a.id);
+      await a.state(b, sent, 'seen');
+      await ms(50);
+      expect(a.node.inGallery(sent), isFalse);
+      expect(await a.node.mediaBytes(b.id, sent), orderedEquals(data));
     });
 
     test('a policy change pauses automatic downloads without revoking explicit approval', () async {

@@ -85,10 +85,10 @@ Android 7.0 or newer · Free
 There is no public list of names. One person shares an invite to start a new contact. After that Skibo tries to reconnect automatically, even after a move between networks.
 
 - **Share your invite:** tap the QR code icon at the top of **Chats**. Let the
-  other person scan the code with their phone's camera, or tap **Share invite
-  link** and send it to them.
-- **Use someone else's invite:** scan their code with your camera, or tap the
-  **Add contact** button on **Chats** and paste their link.
+  other person scan the code, or tap **Share invite link** and send it to them.
+- **Use someone else's invite:** tap the **Add contact** button on **Chats**,
+  then **Scan a QR code**, or paste their link there. Scanning with your
+  phone's own camera app works too.
 
 When someone adds you with your invite, they show up as a request. You decide
 whether to **Accept**. Replying to them accepts them too.
@@ -98,12 +98,15 @@ whether to **Accept**. Replying to them accepts them too.
 <img src="site/assets/icons/chat.svg" width="28" align="left" alt="">
 
 Tap **＋** in the message field to select a photo, take a picture, or attach
-a video, audio recording or file. Tap the microphone to record a voice note.
+a video, audio recording or file. Photos and videos come from your gallery.
+Audio comes from a list of what is on your phone, newest first. Skibo asks
+before it makes that list; if you say no, you choose from your files instead.
+Tap the microphone to record a voice note.
 **Stop and review** puts it in the composer. Tap the preview to play it, **×**
 to discard it, or **Send** to share it with an optional caption.
 
 Use **1.3.0 or newer** on both phones. Skibo streams large files without an app size
-cap. You need enough free space for the transfer and the gallery copy.
+cap. You need enough free space for the transfer and the saved copy.
 Sharing as a photo removes camera metadata and resizes the image to at most
 2048 pixels on its longer side. **Choose a file** sends the original bytes,
 including any embedded metadata.
@@ -178,13 +181,14 @@ haven't seen yet. Open your own strand to see who has seen it.
 
 <img src="site/assets/screens/backup.png" width="200" align="right" alt="Storage and backup: Google Drive and a memory card">
 
-Messages, contacts, settings, file references, general files and partial
-transfers are encrypted in Skibo’s private storage. Tap a general file to
-export a copy to a location you choose. Completed photos, videos and audio
-appear in the **Skibo** folders under **Pictures**, **Movies** and **Music**
-on the phone’s primary storage. Gallery and music apps can access them.
-They can remain after deleting a chat or uninstalling Skibo. Check your
-gallery app’s cloud sync settings if you want these files to stay local.
+Messages, contacts, settings, file references, files you send and partial
+transfers are encrypted in Skibo’s private storage. Completed photos, videos
+and audio appear in the **Skibo** folders under **Pictures**, **Movies** and
+**Music** on the phone’s primary storage. Any other file you receive is saved
+under its own name in **Download/Skibo**. Tap it in the chat to open it.
+Gallery, music and file apps can access all of these. They can remain after
+deleting a chat or uninstalling Skibo. Check your gallery app’s cloud sync
+settings if you want these files to stay local.
 
 Chat bubbles check the saved media location, name and size. If a file has
 moved, been renamed, been trashed or been deleted, the bubble indicates

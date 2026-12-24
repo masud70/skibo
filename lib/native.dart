@@ -128,7 +128,18 @@ class Native {
 
   Future<void> share(String text) => _invoke('share', text);
 
+  /// One thing to send, from the gallery ('photo', 'video') or the phone's
+  /// file picker ('audio', 'file'). Null when nothing was chosen.
   Future<Object?> pickMedia(String kind) => _ch.invokeMethod<Object>('pickMedia', kind);
+
+  /// Whether Skibo may list the audio on this phone. Asks if it can.
+  Future<bool> audioAccess() async => await _invoke<bool>('audioAccess') ?? false;
+
+  /// That list, newest first: id, title, artist, ms and size of each.
+  Future<List<Map>> audioList() async => (await _ch.invokeMethod<List>('audioList'))!.cast<Map>();
+
+  /// One of the list, as [pickMedia] gives it.
+  Future<Object?> audioOpen(int id) => _ch.invokeMethod<Object>('audioOpen', id);
   Future<void> discardDraft(String handle) => _invoke('discardDraft', handle);
   Future<bool> voiceAccess() async => await _invoke<bool>('voiceAccess') ?? false;
 
@@ -173,17 +184,23 @@ class Native {
     return _ch.invokeMethod<String>('mediaFinish', {'id': id, 'ok': true});
   }
 
-  Future<String> publish(String kind, String mime, Stream<Uint8List> source) async {
-    final id = (await _ch.invokeMethod<String>('galleryStart', {'kind': kind, 'mime': mime}))!;
+  /// Saves media in Skibo's gallery folders, or a file under its own [name] in
+  /// Download/Skibo. Returns where it is.
+  Future<String> publish(String kind, String mime, String name, Stream<Uint8List> source) async {
+    final id = (await _ch.invokeMethod<String>('galleryStart', {'kind': kind, 'mime': mime, 'name': name}))!;
     return (await _copy(id, source))!;
   }
 
-  Future<bool> exportFile(String name, Stream<Uint8List> source) async {
-    final id = await _ch.invokeMethod<String>('exportFile', name);
-    if (id == null) return false;
-    await _copy(id, source);
-    return true;
-  }
+  /// The text of the first QR code the open camera [track] sees. Null when
+  /// stopped.
+  Future<String?> scanCode(String track) => _invoke<String>('scanCode', track);
+  Future<void> scanStop() => _invoke('scanStop');
+
+  /// Android's page about Skibo, with its permissions.
+  Future<void> openAppSettings() => _invoke('openAppSettings');
+
+  /// Opens a saved file in the app the phone has for it. False if there is none.
+  Future<bool> openFile(String location) async => await _invoke<bool>('openFile', location) ?? false;
 
   Future<Map?> prepareMedia(int session, Uint8List? bytes, {required bool video, String? handle, String? location}) =>
       _invoke<Map>('prepareMedia', {

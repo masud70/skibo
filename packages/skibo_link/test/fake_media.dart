@@ -22,6 +22,7 @@ abstract final class FakeMedia {
     permission = null;
     asked.clear();
     open.clear();
+    m.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Event'), (_) async => null);
     m.setMockMethodCallHandler(const MethodChannel('FlutterWebRTC.Method'), (c) async {
       final a = c.arguments is Map ? c.arguments as Map : const {};
       asked.add(c.method);
