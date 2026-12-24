@@ -42,11 +42,11 @@
       <section class="short" aria-labelledby="short">
         <h2 id="short">The short version</h2>
         <ul>
-          <li>Skibo has no accounts, and its makers run no servers for your messages. Your messages, calls and contacts are never sent to them.</li>
+          <li>You don’t sign up with Skibo’s makers, and they run no servers for your messages. Your messages, calls and contacts are never sent to them.</li>
           <li>Messages and calls are end-to-end encrypted. Only you and the person you talk to can read or hear them.</li>
           <li>There are no ads, no trackers, no usage statistics and no crash reports.</li>
           <li>To connect phones without a server, Skibo has to show your internet address to some other devices. <a href="#leaves">See which ones</a>.</li>
-          <li>Google Drive is optional. You can connect a <a href="#google-drive">mailbox</a>, a <a href="#backups">private backup</a>, or both. You approve each feature separately.</li>
+          <li>Your <a href="#backups">backup</a> is kept in your own Google Drive. It has no password, so whoever can sign in to your Google account can restore it. Skibo can see only <a href="#google-drive">its own files</a> there.</li>
         </ul>
       </section>
 
@@ -55,7 +55,7 @@
       <ul>
         <li>the name you pick, your profile photo if you add one, and the keys that are your identity</li>
         <li>your contacts, messages, call history and strands (posts that last 24 hours)</li>
-        <li>your settings, including the email address of your Google account if you connect Google Drive</li>
+        <li>your settings, including the email address of the Google account you connect</li>
         <li>a copy of each document or other file you send</li>
       </ul>
       <p>Finished photos, videos, audio and voice notes are different. They go into the <strong>Skibo</strong> folders under Pictures, Movies and Music, where your gallery and music apps can open them. Other files you receive, such as documents, go into the <strong>Skibo</strong> folder under Download. If an app on your phone copies those folders to a cloud service, these files go along.</p>
@@ -94,46 +94,61 @@
       <p>Your phone can help too. <strong>Help my contacts connect</strong> is on when you start using Skibo. It passes on sealed traffic between your contacts, and you can turn it off at any time under <strong>You → Connections</strong>.</p>
 
       <h2 id="google-drive">Google Drive</h2>
-      <p>The <strong>Google Drive mailbox</strong> lets a message wait in your own Google Drive when your contact’s phone can’t be reached. It does nothing in your Drive until you choose <strong>Connect Google Drive</strong> and agree on Google’s own screen. The rest of Skibo works without it.</p>
+      <p>When you set up Skibo, you choose a Google account and agree on Google’s own screen. Skibo uses this one account for two things:</p>
+      <ul>
+        <li><strong>Your backup</strong>, so that your account and chats come back when you reinstall Skibo or change phones. See <a href="#backups">Backups</a>.</li>
+        <li><strong>The Google Drive mailbox</strong>, where a message can wait when your contact’s phone can’t be reached. You can turn it off.</li>
+      </ul>
+      <p>On a phone without Google Play services, Skibo works without both.</p>
 
       <h3>What Skibo can access</h3>
       <ul>
-        <li><strong>Mailbox files.</strong> The mailbox requests <code>drive.file</code> for files Skibo creates or that you share with it.</li>
-        <li><strong>Private backups.</strong> If you choose Google Drive for backups, Skibo requests <code>drive.appdata</code> to manage its own hidden app data. Neither permission gives Skibo general access to your Drive.</li>
+        <li><strong>Backup.</strong> Skibo requests <code>drive.appdata</code> to manage its own hidden app data.</li>
+        <li><strong>Mailbox files.</strong> Skibo requests <code>drive.file</code> for files it creates or that you share with it. Neither permission gives Skibo general access to your Drive.</li>
         <li><strong>Your Google account’s email address.</strong> Skibo shows it in the settings, so you know which account is connected, and uses it to sign in to the same account again.</li>
       </ul>
 
       <h3>How Skibo uses it</h3>
-      <p>Skibo makes a folder called <strong>Skibo mailbox</strong> with small files for each of your contacts. They hold encrypted messages and notices about attachments, never the attachments themselves. When you connect, Skibo also makes a small test file and deletes it again. This access is used only to deliver your messages.</p>
+      <p>For the mailbox, Skibo makes a folder called <strong>Skibo mailbox</strong> with small files for each of your contacts. They hold encrypted messages and notices about attachments, never the attachments themselves. When you connect, Skibo also makes a small test file and deletes it again. Skibo uses its access only to deliver your messages and to save and restore your backup.</p>
 
       <h3>Where it is kept</h3>
-      <p>The email address is stored encrypted on your phone. If you make a <a href="#backups">backup</a>, it is inside, sealed with your password. Google Play services on your phone handles the sign-in and gives Skibo a short-lived pass, which Skibo holds in memory only. None of this is sent to Skibo’s makers.</p>
+      <p>The email address is stored encrypted on your phone. It is also inside your <a href="#backups">backups</a>. Google Play services on your phone handles the sign-in and gives Skibo a short-lived pass, which Skibo holds in memory only. None of this is sent to Skibo’s makers.</p>
 
       <h3>Who it is shared with</h3>
       <ul>
         <li><strong>Your contact.</strong> Each mailbox file can be downloaded by anyone who has its link, without signing in. Skibo gives the link only to the contact the file is for, and only that contact can open the messages in it. Someone with the link may also see details Google shows about a shared file, such as the owner’s name, its size and when it changed. Skibo never shares your backup with contacts.</li>
-        <li><strong>Google.</strong> Google stores the files and can see details about them and about who downloads them, but not what the messages say. <a href="https://policies.google.com/privacy">Google’s privacy policy</a> applies.</li>
+        <li><strong>Google.</strong> Google stores the files and can see details about them and about who downloads them. It can’t read the messages in the mailbox. The backup has no password, so Google could technically open it. <a href="https://policies.google.com/privacy">Google’s privacy policy</a> applies.</li>
         <li><strong>Nobody else.</strong> Skibo doesn’t sell this data, use it for ads, or use it to train AI.</li>
       </ul>
 
       <h3>How long it stays, and how to remove it</h3>
       <ul>
         <li>Once your contact’s phone confirms a message, Skibo removes it from your Drive the next time it can reach Google. A message that is never confirmed stays until you turn the mailbox off or delete the contact.</li>
-        <li>Turn off <strong>You → Connections → Google Drive mailbox</strong>, and Skibo deletes the mailbox folder and clears the mailbox account. If a backup uses the same account, Skibo keeps that connection and its email address. Otherwise Skibo asks Google to revoke access. If Google can’t be reached, Skibo tries cleanup again later.</li>
+        <li>Turn off <strong>You → Connections → Google Drive mailbox</strong>, and Skibo deletes the mailbox folder. Your backup stays connected. If Google can’t be reached, Skibo tries again later.</li>
+        <li>If you choose <strong>Change Google account</strong> under <strong>You → Storage and backup</strong>, your backup and mailbox move to the new account. Once the new backup is complete, Skibo deletes its files in the old account and asks Google to revoke its access there.</li>
         <li>Turn the mailbox off <strong>before</strong> you uninstall Skibo. An app that is gone can’t clean up. You can always delete the <strong>Skibo mailbox</strong> folder in Google Drive yourself.</li>
         <li>You can also remove Skibo’s access under <a href="https://myaccount.google.com/connections">your Google account’s connections</a>. Then delete the folder yourself, as Skibo can no longer reach it.</li>
       </ul>
 
       <h3>If a contact uses the mailbox</h3>
-      <p>Your phone may download a message from your contact’s Drive, even if you never connected Google Drive yourself. It does this without signing in. Google sees your internet address, as with any download.</p>
+      <p>Your phone may download a message from your contact’s Drive, even if your own mailbox is off. It does this without signing in. Google sees your internet address, as with any download.</p>
 
       <h3>Google’s rules</h3>
       <p>Skibo’s use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
       <h2 id="backups">Backups</h2>
-      <p>Backups are optional and separate from the mailbox. You choose a password and where to keep a copy. Skibo encrypts it on your phone. If you choose <strong>Google Drive</strong>, Skibo saves the encrypted copy in its <a href="https://developers.google.com/workspace/drive/api/guides/appdata">hidden app data folder</a>. To restore, choose Google Drive in Skibo and use the same account and backup password. Other storage apps, memory cards and older visible files use Android’s file picker.</p>
+      <h3>In your Google Drive</h3>
+      <p>Skibo saves a backup in its <a href="https://developers.google.com/workspace/drive/api/guides/appdata">hidden app data folder</a> in your Google Drive, first right after setup. It holds your identity, contacts, chats and settings, and your attachments if you turn that on. With it, Skibo notes your name and how many contacts you have, to show you whose backup it is. When you set up Skibo again with the same Google account, everything saved there comes back.</p>
+      <p><strong>This backup has no password.</strong> Your Google account protects it. Anyone who can sign in to that account can restore the backup and read your chats, and Google could technically open it. Protect the account with a strong password and <a href="https://support.google.com/accounts/answer/185839">2-Step Verification</a>.</p>
+      <p>A Google account holds one Skibo account. If you create a new one instead of bringing back the saved one, Skibo asks you first, then deletes the saved backup and its mailbox.</p>
+
+      <h3>Other copies</h3>
+      <p>You can add copies in other storage apps or on a memory card. Skibo encrypts these on your phone with a backup password you choose. Skibo’s makers don’t have that password and can’t reset it.</p>
+
+      <h3>Keeping them up to date</h3>
       <p>When you tap <strong>Sync now</strong> or an automatic sync is due, Skibo reads the connected backup and merges it with your chats. Automatic sync targets 3 AM local time on the days you choose and waits for an allowed connection. Missing messages and backed-up attachments can return, including files removed from Gallery. Skibo keeps encrypted records of deletions made in the app so that the next successful sync removes those items from the backup. Disconnected files and older versions kept by a storage provider are outside this sync.</p>
-      <p>The storage provider can see the encrypted file, its size and when it changes. Skibo’s makers don’t have your password and can’t reset it. Removing a place or turning backup off leaves the existing backup in place. To erase a hidden backup, open <strong>You → Storage and backup</strong>, open the menu beside the connected Google account and choose <strong>Delete Drive backup</strong>. If you disconnected it, reconnect first. Delete visible files where you saved them.</p>
+      <h3>Deleting them</h3>
+      <p>To erase the backup in Google Drive, open <strong>You → Storage and backup</strong>, open the menu beside your Google account and choose <strong>Delete Drive backup</strong>. Skibo then saves a new one only when you tap <strong>Sync now</strong> or set a schedule again. Removing another copy in Skibo leaves the file where it is. Delete it where you saved it.</p>
 
       <h2 id="permissions">Permissions Skibo asks for</h2>
       <table>
@@ -141,7 +156,8 @@
         <tbody>
           <tr><th scope="row">Camera</th><td>Video calls, photos you take in Skibo, and scanning a contact’s QR code. The scanner reads the code on your phone and keeps no pictures. While a video call rings, you may see your own picture. It is sent only after you accept.</td></tr>
           <tr><th scope="row">Microphone</th><td>Calls and voice notes.</td></tr>
-          <tr><th scope="row">Notifications</th><td>Telling you about messages and calls, also on the lock screen.</td></tr>
+          <tr><th scope="row">Notifications</th><td>Telling you about messages and calls.</td></tr>
+          <tr><th scope="row">Calls over the lock screen</th><td>Showing an incoming call while your phone is locked. Android calls this “full-screen” notifications or alerts.</td></tr>
           <tr><th scope="row">Network and Wi-Fi</th><td>Connecting to your contacts’ phones.</td></tr>
           <tr><th scope="row">Bluetooth</th><td>Using a headset during calls.</td></tr>
           <tr><th scope="row">Running in the background</th><td>Receiving messages and calls while Skibo is closed.</td></tr>
@@ -157,8 +173,8 @@
         <li>Within 10 minutes of sending, long-press a message or attachment and choose <strong>Delete</strong>. <strong>Delete for me</strong> removes your copy. The sender can also choose <strong>Delete for everyone</strong>. Skibo sends an encrypted request when the other phone can be reached. Deletion there is not guaranteed. Skibo tries to remove the file it saved, but moved, forwarded or separately saved copies can remain.</li>
         <li><strong>One person:</strong> deleting a contact removes them and the whole conversation from your phone.</li>
         <li><strong>Strands:</strong> delete one at any time. Otherwise they go after 24 hours.</li>
-        <li><strong>Everything in Skibo:</strong> delete any hidden Drive backup you want to erase, turn off the Google Drive mailbox if you use it, then uninstall Skibo.</li>
-        <li><strong>What remains:</strong> media and files in the Skibo folders under Pictures, Movies, Music and Download, and backups you made. Delete those yourself.</li>
+        <li><strong>Everything in Skibo:</strong> turn off the Google Drive mailbox, choose <strong>Delete Drive backup</strong>, then uninstall Skibo.</li>
+        <li><strong>What remains:</strong> media and files in the Skibo folders under Pictures, Movies, Music and Download, copies of your backup in other places, and the Drive backup if you didn’t delete it. Delete those yourself.</li>
       </ul>
       <p>What you sent to someone stays on their phone. Skibo can’t take it back from there.</p>
 

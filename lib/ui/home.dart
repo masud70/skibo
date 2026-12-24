@@ -149,6 +149,14 @@ class ChatsTab extends StatelessWidget {
                     TextButton(onPressed: app.askNotifications, child: const Text('Turn on')),
                   ],
                 ),
+              if (app.drivePlace?.error == 'auth')
+                MaterialBanner(
+                  leading: Icon(Icons.sync_problem, color: cs.error),
+                  content: const Text('Google needs your permission to back up your account and chats.'),
+                  actions: [
+                    TextButton(onPressed: () => push(context, BackupScreen(app: app)), child: const Text('Open')),
+                  ],
+                ),
               if (!app.backupOn && !app.prefs.backupAsked && chats.isNotEmpty)
                 MaterialBanner(
                   leading: Icon(Icons.backup_outlined, color: cs.primary),

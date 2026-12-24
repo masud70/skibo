@@ -10,12 +10,23 @@ class DriveSnapshot {
   final String id, name, version;
   final int size;
   final DateTime modified;
-  DriveSnapshot._(Map j)
+
+  /// Whose backup it is and how many contacts are in it, to show before it is
+  /// downloaded. Null for one that Skibo 1.3.3 wrote.
+  final String? owner;
+  final int? contacts;
+
+  /// It opens without a password.
+  final bool open;
+  DriveSnapshot.fromJson(Map j)
     : id = j['id'],
       name = j['name'],
       version = j['version'],
       size = int.parse(j['size']),
-      modified = DateTime.parse(j['modifiedTime']).toLocal() {
+      modified = DateTime.parse(j['modifiedTime']).toLocal(),
+      owner = (j['appProperties'] as Map?)?['owner'] as String?,
+      contacts = int.tryParse('${(j['appProperties'] as Map?)?['contacts']}'),
+      open = (j['appProperties'] as Map?)?['open'] == '1' {
     if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(id) || size <= 0) throw const FormatException();
   }
 }
@@ -34,7 +45,7 @@ class DriveBackup {
   String? _token;
   static const _prefix = 'skibo-backup-v1-';
   static const _timeout = Duration(minutes: 2);
-  static const _fields = 'id,name,version,size,modifiedTime';
+  static const _fields = 'id,name,version,size,modifiedTime,appProperties';
 
   DriveBackup(this.authorize, {Uri? api}) : _api = api ?? Uri.https('www.googleapis.com');
 
@@ -42,6 +53,16 @@ class DriveBackup {
 
   // Several Skibo identities can share one Google account.
   static String nameFor(String identity) => '$_prefix${hex(Crypto.sha256(utf8b('skibo/backup/$identity')))}';
+
+  /// What the file says about itself, for [DriveSnapshot]. Google takes up to
+  /// 124 bytes for each.
+  static Map<String, String> aboutFile(String owner, int contacts) {
+    var name = owner;
+    while (utf8.encode(name).length > 100) {
+      name = String.fromCharCodes(name.runes.take(name.runes.length - 1));
+    }
+    return {'owner': name, 'contacts': '$contacts', 'open': '1'};
+  }
 
   Uri _uri(String path, Map<String, String> query) => _api.replace(path: path, queryParameters: query);
 
@@ -117,7 +138,7 @@ class DriveBackup {
       );
       if (r['incompleteSearch'] == true) throw const DriveBackupError('failed');
       for (final item in r['files'] as List) {
-        final file = DriveSnapshot._(item);
+        final file = DriveSnapshot.fromJson(item);
         if (file.name.startsWith(_prefix) && (identity == null || file.name == nameFor(identity))) {
           result.add(file);
         }
@@ -146,6 +167,7 @@ class DriveBackup {
     String identity,
     DriveSnapshot? before,
     File encrypted, {
+    Map<String, String> about = const {},
     Future<bool> Function()? canUpload,
   }) async {
     final current = await find(identity);
@@ -160,8 +182,9 @@ class DriveBackup {
             'name': nameFor(identity),
             'parents': ['appDataFolder'],
             'mimeType': 'application/octet-stream',
+            if (about.isNotEmpty) 'appProperties': about,
           }
-        : <String, dynamic>{};
+        : {if (about.isNotEmpty) 'appProperties': about};
     final init = await _request(
       before == null ? 'POST' : 'PATCH',
       _uri(path, {'uploadType': 'resumable', 'fields': _fields}),
@@ -189,7 +212,7 @@ class DriveBackup {
           allowed: canUpload,
         );
         if (r.statusCode != 308) {
-          final stored = DriveSnapshot._(await _json(r));
+          final stored = DriveSnapshot.fromJson(await _json(r));
           if (end != length ||
               stored.size != length ||
               stored.name != nameFor(identity) ||
@@ -210,7 +233,11 @@ class DriveBackup {
   }
 
   Future<void> delete(DriveSnapshot file) async {
-    final response = await _request('DELETE', _uri('/drive/v3/files/${file.id}', {}));
-    await response.drain<void>().timeout(_timeout);
+    try {
+      final response = await _request('DELETE', _uri('/drive/v3/files/${file.id}', {}));
+      await response.drain<void>().timeout(_timeout);
+    } on DriveBackupError catch (e) {
+      if (e.reason != 'missing-file') rethrow; // gone already: a second try
+    }
   }
 }

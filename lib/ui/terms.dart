@@ -15,9 +15,10 @@ const kTerms = <(String, String)>[
   (
     'Your keys, your data',
     'Your identity is a key made on this phone, and your contacts and messages are stored here, encrypted. '
-        'If you turn on backup, Skibo also saves encrypted copies in places you choose, such as your own '
-        'Google Drive or a memory card, as often as you choose. Only your backup password opens them. Without '
-        'a backup, losing this phone or removing Skibo loses them for good.',
+        'Skibo also saves a backup in your own Google Drive, in a folder that only Skibo uses. It has no password: '
+        'anyone who can sign in to your Google account can restore it, and Google could technically open it. '
+        'You can add encrypted copies in other places. Only your backup password opens those. '
+        'Without a backup, losing this phone or removing Skibo loses everything for good.',
   ),
   (
     'Photos, recordings and files',
@@ -25,7 +26,7 @@ const kTerms = <(String, String)>[
         'Completed photos, videos and audio, including voice notes, are saved in public media folders on this phone. '
         'Other files you receive are saved in its Download folder. '
         'Gallery apps, file apps and their cloud sync features can access them. They remain when you delete a chat. '
-        'You can include attachments in encrypted backups.',
+        'You can include attachments in backups.',
   ),
   (
     'How phones find each other',
@@ -34,10 +35,10 @@ const kTerms = <(String, String)>[
   ),
   (
     'When phones can’t connect',
-    'A message can then wait, sealed, in that phone book, on the phone of a mutual contact, or, after you '
-        'authorize it, in your own Google Drive. A call can run through such a contact’s phone. Nobody on the way '
+    'A message can then wait, sealed, in that phone book, on the phone of a mutual contact, '
+        'or in your own Google Drive. A call can run through such a contact’s phone. Nobody on the way '
         'can open the content. You can let your phone forward calls or hold encrypted messages for mutual contacts over Wi-Fi. This uses data and battery. '
-        'Forwarding and Drive mailbox are on by default. Drive requires your permission. You can turn either off under You → Connections.',
+        'Forwarding and the Google Drive mailbox are on by default. You can turn either off under You → Connections.',
   ),
   (
     'What others can see',

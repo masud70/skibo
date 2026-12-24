@@ -3,7 +3,7 @@ description: "Skibo: a private messenger without a central messaging server"
 publish_to: 'none'
 
 # Shown in the app under You (kVersion in lib/ui/settings.dart).
-version: 1.3.3+8
+version: 1.3.4+9
 
 environment:
   sdk: ^3.14.0

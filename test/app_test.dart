@@ -23,7 +23,8 @@ import 'package:material_ui/material_ui.dart'
         Slider,
         SnackBar,
         SwitchListTile,
-        Theme;
+        Theme,
+        TextField;
 import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/drive_backup.dart';
@@ -117,13 +118,93 @@ class _Drive extends GoogleDrive {
   @override
   Future<void> clear() => _do('clear', null);
   @override
+  Future<void> clearOthers() => _do('clear others', null);
+  @override
   Future<void> check() async {
     if (checkTrouble case final why?) throw DriveException(why, 'probe');
     await _do('check', null);
   }
 }
 
+/// Google's side of the hidden backups: what lies in each account, and which
+/// one the user picks.
+class _Google {
+  final files = <String, List<(Map<String, Object?>, Uint8List)>>{};
+  String picks = 'me@example.com';
+  String? error;
+  int asked = 0, _n = 0;
+
+  List<(Map<String, Object?>, Uint8List)> of(String account) => files[account] ??= [];
+
+  /// A file as Skibo 1.3.3 left it when [about] is empty.
+  void put(String account, String name, Uint8List bytes, [Map<String, String> about = const {}, String? id]) =>
+      of(account).add((
+        {
+          'id': id ?? 'file${++_n}',
+          'name': name,
+          'version': '${++_n}',
+          'size': '${bytes.length}',
+          'modifiedTime': DateTime.now().toUtc().toIso8601String(),
+          if (about.isNotEmpty) 'appProperties': about,
+        },
+        bytes,
+      ));
+
+  DriveBackup open({String? account, bool ask = false}) => _Hidden(this, account, ask);
+}
+
+class _Hidden implements DriveBackup {
+  final _Google google;
+  String? at;
+  final bool ask;
+  _Hidden(this.google, this.at, this.ask);
+
+  List<(Map<String, Object?>, Uint8List)> get _files {
+    if (google.error case final why?) throw DriveBackupError(why);
+    if (at == null && !ask) throw const DriveBackupError('ask');
+    return google.of(at ??= google.picks);
+  }
+
+  @override
+  Future<String> account() async {
+    google.asked++;
+    _files;
+    return at!;
+  }
+
+  @override
+  Future<List<DriveSnapshot>> list({String? identity}) async => [
+    for (final (j, _) in _files)
+      if (identity == null || j['name'] == DriveBackup.nameFor(identity)) DriveSnapshot.fromJson(j),
+  ];
+  @override
+  Future<DriveSnapshot?> find(String identity) async => (await list(identity: identity)).singleOrNull;
+  @override
+  Future<void> download(DriveSnapshot file, File to) =>
+      to.writeAsBytes(_files.firstWhere((f) => f.$1['id'] == file.id).$2);
+  @override
+  Future<void> save(
+    String identity,
+    DriveSnapshot? before,
+    File encrypted, {
+    Map<String, String> about = const {},
+    Future<bool> Function()? canUpload,
+  }) async {
+    _files.removeWhere((f) => f.$1['id'] == before?.id);
+    google.put(at!, DriveBackup.nameFor(identity), await encrypted.readAsBytes(), about, before?.id);
+  }
+
+  @override
+  Future<void> delete(DriveSnapshot file) async => _files.removeWhere((f) => f.$1['id'] == file.id);
+  @override
+  void close() {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Node extends SkiboNode {
+  @override
+  Future<void> start() async {} // no network here
   _Node() : super(Store(Directory.systemTemp.createTempSync('skibo_app_test')), MemoryVault());
 
   late final links = _Link(this);
@@ -587,23 +668,37 @@ void main() {
   });
 
   group('background', () {
-    test('Android is asked once, on screen, to let Skibo run in the background without a notification', () async {
+    testWidgets('after an update, what Android must allow is asked once', (tester) async {
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
-        return c.method == 'status' ? {'notifications': true, 'battery': false} : null;
+        return c.method == 'status' ? {'notifications': true, 'battery': true, 'fullScreen': false} : null;
       });
-      await app.refreshPermissions();
-      expect(named('requestBattery'), isEmpty, reason: 'not before setup');
-      await node.createIdentity('Me');
-      go(AppLifecycleState.paused);
-      await app.refreshPermissions();
-      expect(named('requestBattery'), isEmpty, reason: 'not while in the background');
-      go(AppLifecycleState.resumed);
-      await settle(50);
-      await app.refreshPermissions();
-      expect(named('requestBattery'), hasLength(1));
-      expect(app.prefs.askedBackground, isTrue);
-      expect(Prefs.fromJson(await node.store.readDoc('settings')).askedBackground, isTrue);
+      await tester.runAsync(() async {
+        await node.createIdentity('Me');
+        app.prefs.terms = kTermsVersion;
+        await app.refreshPermissions();
+      });
+      expect(app.ready, isTrue);
+      await tester.pumpWidget(SkiboApp(app: app));
+      await tester.pump();
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(find.text('Never miss a call'), findsOneWidget);
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Not now'));
+        await settle(50);
+      });
+      await tester.pump();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(named('openFullScreenSettings'), isEmpty);
+      final saved = await tester.runAsync(() => node.store.readDoc('settings'));
+      expect(Prefs.fromJson(saved).askedPermissions, isTrue);
+    });
+
+    test('a new account is not asked again once it is set up', () async {
+      app.prefs.google = '';
+      await app.createIdentity('Me');
+      app.permissions.value = {'notifications': false};
+      expect(app.permissionsToAsk, isFalse);
     });
   });
 
@@ -1756,6 +1851,52 @@ void main() {
       expect((app.prefs.helpContacts, node.link.helpContacts), (false, false));
     });
 
+    testWidgets('a long account or file name never squeezes its row, and the names under You line up', (tester) async {
+      const email = 'a.rather.long.address.for.a.person@example.com';
+      await tester.runAsync(() async {
+        await node.createIdentity('~Me~');
+        await app.setBackupPassword('long enough');
+      });
+      for (final place in [
+        BackupPlace.drive(email),
+        BackupPlace(uri: 'content://x', name: 'A file with a very long name that goes on and on.skibo'),
+      ]) {
+        app.prefs.backupPlaces
+          ..clear()
+          ..add(place);
+        await show(tester, SettingsScreen(app: app, key: ValueKey(place.uri)));
+        final last = find.text(kVersion);
+        await tester.scrollUntilVisible(last, 300, scrollable: find.byType(Scrollable).last);
+        await tester.pumpAndSettle();
+        final title = find.text('Storage and backup'), terms = find.text('Terms');
+        // The test font is wide: a line for each of its three words, none of them broken.
+        expect(tester.getSize(title).height, lessThanOrEqualTo(3 * tester.getSize(terms).height));
+        expect(tester.getTopLeft(title).dx, tester.getTopLeft(terms).dx);
+        expect(tester.getTopLeft(find.text('Skibo').last).dx, tester.getTopLeft(terms).dx);
+        expect(find.textContaining(email), findsNothing);
+        expect(find.text('Google Drive'), place.driveAccount == null ? findsNothing : findsOneWidget);
+
+        await show(tester, BackupScreen(app: app, key: ValueKey('backup ${place.uri}')));
+        await tester.scrollUntilVisible(find.text(place.title), 200, scrollable: find.byType(Scrollable).last);
+        expect(find.text(email), place.driveAccount == null ? findsNothing : findsOneWidget);
+        expect(find.text(place.title), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    test('the letters in a picture leave out symbols', () {
+      expect(['~Masud~', 'Rosa Vega', '~Ana~ (work)', 'Ben 🌸', '🌸', '', 'রোজা', '7 Up'].map(initialsOf), [
+        'M',
+        'RV',
+        'AW',
+        'B',
+        '🌸',
+        '?',
+        'রো',
+        '7U',
+      ]);
+    });
+
     testWidgets('an upgrade keeps the identity behind the current terms', (tester) async {
       await tester.runAsync(() => node.createIdentity('Me'));
       app.prefs.terms = 'older';
@@ -1772,14 +1913,8 @@ void main() {
       expect(app.ready, isTrue);
     });
 
-    testWidgets('setup starts with the terms; accepting them leads to the identity', (tester) async {
-      await show(
-        tester,
-        ListenableBuilder(
-          listenable: app,
-          builder: (_, _) => OnboardingScreen(app: app),
-        ),
-      );
+    testWidgets('setup starts with the terms, and then asks for a Google account before anything else', (tester) async {
+      await show(tester, OnboardingScreen(app: app));
       expect(find.text('Terms'), findsOneWidget);
       expect(find.text('Decline'), findsOneWidget);
       expect(find.text('Start'), findsNothing);
@@ -1789,25 +1924,12 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(app.prefs.terms, kTermsVersion);
-      expect(find.text('Start'), findsOneWidget);
-      expect(find.text('No sign-up'), findsOneWidget);
+      expect(find.text('Continue with Google'), findsOneWidget);
+      expect(find.text('Start'), findsNothing);
+      expect(find.text('Continue without a backup'), findsNothing);
       // Accepted once, it is not asked again.
       await show(tester, OnboardingScreen(app: app));
-      expect(find.text('Start'), findsOneWidget);
-    });
-
-    testWidgets('restore offers both hidden Google Drive backups and existing backup files', (tester) async {
-      app.prefs.terms = kTermsVersion;
-      await show(tester, OnboardingScreen(app: app));
-      await tester.tap(find.text('Restore a backup'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('Google Drive'), findsOneWidget);
-      expect(find.text('Choose a backup file'), findsOneWidget);
-      expect(find.text('Opening backup…'), findsOneWidget);
-      await tester.tapAt(const Offset(5, 5));
-      await tester.pumpAndSettle();
-      expect(find.text('Restore a backup'), findsOneWidget);
+      expect(find.text('Continue with Google'), findsOneWidget);
     });
 
     testWidgets('the call screen: name on top and nothing moves as the call connects', (tester) async {
@@ -2104,7 +2226,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.3');
+      expect(kVersion, '1.3.4');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -2165,12 +2287,14 @@ void main() {
     test('turned on: Google asks the user, all is tried once, then mail may wait there', () async {
       expect(node.links.driveOn, isFalse, reason: 'contacts’ files are read, nothing of mine lies there');
       expect(await app.turnOnMailbox(), isNull);
-      expect(asked(0), {'account': null, 'bad': null, 'ask': true});
+      expect(asked(0), {'account': null, 'bad': null, 'ask': true, 'both': true});
       expect(named('driveToken'), hasLength(1), reason: 'that token is good for an hour');
       expect(drive.done, ['account', 'check'], reason: 'sign-in must not remove waiting mail');
       expect((node.links.driveOn, app.prefs.mailbox, app.prefs.mailboxAccount), (true, true, 'me@example.com'));
       final saved = Prefs.fromJson(app.prefs.toJson());
       expect((saved.mailbox, saved.mailboxAccount, saved.mailboxLeft), (true, 'me@example.com', false));
+      // The backup goes to the same account from now on.
+      expect((saved.google, saved.backupPlaces.single.driveAccount), ('me@example.com', 'me@example.com'));
       // Google no longer takes the token: a new one, without asking the user.
       answer = {'token': 't2'};
       expect(await app.mailboxToken(bad: 't1'), 't2');
@@ -2252,7 +2376,7 @@ void main() {
       await tester.runAsync(() => node.createIdentity('Me'));
       answer = {'error': 'unregistered', 'code': '8', 'package': 'app.skibo.messenger', 'sha1': '90:15:60:A9'};
       await tester.pumpWidget(MaterialApp(home: SettingsScreen(app: app)));
-      final connect = find.text('Connect Google Drive');
+      final connect = find.widgetWithText(SwitchListTile, 'Google Drive mailbox');
       await tester.scrollUntilVisible(connect, 200, scrollable: find.byType(Scrollable).last);
       await Scrollable.ensureVisible(tester.element(connect), alignment: .5);
       await tester.pumpAndSettle();
@@ -2268,42 +2392,45 @@ void main() {
       expect(find.textContaining('Android OAuth client'), findsOneWidget);
     });
 
-    test('backup requests its own scope and a cancelled choice leaves the mailbox alone', () async {
-      await app.turnOnMailbox();
-      answer = {'error': 'cancelled'};
-      await expectLater(app.connectDriveBackup(), throwsA(isA<DriveBackupError>()));
-      expect(asked(1), {'account': null, 'bad': null, 'ask': true, 'backup': true});
-      expect(app.prefs.backupPlaces, isEmpty);
-      expect(await app.mailboxToken(), 't1');
-      expect(node.links.driveOn, isTrue);
+    test('it always goes to the account with the backup, and sets itself up without a question', () async {
+      app.prefs
+        ..google = 'me@example.com'
+        ..backupPlaces.add(BackupPlace.drive('me@example.com'));
+      await app.alignGoogle();
+      expect(asked(0), {'account': 'me@example.com', 'bad': null, 'ask': false});
+      expect((app.prefs.mailboxAccount, node.links.driveOn), ('me@example.com', true));
+      await app.alignGoogle();
+      expect(drive.done, ['account', 'check'], reason: 'nothing is left to do');
+
+      // Google can't be reached: it tries again later, and complains to nobody.
+      app.prefs.mailboxAccount = '';
+      answer = {'error': 'offline'};
+      await app.alignGoogle();
+      expect((app.mailboxSetupError, app.prefs.mailbox), (null, true));
+      // The box for it was left empty on Google's screen: the switch says so.
+      answer = {'error': 'ask'};
+      await app.alignGoogle();
+      expect(app.mailboxSetupError, contains('needs your permission'));
+
+      // Switched off, it stays off.
+      app.prefs.mailbox = false;
+      calls.clear();
+      await app.alignGoogle();
+      expect(named('driveToken'), isEmpty);
     });
 
-    test('mailbox cleanup keeps Google authorization for a connected backup on the same account', () async {
-      await app.turnOnMailbox();
-      final place = BackupPlace.drive(app.prefs.mailboxAccount);
-      app.prefs.backupPlaces.add(place);
-      drive.done.clear();
-      await app.turnOffMailbox();
-      expect(drive.done, ['clear']);
-      expect(named('driveRevoke'), isEmpty);
-      expect(app.prefs.mailboxAccount, isEmpty);
-      expect(Prefs.fromJson(app.prefs.toJson()).backupPlaces.single.driveAccount, 'me@example.com');
-      await app.removeBackupPlace(place.uri);
-      expect(named('backupForget'), isEmpty);
-    });
-
-    test('turned off: the files go and the permission is given back, later if there is no network now', () async {
+    test('turned off: the files go, later if there is no network now; the backup keeps the account', () async {
       await app.turnOnMailbox();
       drive.done.clear();
       drive.trouble = DriveTrouble.unreachable;
       await app.turnOffMailbox();
       expect((app.prefs.mailbox, app.prefs.mailboxLeft, node.links.driveOn), (false, true, false));
-      expect(named('driveRevoke'), isEmpty);
       drive.trouble = null;
       await app.tidyMailbox();
       expect(drive.done, ['clear']);
-      expect(named('driveRevoke').single.arguments, 'me@example.com');
       expect((app.prefs.mailboxLeft, app.prefs.mailboxAccount), (false, ''));
+      expect(named('driveRevoke'), isEmpty);
+      expect(app.drivePlace?.driveAccount, 'me@example.com');
       await app.tidyMailbox();
       expect(drive.done, ['clear'], reason: 'nothing is left to do');
     });
@@ -2327,15 +2454,13 @@ void main() {
       }
 
       bool on() => tester.widget<SwitchListTile>(box).value;
-      expect(on(), isTrue);
-      expect(find.text('Connect Google Drive'), findsOneWidget);
-      await flip();
-      expect(on(), isFalse);
-      expect(find.textContaining('waits sealed in your own Google Drive'), findsOneWidget);
+      expect(on(), isFalse, reason: 'there is no Google account yet');
+      expect(find.text('Connect Google Drive'), findsNothing);
+      expect(find.text('Hold messages until your contacts are online'), findsOneWidget);
+      expect(find.text('Pass on their encrypted messages and calls over Wi-Fi'), findsOneWidget);
       await flip();
       expect(on(), isTrue);
       expect(find.text('The mailbox is ready'), findsOneWidget);
-      expect(find.textContaining('me@example.com'), findsOneWidget);
 
       // Google stops taking the token, and wants the user to say yes again.
       app.mailboxTold(DriveTrouble.signIn);
@@ -2345,7 +2470,7 @@ void main() {
       drive.done.clear();
       await flip();
       expect(on(), isTrue);
-      expect(named('driveToken').last.arguments, {'account': 'me@example.com', 'bad': null, 'ask': true});
+      expect(named('driveToken').last.arguments, {'account': 'me@example.com', 'bad': null, 'ask': true, 'both': true});
       expect(drive.done, ['check'], reason: 'the files contacts know of stay');
 
       app.mailboxTold(DriveTrouble.unreachable); // passes by itself
@@ -2423,7 +2548,7 @@ void main() {
       });
     });
 
-    test('nothing leaves the phone until a password and a place are set', () async {
+    test('nothing goes into a file until a password and a place are set', () async {
       expect((app.backupOn, app.backupPasswordSet), (false, false));
       await app.setBackupPassword('long enough');
       expect((app.backupOn, app.backupPasswordSet), (false, true));
@@ -2495,7 +2620,7 @@ void main() {
       await app.setBackupPassword('old password');
       final place = (await app.addBackupPlace()).place!;
       expect(await app.backupNow(), isTrue);
-      await app.turnOffBackup();
+      await app.removeBackupPlace(place.uri);
       await app.setBackupPassword('new password');
       await app.addBackupPlace(existing: true);
       expect(await app.backupNow(), isFalse);
@@ -2680,7 +2805,7 @@ void main() {
       expect(app.prefs.backupPlaces.map((p) => p.name), ['Google Drive', 'Google Drive 2']);
     });
 
-    test('a place that is gone says so; remove and turn off forget places', () async {
+    test('a place that is gone says so, and can be removed', () async {
       wifi = true;
       await app.setBackupPassword('long enough');
       await app.addBackupPlace();
@@ -2695,10 +2820,9 @@ void main() {
       expect(named('backupForget').single.arguments, 'content://drive/a');
       expect((app.prefs.backupPlaces.length, app.backupProblem), (1, false));
 
-      await app.turnOffBackup();
-      expect((app.backupOn, app.backupPasswordSet, app.prefs.backupPlaces.length), (false, false, 0));
+      await app.removeBackupPlace(c.uri);
+      expect((app.backupOn, app.prefs.backupPlaces.length), (false, 0));
       expect(named('backupForget').last.arguments, 'content://card/backup');
-      expect(await app.hasBackupPassword(), isFalse);
     });
 
     test('settings survive a restart, and 1.0.0 settings carry on', () {
@@ -2736,39 +2860,47 @@ void main() {
       expect(old('Downloads', true).backupWifiOnly, isFalse);
     });
 
-    testWidgets('the page: saved on this phone; for backup, a password first, then places and settings', (
-      tester,
-    ) async {
+    testWidgets('the page: the Google account needs no password, a file somewhere else does', (tester) async {
+      Future<void> see(Finder what) async {
+        await tester.scrollUntilVisible(what, 200, scrollable: find.byType(Scrollable).first);
+        await tester.pumpAndSettle();
+      }
+
       await tester.pumpWidget(MaterialApp(home: BackupScreen(app: app)));
       await tester.pump();
       expect(find.text('Saved on this phone'), findsOneWidget);
-      expect(find.text('Set a backup password'), findsNWidgets(2)); // step 1 and its button
-      expect(find.text('Choose where'), findsOneWidget);
-      expect(find.textContaining('Add a place'), findsNothing);
-      expect(find.text('How often'), findsNothing);
-
-      await tester.runAsync(() => app.setBackupPassword('long enough'));
-      await tester.pump();
-      expect(find.text('Add a place to back up to'), findsOneWidget);
+      expect(find.text('Connect your Google account'), findsOneWidget);
       expect(find.text('Sync now'), findsNothing);
-      expect(find.text('How often'), findsOneWidget);
+
+      app.prefs.backupPlaces.add(BackupPlace.drive('me@example.com'));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BackupScreen(key: UniqueKey(), app: app),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('me@example.com'), findsOneWidget);
+      expect(find.text('No backup yet'), findsOneWidget);
+      await see(find.text('Sync now'));
+      await see(find.text('Back up attachments'));
       expect(find.text('Daily'), findsOneWidget);
       expect(find.textContaining('3 AM local time'), findsOneWidget);
       expect(find.text('Wi-Fi only'), findsOneWidget);
+      await see(find.text('Add a backup file'));
+      expect(find.text('Password'), findsNothing);
+      expect(find.text('Turn off backup'), findsNothing);
 
-      await tester.runAsync(() => app.addBackupPlace());
-      await tester.pump();
-      expect(find.text('Google Drive'), findsOneWidget);
-      expect(find.text('No backup yet'), findsOneWidget);
-      expect(find.text('Add another place'), findsOneWidget);
-      expect(find.text('Sync now'), findsOneWidget);
-
-      await tester.tap(find.text('Add another place'));
+      await tester.tap(find.text('Add a backup file'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('hidden in Drive'), findsOneWidget);
-      expect(find.text('Connect existing backup file'), findsOneWidget);
-      expect(find.textContaining('tap ☰'), findsOneWidget);
+      expect(find.text('Google Drive'), findsNothing, reason: 'there is only the one account');
       expect(find.text('No memory card in this phone.'), findsOneWidget);
+      await tester.tap(find.text('Another app'));
+      await tester.pumpAndSettle();
+      expect(find.text('Backup password'), findsOneWidget);
+      expect(app.prefs.backupPlaces, hasLength(1));
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(named('backupCreate'), isEmpty);
     });
 
     test('when the last backup was, and how much is stored, in words', () {
@@ -2776,6 +2908,344 @@ void main() {
       expect(whenText(DateTime(2026, 5, 3, 23).millisecondsSinceEpoch, now: DateTime(2026, 5, 4, 1)), 'yesterday');
       expect(whenText(DateTime(2026, 5, 1).millisecondsSinceEpoch, now: DateTime(2026, 5, 4)), '3 days ago');
       expect([sizeText(1291), sizeText(2400000), sizeText(3100000000)], ['2 KB', '2.4 MB', '3.1 GB']);
+    });
+  });
+
+  group('one Google account', () {
+    late _Google google;
+    late _Drive drive;
+    var allowed = <String, bool>{};
+    const mine = 'me@example.com', other = 'other@example.com';
+
+    /// Skibo as on a phone where it was just installed.
+    Future<void> install() async {
+      node = _Node();
+      await node.store.open(node.vault);
+      rtc = _Rtc(node);
+      app = AppState.running(node, rtc, drive: (a) => drive = _Drive(a))
+        ..prefs.terms = kTermsVersion
+        ..backupDrive = google.open
+        ..mailboxIn = (account) => drive;
+      go(AppLifecycleState.resumed);
+    }
+
+    setUp(() async {
+      google = _Google();
+      allowed = {'notifications': true};
+      var n = 0;
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return switch (c.method) {
+          'status' => allowed,
+          'driveToken' => {'token': 't1'},
+          'backupStage' => (await File('${node.store.dir.path}/stage${n++}').create()).path,
+          'phoneState' => {'wifi': false, 'connected': true},
+          _ => null,
+        };
+      });
+      node.store.dir.deleteSync(recursive: true);
+      await install();
+    });
+
+    /// Setup as far as [step], in real time: files are read and written.
+    Future<void> setUpTo(WidgetTester tester, Finder step) async {
+      tester.view.physicalSize = const Size(1000, 2150);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OnboardingScreen(key: UniqueKey(), app: app),
+        ),
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Continue with Google'));
+        for (var i = 0; i < 40 && step.evaluate().isEmpty; i++) {
+          await settle(25);
+          await tester.pump();
+        }
+      });
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(step, findsOneWidget);
+    }
+
+    Future<void> until(WidgetTester tester, bool Function() done) => tester.runAsync(() async {
+      for (var i = 0; i < 200 && !done(); i++) {
+        await settle(25);
+        await tester.pump();
+      }
+      expect(done(), isTrue);
+    });
+
+    testWidgets('someone new: the account is saved there at once, without a password, and so is the mailbox', (
+      tester,
+    ) async {
+      await setUpTo(tester, find.text('Create your account'));
+      expect(find.text('Backed up to $mine'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Masud');
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(find.text('Start')));
+      await until(tester, () => google.of(mine).isNotEmpty && app.prefs.mailboxAccount.isNotEmpty && !app.backingUp);
+      final (about, bytes) = google.of(mine).single;
+      expect(about['appProperties'], {'owner': 'Masud', 'contacts': '0', 'open': '1'});
+      expect(backupNeedsPassword(bytes), isFalse);
+      expect((app.prefs.google, app.prefs.mailboxAccount), (mine, mine));
+      expect((app.backupOn, app.backupPasswordSet, app.drivePlace!.last > 0), (true, false, true));
+      expect(google.asked, 1, reason: 'Google asks once, for both');
+    });
+
+    testWidgets('installed again: the account is found and comes back by itself, contacts and all', (tester) async {
+      late String me;
+      await tester.runAsync(() async {
+        app.prefs.google = mine;
+        await app.createIdentity('Masud');
+        rosa = node.add('Rosa', 1);
+        me = node.me!.id;
+        await settle(100);
+        expect(await app.backupNow(), isTrue);
+        node.store.dir.deleteSync(recursive: true);
+        await install();
+      });
+      expect(node.hasIdentity, isFalse);
+      await setUpTo(tester, find.text('Welcome back, Masud'));
+      expect(find.textContaining('1 contact · saved today'), findsOneWidget);
+      expect(find.text('Continue (5)'), findsOneWidget);
+      expect(find.text('Create a new account instead'), findsOneWidget);
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await until(tester, () => node.hasIdentity && !app.backingUp && app.prefs.mailboxAccount.isNotEmpty);
+      expect((node.me!.id, node.me!.name, node.contacts[rosa]?.name), (me, 'Masud', 'Rosa'));
+      expect((app.prefs.google, app.drivePlace!.driveAccount, app.backupPasswordSet), (mine, mine, false));
+      expect(google.of(mine), hasLength(1), reason: 'it goes on with the same backup');
+    });
+
+    testWidgets('a backup from 1.3.3 asks for its password once, and is then kept without one', (tester) async {
+      late String me;
+      await tester.runAsync(() async {
+        await node.createIdentity('Masud');
+        me = node.me!.id;
+        final key = await BackupKey.fromPassword('long enough', memory: 8192, iterations: 1);
+        google.put(mine, DriveBackup.nameFor(me), await sealBackup(await node.exportArchive(), key));
+        node.store.dir.deleteSync(recursive: true);
+        await install();
+      });
+      await setUpTo(tester, find.text('Your Skibo account was found'));
+      await tester.pump(const Duration(seconds: 10));
+      expect(node.hasIdentity, isFalse, reason: 'it waits for the password');
+      final field = find.byType(TextField);
+      await tester.runAsync(() => tester.tap(find.text('Continue')));
+      await until(tester, () => field.evaluate().isNotEmpty);
+      expect(find.textContaining('only this once'), findsOneWidget);
+      await tester.enterText(field, 'long enough');
+      await tester.pump();
+      await tester.runAsync(() => tester.tap(find.text('Restore').last));
+      await until(tester, () => node.hasIdentity && !app.backingUp && !backupNeedsPassword(google.of(mine).single.$2));
+      expect(node.me!.id, me);
+      expect(google.of(mine).single.$1['appProperties'], containsPair('open', '1'));
+    });
+
+    testWidgets('a new account instead: only after a clear yes, and then the saved one is deleted', (tester) async {
+      google.put(mine, DriveBackup.nameFor('someone'), Uint8List(9), DriveBackup.aboutFile('Old me', 3));
+      await setUpTo(tester, find.text('Welcome back, Old me'));
+      await tester.tap(find.text('Create a new account instead'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Old me (3 contacts'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(google.of(mine), hasLength(1));
+      // Nothing goes on by itself while they are deciding.
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.text('Continue'), findsOneWidget);
+      expect(find.text('Create your account'), findsNothing);
+
+      await tester.tap(find.text('Create a new account instead'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => tester.tap(find.text('Delete backup')));
+      await until(tester, () => find.text('Create your account').evaluate().isNotEmpty);
+      expect(google.of(mine), isEmpty);
+      expect(drive.done, contains('clear others'));
+      expect(node.hasIdentity, isFalse);
+    });
+
+    testWidgets('several saved accounts are a choice, and nothing goes on by itself', (tester) async {
+      google
+        ..put(mine, DriveBackup.nameFor('a'), Uint8List(9), DriveBackup.aboutFile('Ana', 1))
+        ..put(mine, DriveBackup.nameFor('b'), Uint8List(2400));
+      await setUpTo(tester, find.text('Choose your account'));
+      expect(find.text('Ana'), findsOneWidget);
+      expect(find.text('Saved with a password'), findsOneWidget);
+      expect(find.textContaining('3 KB · saved today'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.text('Choose your account'), findsOneWidget);
+    });
+
+    testWidgets('Google must say yes; only a phone without Google can go on without it', (tester) async {
+      google.error = 'denied';
+      await setUpTo(tester, find.textContaining('Allow Skibo to keep'));
+      expect(find.text('Continue without a backup'), findsNothing);
+      expect(find.text('Create your account'), findsNothing);
+      google.error = 'cancelled';
+      await setUpTo(tester, find.text('Continue with Google'));
+      expect(find.text('Create your account'), findsNothing);
+      google.error = 'missing';
+      await setUpTo(tester, find.text('Continue without a backup'));
+      await tester.tap(find.text('Continue without a backup'));
+      await tester.pumpAndSettle();
+      expect(find.text('Create your account'), findsOneWidget);
+    });
+
+    test('another account: backup and mailbox move there, and then the old one is emptied', () async {
+      app.prefs.google = mine;
+      await app.createIdentity('Masud');
+      await settle(100);
+      expect(google.of(mine), hasLength(1));
+      drive.accountName = google.picks = other;
+      google.put(other, DriveBackup.nameFor('someone'), Uint8List(9), DriveBackup.aboutFile('Ana', 1));
+
+      // Someone else's Skibo account lies there: not without a yes.
+      expect(await app.changeGoogle((account, others) async => false), isFalse);
+      expect((app.prefs.google, google.of(mine).length, google.of(other).length), (mine, 1, 1));
+
+      drive.done.clear();
+      calls.clear();
+      expect(
+        await app.changeGoogle((account, others) async {
+          expect((account, others.single.owner), (other, 'Ana'));
+          return true;
+        }),
+        isTrue,
+      );
+      expect((app.prefs.google, app.prefs.mailboxAccount, app.drivePlace!.driveAccount), (other, other, other));
+      expect(app.prefs.backupPlaces, hasLength(1));
+      expect(google.of(mine), isEmpty);
+      expect(google.of(other).single.$1['name'], DriveBackup.nameFor(node.me!.id));
+      expect(drive.done, containsAll(['check', 'clear']));
+      expect(named('driveRevoke').single.arguments, mine);
+      expect(app.prefs.googleLeft, isEmpty);
+    });
+
+    test('the old copy stays until the new one is complete', () async {
+      app.prefs.google = mine;
+      await app.createIdentity('Masud');
+      await settle(100);
+      app.prefs.mediaBackup = MediaBackup.wifi; // and this phone is not on Wi-Fi
+      drive.accountName = google.picks = other;
+      expect(await app.changeGoogle((_, _) async => true), isTrue);
+      expect((google.of(mine).length, google.of(other).length), (1, 0));
+      expect(Prefs.fromJson(app.prefs.toJson()).googleLeft, [mine]);
+      app.prefs.mediaBackup = MediaBackup.off;
+      expect(await app.backupNow(), isTrue);
+      await app.alignGoogle();
+      expect((google.of(mine).length, google.of(other).length, app.prefs.googleLeft.length), (0, 1, 0));
+    });
+
+    test('an update from 1.3.3 makes one account of two, and keeps the files elsewhere', () {
+      final file = BackupPlace(uri: 'content://x', name: 'Google Drive');
+      app.prefs
+        ..mailboxAccount = other
+        ..backupPlaces = [file, BackupPlace.drive(mine)..last = 7];
+      app.adoptGoogle();
+      expect((app.prefs.google, app.drivePlace!.driveAccount, app.drivePlace!.last), (mine, mine, 7));
+      expect(app.prefs.backupPlaces, [app.drivePlace, file]);
+      // Only the mailbox was in use: the backup joins it.
+      app.prefs
+        ..google = ''
+        ..backupPlaces = [file];
+      app.adoptGoogle();
+      expect((app.prefs.google, app.drivePlace!.driveAccount, app.drivePlace!.last), (other, other, 0));
+      // Neither: nothing goes to Google without the user.
+      app.prefs
+        ..google = app.prefs.mailboxAccount = ''
+        ..backupPlaces = [file];
+      app.adoptGoogle();
+      expect((app.prefs.google, app.drivePlace), ('', null));
+    });
+
+    test('deleting the backup turns the automatic one off, so it does not come back by itself', () async {
+      app.prefs.google = mine;
+      await app.createIdentity('Masud');
+      await settle(100);
+      await app.deleteDriveBackup();
+      expect(google.of(mine), isEmpty);
+      expect((app.prefs.backupEvery, app.drivePlace!.last), (Prefs.manual, 0));
+      await app.autoBackup(reconnected: true);
+      expect(google.of(mine), isEmpty);
+      expect(await app.backupNow(), isTrue);
+      expect(google.of(mine), hasLength(1));
+    });
+
+    test('Google Drive opens without a password, a file beside it does not', () async {
+      final file = File('${node.store.dir.path}/file');
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        switch (c.method) {
+          case 'driveToken':
+            return {'token': 't1'};
+          case 'backupStage':
+            return (await File('${node.store.dir.path}/s${DateTime.now().microsecondsSinceEpoch}').create()).path;
+          case 'backupRead':
+            return (await File('${node.store.dir.path}/read').writeAsBytes(const [])).path;
+          case 'backupWrite':
+            await file.writeAsBytes((c.arguments as Map)['data'] as Uint8List);
+        }
+        return null;
+      });
+      app.prefs.google = mine;
+      await app.createIdentity('Masud');
+      await settle(100);
+      await app.setBackupPassword('long enough');
+      app.prefs.backupPlaces.add(BackupPlace(uri: 'content://x', name: 'OneDrive'));
+      expect(await app.backupNow(), isTrue);
+      expect(backupNeedsPassword(google.of(mine).single.$2), isFalse);
+      expect(backupNeedsPassword(await file.readAsBytes()), isTrue);
+      await expectLater(openBackup(await file.readAsBytes(), 'wrong guess'), throwsA(isA<BackupError>()));
+      expect((await openBackup(await file.readAsBytes(), 'long enough'))['identity'], isNotNull);
+      // Damaged on the way: noticed, although there is no password.
+      final broken = Uint8List.fromList(google.of(mine).single.$2)..last ^= 1;
+      await expectLater(openBackup(broken, ''), throwsA(isA<BackupError>()));
+    });
+
+    testWidgets('what Android must allow is asked once, before the account', (tester) async {
+      await tester.runAsync(() async {
+        allowed = {'notifications': false, 'battery': false, 'fullScreen': false};
+        await app.refreshPermissions();
+      });
+      await tester.pumpWidget(MaterialApp(home: OnboardingScreen(app: app)));
+      expect(find.text('Lock-screen calls'), findsOneWidget);
+      expect(find.text('Continue with Google'), findsNothing);
+      calls.clear();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Allow'));
+        await settle(50);
+      });
+      await tester.pump();
+      expect(methods().where((m) => m != 'status'), [
+        'requestNotifications',
+        'requestBattery',
+        'openFullScreenSettings',
+      ]);
+      expect(find.text('Lock-screen calls'), findsOneWidget, reason: 'Android’s page is still open');
+      // Back from Android's page with everything on: the next step.
+      await tester.runAsync(() async {
+        allowed = {'notifications': true, 'battery': true, 'fullScreen': true};
+        await app.refreshPermissions();
+        await settle(50);
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Continue with Google'), findsOneWidget);
+      expect(Prefs.fromJson(app.prefs.toJson()).askedPermissions, isTrue);
+    });
+
+    testWidgets('no longer allowed by Google: the chats page says so', (tester) async {
+      await tester.runAsync(() async {
+        app.prefs.google = mine;
+        google.error = 'ask';
+        await app.createIdentity('Masud');
+        await settle(100);
+      });
+      expect(app.drivePlace!.error, 'auth');
+      await tester.pumpWidget(MaterialApp(home: HomeScreen(app: app)));
+      await tester.pump();
+      expect(find.textContaining('Google needs your permission'), findsOneWidget);
     });
   });
 

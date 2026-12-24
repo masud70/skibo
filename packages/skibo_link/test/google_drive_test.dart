@@ -77,11 +77,16 @@ class FakeGoogle {
           'user': {'emailAddress': 'someone@example.com'},
         });
       case ('GET', '/drive/v3/files'):
-        final mark = RegExp(r"^appProperties has \{ key='skibo' and value='(.+)' \} and trashed = false$").firstMatch(q['q']!)!;
+        final mark = RegExp(r"^appProperties has \{ key='skibo' and value='(.+)' \} and trashed = false$").firstMatch(q['q']!);
+        final name = RegExp(r"^name = '(.+)' and mimeType = '(.+)' and trashed = false$").firstMatch(q['q']!);
+        bool fits(Map about) => mark != null
+            ? ((about['appProperties'] ?? const {}) as Map)['skibo'] == mark[1]
+            : about['name'] == name![1] && about['mimeType'] == name[2];
         json({
           'files': [
             for (final e in files.entries)
-              if ((e.value.about['appProperties'] as Map?)?['skibo'] == mark[1] && e.value.about['trashed'] != true) {'id': e.key},
+              if (fits(e.value.about) && e.value.about['trashed'] != true)
+                {'id': e.key, 'appProperties': ?e.value.about['appProperties']},
           ],
         });
       case ('POST', '/drive/v3/files'):
@@ -191,6 +196,17 @@ void main() {
     expect(google.files.keys, unorderedEquals([his, (google.files[his]!.about['parents'] as List).single]));
     ben.close();
     again.close();
+  });
+
+  test('what others left behind goes when asked, and mine stays', () async {
+    final ben = open('ben');
+    await ben.create('skibo-his', bytes(5));
+    final id = await drive.create('skibo-x', bytes(5));
+    // A folder of the same name that Skibo did not mark.
+    google.files['strange'] = _File({'name': 'Skibo mailbox', 'mimeType': 'application/vnd.google-apps.folder'}, const []);
+    await drive.clearOthers();
+    expect(google.files.keys, unorderedEquals([id, (google.files[id]!.about['parents'] as List).single, 'strange']));
+    ben.close();
   });
 
   test('an old token is replaced once, and without the user’s yes nothing is asked', () async {

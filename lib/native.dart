@@ -356,18 +356,21 @@ class Native {
   /// 'denied' (Drive scope unchecked), 'missing', 'offline' or 'failed'.
   ///
   /// [bad]: a token Google no longer takes. With [ask], the user is asked if
-  /// need be, and chooses the account unless [account] says which.
+  /// need be, and chooses the account unless [account] says which. The token
+  /// is for the mailbox, for the hidden [backup], or for [both].
   Future<({String? token, String error, String code, String package, String sha1})> driveToken({
     String? account,
     String? bad,
     bool ask = false,
     bool backup = false,
+    bool both = false,
   }) async {
     final r = await _invoke<Map>('driveToken', {
       'account': account,
       'bad': bad,
       'ask': ask,
       if (backup) 'backup': true,
+      if (both) 'both': true,
     });
     return (
       token: r?['token'] as String?,

@@ -10,6 +10,9 @@ import 'package:skibo_link/core.dart';
 /// how its key comes from the backup password (Argon2id), then the archive
 /// ([SkiboNode.exportArchive]) compressed and sealed with that key. Without
 /// the password the file says nothing about its owner or contents.
+///
+/// The copy in the user's own Google Drive has no password: its key is in the
+/// second line ([BackupKey.open]), so the Google account is what protects it.
 const kBackupMagic = 'SKIBO-BACKUP-1';
 
 /// The key that seals backups, made from the backup password. Kept on the
@@ -18,6 +21,11 @@ class BackupKey {
   final Uint8List key, salt;
   final int memory, iterations;
   const BackupKey(this.key, this.salt, this.memory, this.iterations);
+
+  /// For a file that opens without a password. Sealing it still shows whether
+  /// it arrived whole.
+  BackupKey.open() : this(randomBytes(32), Uint8List(0), 0, 0);
+  bool get isOpen => memory == 0;
 
   Map<String, dynamic> toJson() => {'k': b64(key), 's': b64(salt), 'm': memory, 't': iterations};
   static BackupKey fromJson(Map j) =>
@@ -57,7 +65,7 @@ class BackupError implements Exception {
 
 Future<Uint8List> sealBackup(Map<String, dynamic> archive, BackupKey k) async {
   final header =
-      '$kBackupMagic\n${jsonEncode({'kdf': 'argon2id', 'm': k.memory, 't': k.iterations, 's': b64(k.salt)})}';
+      '$kBackupMagic\n${jsonEncode(k.isOpen ? {'kdf': 'none', 'k': b64(k.key)} : {'kdf': 'argon2id', 'm': k.memory, 't': k.iterations, 's': b64(k.salt)})}';
   final body = await Crypto.seal(k.key, gzip.encode(utf8.encode(jsonEncode(archive))), ad: utf8.encode(header));
   return Uint8List.fromList([...utf8.encode('$header\n'), ...body]);
 }
@@ -67,8 +75,16 @@ Future<Map<String, dynamic>> openBackup(Uint8List file, String password) async {
   return openBackupWithKeys(file, [await backupKeyForFile(file, password)]);
 }
 
+/// Whether [file] is sealed with a password. The one in Google Drive is not,
+/// unless Skibo 1.3.3 wrote it.
+bool backupNeedsPassword(Uint8List file) => _openKey(_split(file).$2) == null;
+
+BackupKey? _openKey(Map<String, dynamic> params) =>
+    params['kdf'] == 'none' ? BackupKey(unb64(params['k'] as String), Uint8List(0), 0, 0) : null;
+
 Future<BackupKey> backupKeyForFile(Uint8List file, String password) async {
   final (_, params, _) = _split(file);
+  if (_openKey(params) case final k?) return k;
   return BackupKey.fromPassword(
     password,
     salt: unb64(params['s'] as String),
@@ -81,9 +97,11 @@ Future<BackupKey> backupKeyForFile(Uint8List file, String password) async {
 /// destinations may still be sealed with their previous key.
 Future<Map<String, dynamic>> openBackupWithKeys(Uint8List file, Iterable<BackupKey> keys) async {
   final (header, params, body) = _split(file);
-  final k = keys
-      .where((key) => b64(key.salt) == params['s'] && key.memory == params['m'] && key.iterations == params['t'])
-      .firstOrNull;
+  final k =
+      _openKey(params) ??
+      keys
+          .where((key) => b64(key.salt) == params['s'] && key.memory == params['m'] && key.iterations == params['t'])
+          .firstOrNull;
   if (k == null) throw const BackupError(BackupError.wrongPassword);
   final List<int> plain;
   try {
@@ -116,7 +134,12 @@ bool isBackup(Uint8List file) {
     final header = utf8.decode(file.sublist(0, second));
     final lines = header.split('\n');
     final params = jsonDecode(lines[1]) as Map<String, dynamic>;
-    if (lines[0] != kBackupMagic || params['kdf'] != 'argon2id') throw const FormatException();
+    if (lines[0] != kBackupMagic) throw const FormatException();
+    if (params['kdf'] == 'none') {
+      if (unb64(params['k'] as String).length != 32) throw const FormatException();
+      return (header, params, file.sublist(second + 1));
+    }
+    if (params['kdf'] != 'argon2id') throw const FormatException();
     final m = params['m'], t = params['t'];
     // Refuse settings that would take the phone down instead of opening a file.
     if (m is! int || t is! int || m < 8192 || m > 1 << 20 || t < 1 || t > 10) throw const FormatException();

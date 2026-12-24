@@ -21,7 +21,7 @@ import 'native.dart';
 import 'rtc/rtc.dart';
 
 /// Networking starts only after this revision has been accepted.
-const kTermsVersion = '2026-12-24.2';
+const kTermsVersion = '2026-12-24.3';
 
 /// Secrets (identity keys, storage key) live in Android Keystore-backed storage.
 class SecureVault implements Vault {
@@ -42,6 +42,9 @@ class BackupPlace {
   static const _drivePrefix = 'skibo-drive:';
   String? get driveAccount => uri.startsWith(_drivePrefix) ? uri.substring(_drivePrefix.length) : null;
   factory BackupPlace.drive(String email) => BackupPlace(uri: '$_drivePrefix$email', name: 'Google Drive · $email');
+
+  /// Its name without the account, where there is little room.
+  String get title => driveAccount == null ? name : 'Google Drive';
 
   int last;
   String error;
@@ -101,18 +104,26 @@ class Prefs {
   /// The version of the terms accepted before creating an identity ('' for none).
   String terms;
 
-  /// Android's "always run in the background" question was asked once already.
-  bool askedBackground;
+  /// The page about what Android must allow was answered: during setup, or on
+  /// the first start of a version that has it.
+  bool askedPermissions;
 
   /// Incoming calls ring with Skibo's own ringtone ([skibo]) or the phone's.
   String ringtone;
   static const skibo = 'skibo', phone = 'phone';
 
+  /// The one Google account Skibo uses, chosen before anything else: the
+  /// backup lies there, and the mailbox. Empty on a phone without Google.
+  String google;
+
+  /// Accounts used before, whose backup and mailbox are still to be removed.
+  List<String> googleLeft;
+
   /// Backups. Everything is kept on this phone, saved the moment it happens;
-  /// a backup is a copy somewhere else. Once a backup password is set, a copy
-  /// sealed with it goes to each of [backupPlaces] on a local calendar schedule
-  /// ([manual]: only when asked), on Wi-Fi only if [backupWifiOnly] (a memory
-  /// card needs no network).
+  /// a backup is a copy somewhere else. One goes to [google] without a
+  /// password. The other [backupPlaces] are files, sealed with the backup
+  /// password. All follow a local calendar schedule ([manual]: only when
+  /// asked), on Wi-Fi only if [backupWifiOnly] (a memory card needs no network).
   List<BackupPlace> backupPlaces;
   bool backupWifiOnly;
   MediaBackup mediaBackup;
@@ -131,7 +142,8 @@ class Prefs {
   bool helpContacts;
 
   /// Messages for contacts who cannot be reached may wait, sealed, in the
-  /// user's own Google Drive ([mailboxAccount] says whose).
+  /// user's own Google Drive. [mailboxAccount]: where it is set up, which is
+  /// [google] as soon as that can be reached.
   bool mailbox;
   String mailboxAccount;
 
@@ -146,7 +158,9 @@ class Prefs {
     this.callsFrom = everyone,
     this.theme = midnight,
     this.terms = '',
-    this.askedBackground = false,
+    this.askedPermissions = false,
+    this.google = '',
+    List<String>? googleLeft,
     this.ringtone = skibo,
     List<BackupPlace>? backupPlaces,
     this.backupWifiOnly = true,
@@ -159,14 +173,16 @@ class Prefs {
     this.mailbox = true,
     this.mailboxAccount = '',
     this.mailboxLeft = false,
-  }) : backupPlaces = backupPlaces ?? [];
+  }) : backupPlaces = backupPlaces ?? [],
+       googleLeft = googleLeft ?? [];
 
   Map<String, dynamic> toJson() => {
     'reachable': reachable,
     'previews': previews,
     'banner': notificationBanner, //
     'msgFrom': messagesFrom, 'callFrom': callsFrom, 'theme': theme, //
-    'terms': terms, 'askedBg': askedBackground, 'ring': ringtone, //
+    'terms': terms, 'askedPerm': askedPermissions, 'ring': ringtone, //
+    'google': google, 'googleLeft': googleLeft, //
     'wifiMedia': wifiMedia.name, 'cellularMedia': cellularMedia.name, 'mediaBackup': mediaBackup.name,
     'bkPlaces': [for (final p in backupPlaces) p.toJson()],
     'bkWifi': backupWifiOnly, 'bkEvery': backupEvery, 'bkAsked': backupAsked, //
@@ -182,7 +198,9 @@ class Prefs {
           callsFrom: j['callFrom'] == known ? known : everyone,
           theme: j['theme'] == clearSky ? clearSky : midnight,
           terms: j['terms'] is String ? j['terms'] as String : '',
-          askedBackground: j['askedBg'] == true,
+          askedPermissions: j['askedPerm'] == true,
+          google: j['google'] is String ? j['google'] as String : '',
+          googleLeft: [...?(j['googleLeft'] as List?)?.whereType<String>()],
           ringtone: j['ring'] == phone ? phone : skibo,
           backupPlaces: _places(j),
           backupWifiOnly: j['bkWifi'] != false,
@@ -299,6 +317,7 @@ class AppState extends ChangeNotifier {
     await node.load();
     app.prefs = Prefs.fromJson(await node.store.readDoc('settings'));
     app.backupPasswordSet = await app.hasBackupPassword();
+    if (node.hasIdentity) app.adoptGoogle();
     if (node.hasIdentity && app.prefs.terms == kTermsVersion) await app._startNetwork();
     // Android holds back links and notification taps until now.
     await app.native.ready();
@@ -349,10 +368,20 @@ class AppState extends ChangeNotifier {
 
   Future<void> createIdentity(String name) async {
     await node.createIdentity(name);
+    await _settleIn();
+  }
+
+  /// There is an identity now, new or brought back: its first backup goes to
+  /// the Google account at once, on any network, so that it is never only on
+  /// this phone.
+  Future<void> _settleIn() async {
+    if (prefs.google.isNotEmpty) _useGoogle(prefs.google);
+    prefs.askedPermissions = true; // or there was nothing to ask
+    await _savePrefs();
     await _startNetwork();
     notifyListeners();
-    // Without notifications, whatever arrives while Skibo is closed goes unseen.
-    unawaited(native.requestNotifications().then((_) => refreshPermissions()));
+    unawaited(refreshPermissions());
+    if (drivePlace case final place?) unawaited(backupNow(only: place.uri));
   }
 
   Future<void> rename(String name) async {
@@ -420,24 +449,208 @@ class AppState extends ChangeNotifier {
     await node.applyRule(currentRule, initial: true);
     // Load persisted Drive IDs and outstanding receipt cleanup with the
     // account already configured, before starting the link.
-    _startMailbox(GoogleDrive(owner: node.me!.id, token: mailboxToken, onTrouble: mailboxTold));
+    _startMailbox(_drive ?? GoogleDrive(owner: node.me!.id, token: mailboxToken, onTrouble: mailboxTold));
     try {
       await node.start();
     } catch (e) {
       error = 'Skibo could not open its network port: $e';
     }
-    final r = rtc = Rtc(node);
-    _wireRtc(r);
-    r.start();
+    if (rtc == null) {
+      final r = rtc = Rtc(node);
+      _wireRtc(r);
+      r.start();
+    }
     await node.link.setForeground(foreground);
     // How full the battery is: a phone running low helps nobody else.
     _phoneTimer ??= Timer.periodic(const Duration(minutes: 2), (_) => unawaited(refreshPhone()));
     await native.reachable(prefs.reachable);
     await native.setRingtone(prefs.ringtone);
-    _mailboxTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(tidyMailbox()));
+    _mailboxTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(alignGoogle()));
+    unawaited(alignGoogle());
     _scheduleLive = true;
     unawaited(autoBackup());
   }
+
+  // ---------------------------------------------------------- Google account
+
+  /// The backup in the user's Google Drive. Null without an account.
+  BackupPlace? get drivePlace => prefs.backupPlaces.where((p) => p.driveAccount != null).firstOrNull;
+
+  /// [account] is the one from now on: there is never a second one.
+  void _useGoogle(String account) {
+    prefs.google = account;
+    prefs.googleLeft.remove(account);
+    final had = prefs.backupPlaces.where((p) => p.driveAccount == account).firstOrNull;
+    prefs
+      ..backupPlaces.removeWhere((p) => p.driveAccount != null)
+      ..backupPlaces.insert(0, had ?? BackupPlace.drive(account))
+      ..backupAsked = true;
+  }
+
+  /// Up to 1.3.3 the backup and the mailbox each had an account of their own.
+  /// The one with the backup stays.
+  @visibleForTesting
+  void adoptGoogle() {
+    final account = prefs.google.isNotEmpty ? prefs.google : drivePlace?.driveAccount ?? prefs.mailboxAccount;
+    if (account.isNotEmpty) _useGoogle(account);
+  }
+
+  /// The first step of setup: Google asks which account, and for both its uses.
+  Future<void> chooseGoogle() async {
+    final drive = backupDrive(ask: true);
+    try {
+      prefs.google = await drive.account();
+      await _savePrefs();
+      notifyListeners();
+    } finally {
+      drive.close();
+    }
+  }
+
+  /// Back to the choice of account, during setup only.
+  Future<void> forgetGoogle() async {
+    if (node.hasIdentity) return;
+    prefs.google = '';
+    notifyListeners();
+    await _savePrefs();
+  }
+
+  /// The Skibo accounts saved in the chosen Google account, the newest first.
+  Future<List<DriveSnapshot>> findBackups() => _withDrive((d) => d.list());
+
+  /// Downloads one of them. The caller deletes the file.
+  Future<File> fetchBackup(DriveSnapshot backup) async {
+    final stage = File(await native.backupStage());
+    try {
+      await _withDrive((d) => d.download(backup, stage));
+      return stage;
+    } catch (_) {
+      if (await stage.exists()) await stage.delete();
+      rethrow;
+    }
+  }
+
+  /// Only after the user agreed: nobody can bring these back. The mailboxes
+  /// of those accounts go too.
+  Future<void> deleteBackups(List<DriveSnapshot> backups, {String? account}) async {
+    await _withDrive(account: account, (d) async {
+      for (final b in backups) {
+        await d.delete(b);
+      }
+    });
+    final box = mailboxIn(account ?? prefs.google);
+    try {
+      await box.clearOthers();
+    } on DriveException catch (e) {
+      // What waits in there opens for nobody else, so it can stay.
+      node.log?.call('old mailboxes are still there: $e');
+    } finally {
+      box.close();
+    }
+  }
+
+  Future<T> _withDrive<T>(Future<T> Function(DriveBackup d) act, {String? account}) async {
+    final drive = backupDrive(account: account ?? prefs.google);
+    try {
+      return await act(drive);
+    } finally {
+      drive.close();
+    }
+  }
+
+  /// Moves the backup and the mailbox to another Google account, which the
+  /// user picks. [confirm] is asked before other people's Skibo backups there
+  /// are deleted. What lies in the old account goes once the new backup is
+  /// complete. With [renew], Google only asks for its permission again. False:
+  /// they changed their mind.
+  Future<bool> changeGoogle(
+    Future<bool> Function(String account, List<DriveSnapshot> others) confirm, {
+    bool renew = false,
+  }) async {
+    if (backingUp || mailboxBusy) throw const DriveBackupError('busy');
+    final drive = backupDrive(account: renew && prefs.google.isNotEmpty ? prefs.google : null, ask: true);
+    try {
+      final account = await drive.account(), old = prefs.google;
+      if (account != old) {
+        final mine = DriveBackup.nameFor(node.me!.id);
+        final others = [
+          for (final b in await drive.list())
+            if (b.name != mine) b,
+        ];
+        if (others.isNotEmpty && !await confirm(account, others)) return false;
+        if (others.isNotEmpty) await deleteBackups(others, account: account);
+        if (old.isNotEmpty) prefs.googleLeft.add(old);
+      }
+      _useGoogle(account);
+      await _savePrefs();
+      notifyListeners();
+    } finally {
+      drive.close();
+    }
+    await backupNow(only: drivePlace!.uri);
+    await alignGoogle();
+    return true;
+  }
+
+  /// Brings the mailbox to the chosen account, and removes what is left in
+  /// others. Asks the user nothing; whatever fails is tried again later.
+  Future<void> alignGoogle() async {
+    await tidyMailbox();
+    if (prefs.mailbox && prefs.google.isNotEmpty && prefs.mailboxAccount != prefs.google) {
+      await turnOnMailbox(ask: false);
+    }
+    await _tidyGoogle();
+  }
+
+  bool _tidying = false;
+  Future<void> _tidyGoogle() async {
+    // First the new copy, then the old one goes.
+    if (_tidying || prefs.googleLeft.isEmpty || (drivePlace?.last ?? 0) == 0) return;
+    _tidying = true;
+    try {
+      for (final old in prefs.googleLeft.toList()) {
+        if (old == prefs.mailboxAccount) continue; // its mailbox is still in use
+        // Without the permission there is nothing more to be done there.
+        var done = true;
+        try {
+          await _withDrive(account: old, (d) async {
+            for (final b in await d.list(identity: node.me!.id)) {
+              await d.delete(b);
+            }
+          });
+        } on DriveBackupError catch (e) {
+          done = e.reason == 'ask' || e.reason == 'denied';
+        } on Exception {
+          done = false;
+        }
+        final box = mailboxIn(old);
+        try {
+          await box.clear();
+        } on DriveException catch (e) {
+          if (e.why != DriveTrouble.signIn) done = false;
+        } finally {
+          box.close();
+        }
+        if (!done || old == prefs.google) continue;
+        await native.driveRevoke(old);
+        prefs.googleLeft.remove(old);
+        await _savePrefs();
+      }
+    } finally {
+      _tidying = false;
+    }
+  }
+
+  /// The mailbox that lies in [account], whichever is in use now.
+  @visibleForTesting
+  late GoogleDrive Function(String account) mailboxIn = (account) => GoogleDrive(
+    owner: node.me?.id ?? '',
+    token: ({bad}) async {
+      final r = await native.driveToken(account: account, bad: bad);
+      if (r.token == null && r.error != 'ask') throw DriveException(_troubleOf(r.error), r.error);
+      return r.token;
+    },
+  );
 
   // ----------------------------------------------------------------- mailbox
 
@@ -456,7 +669,6 @@ class AppState extends ChangeNotifier {
   void _startMailbox(GoogleDrive drive) {
     _drive = drive;
     node.link.useDrive(drive, on: prefs.mailbox && prefs.mailboxAccount.isNotEmpty);
-    unawaited(tidyMailbox());
   }
 
   String? _token;
@@ -490,22 +702,32 @@ class AppState extends ChangeNotifier {
 
   /// Lets messages wait in the user's Google Drive, or signs in again. Null
   /// once it works, else why not, in words for the user ('' if they only
-  /// changed their mind).
-  Future<String?> turnOnMailbox() async {
+  /// changed their mind). It is always the account with the backup. Without
+  /// [ask], Google shows nothing, and what passes by itself is not mentioned.
+  Future<String?> turnOnMailbox({bool ask = true}) async {
     final d = _drive;
     if (d == null || mailboxBusy) return '';
     mailboxBusy = true;
     mailboxSetupError = null;
     mailboxRegistration = null;
     notifyListeners();
-    final again = prefs.mailbox && prefs.mailboxAccount.isNotEmpty;
+    final want = prefs.google.isNotEmpty ? prefs.google : prefs.mailboxAccount;
+    final again = prefs.mailbox && want.isNotEmpty && prefs.mailboxAccount == want;
     var connected = false;
     try {
-      final r = await native.driveToken(ask: true, account: again ? prefs.mailboxAccount : null);
+      final r = await native.driveToken(ask: ask, account: want.isEmpty ? null : want, both: ask);
       if (r.token == null) {
         if (r.error == 'cancelled') return '';
+        if (!ask && _troubleOf(r.error) == DriveTrouble.unreachable) return '';
         if (r.package.isNotEmpty) mailboxRegistration = (package: r.package, sha1: r.sha1);
         return mailboxSetupError = _whyNoMailbox(r.error, r.code);
+      }
+      if (prefs.mailboxAccount.isNotEmpty && !again) {
+        // Another account from now on. Contacts hear that the old files are
+        // gone, and get new ones below.
+        node.link.useDrive(d, on: false);
+        if (!prefs.googleLeft.contains(prefs.mailboxAccount)) prefs.googleLeft.add(prefs.mailboxAccount);
+        prefs.mailboxAccount = '';
       }
       _token = r.token;
       _tokenAt = DateTime.now();
@@ -522,6 +744,7 @@ class AppState extends ChangeNotifier {
         ..mailboxAccount = account
         ..mailbox = true
         ..mailboxLeft = false;
+      _useGoogle(prefs.google.isEmpty ? account : prefs.google);
       await _savePrefs();
       connected = true;
       mailboxTrouble = null;
@@ -529,6 +752,7 @@ class AppState extends ChangeNotifier {
       return null;
     } on DriveException catch (e) {
       node.log?.call('$e');
+      if (!ask && e.why == DriveTrouble.unreachable) return '';
       return mailboxSetupError = _whyNoMailbox(e.why.name);
     } finally {
       _connectingAccount = null;
@@ -622,54 +846,48 @@ class AppState extends ChangeNotifier {
   /// A backup is being written now.
   bool backingUp = false;
 
-  /// The backup password is set: the first step, before any place.
+  /// The backup password is set. Every place but Google Drive needs it.
   bool backupPasswordSet = false;
-
-  /// Backups are on: a password, and at least one place.
   bool get waitingForBackupWifi => prefs.mediaBackup == MediaBackup.wifi && !onWifi;
-  bool get backupOn => backupPasswordSet && prefs.backupPlaces.isNotEmpty;
+
+  /// At least one place can get a backup.
+  bool get backupOn => prefs.backupPlaces.any((p) => backupPasswordSet || p.driveAccount != null);
 
   /// A place could not be written the last time it was tried.
   bool get backupProblem => backupOn && prefs.backupPlaces.any((p) => p.error.isNotEmpty);
 
-  /// The account and OAuth scope for backups are independent of the mailbox.
   /// Only an explicit account choice or reauthorization can display Google UI.
-  DriveBackup backupDrive({String? account, bool ask = false}) {
+  /// It then asks for the mailbox as well, so that there is one question.
+  @visibleForTesting
+  late DriveBackup Function({String? account, bool ask}) backupDrive = ({account, ask = false}) {
     return DriveBackup((bad) async {
-      final r = await native.driveToken(account: account, bad: bad, ask: ask && bad == null, backup: true);
+      final question = ask && bad == null;
+      final r = await native.driveToken(account: account, bad: bad, ask: question, backup: true, both: question);
       if (r.token == null) throw DriveBackupError(r.error);
       return r.token!;
     });
-  }
+  };
 
-  Future<BackupPlace> connectDriveBackup() async {
-    final drive = backupDrive(ask: true);
-    try {
-      final place = BackupPlace.drive(await drive.account());
-      final had = prefs.backupPlaces.where((p) => p.uri == place.uri).firstOrNull;
-      if (had != null) return had;
-      prefs.backupPlaces.add(place);
-      prefs.backupAsked = true;
-      await _savePrefs();
-      notifyListeners();
-      return place;
-    } finally {
-      drive.close();
-    }
-  }
-
-  Future<void> deleteDriveBackup(BackupPlace place) async {
-    final email = place.driveAccount;
-    if (email == null || backingUp || !prefs.backupPlaces.contains(place)) throw StateError('Backup unavailable');
+  /// Removes the backup from Google Drive. The account stays, but nothing goes
+  /// there by itself any more: that is up to the user now.
+  Future<void> deleteDriveBackup() async {
+    final place = drivePlace;
+    if (place == null || backingUp) throw const DriveBackupError('busy');
     backingUp = true;
     notifyListeners();
-    final drive = backupDrive(account: email, ask: true);
     try {
-      final file = await drive.find(node.me!.id);
-      if (file != null) await drive.delete(file);
-      await removeBackupPlace(place.uri);
+      await _withDrive((d) async {
+        for (final b in await d.list(identity: node.me!.id)) {
+          await d.delete(b);
+        }
+      });
+      place
+        ..last = 0
+        ..error = '';
+      prefs.backupEvery = Prefs.manual;
+      _planBackups();
+      await _savePrefs();
     } finally {
-      drive.close();
       backingUp = false;
       notifyListeners();
     }
@@ -706,12 +924,12 @@ class AppState extends ChangeNotifier {
     return (place: place, onPhone: false);
   }
 
-  /// Stops backing up to [uri]. The file there stays.
+  /// Stops backing up to the file at [uri], which stays where it is.
   Future<void> removeBackupPlace(String uri) async {
     prefs.backupPlaces.removeWhere((p) => p.uri == uri);
     _retryAfter.remove(uri);
     _planBackups();
-    if (!uri.startsWith(BackupPlace._drivePrefix)) await native.backupForget(uri);
+    await native.backupForget(uri);
     final old = await node.vault.read(_backupKeyName);
     if (old != null && old.isNotEmpty) {
       final keys = jsonDecode(old) as Map;
@@ -821,9 +1039,8 @@ class AppState extends ChangeNotifier {
     var ok = true;
     try {
       final kj = await node.vault.read(_backupKeyName) ?? '';
-      if (kj.isEmpty) return false;
-      final saved = jsonDecode(kj) as Map;
-      final key = BackupKey.fromJson(saved);
+      final saved = kj.isEmpty ? const {} : jsonDecode(kj) as Map;
+      final key = kj.isEmpty ? null : BackupKey.fromJson(saved);
       final previous = Map<String, dynamic>.from(saved['previous'] as Map? ?? const {});
       final policy = prefs.mediaBackup;
       // A long merge may outlive the connection it started on. Check the
@@ -837,7 +1054,7 @@ class AppState extends ChangeNotifier {
       }
 
       for (final p in places) {
-        if (!await allowed(p)) {
+        if ((key == null && p.driveAccount == null) || !await allowed(p)) {
           ok = false;
           continue;
         }
@@ -861,7 +1078,7 @@ class AppState extends ChangeNotifier {
             Map<String, dynamic> archive;
             try {
               archive = await openBackupWithKeys(source.metadata, [
-                key,
+                ?key,
                 if (previous[p.uri] case final Map old) BackupKey.fromJson(old),
               ]);
             } on BackupError catch (e) {
@@ -889,22 +1106,29 @@ class AppState extends ChangeNotifier {
       // A single snapshot goes to all successfully read destinations.
       // If a deletion races a long media export, discard the stale output.
       final revision = node.historyRevision;
+      final archive = policy == MediaBackup.off ? await node.exportArchive() : null;
+      Future<File> write(BackupKey key) async {
+        final stage = File(await native.backupStage());
+        staged.add(stage);
+        if (archive == null) {
+          await writeMediaBackup(node, key, stage);
+        } else {
+          await stage.writeAsBytes(await sealBackup(archive, key), flush: true);
+        }
+        return stage;
+      }
+
+      // One without a password for Google Drive, one with it for the others.
+      final open = ready.any((p) => p.driveAccount != null) ? await write(BackupKey.open()) : null;
       Uint8List? file;
       File? stage;
-      if (policy == MediaBackup.off) {
-        file = await sealBackup(await node.exportArchive(), key);
-        if (ready.any((p) => p.driveAccount != null)) {
-          stage = File(await native.backupStage());
-          staged.add(stage);
-          await stage.writeAsBytes(file, flush: true);
-        }
-      } else {
-        stage = File(await native.backupStage());
-        staged.add(stage);
-        await writeMediaBackup(node, key, stage);
+      if (key != null && ready.any((p) => p.driveAccount == null)) {
+        archive == null ? stage = await write(key) : file = await sealBackup(archive, key);
       }
       for (final p in ready) {
-        if (!await allowed(p) || revision != node.historyRevision || await node.vault.read(_backupKeyName) != kj) {
+        if (!await allowed(p) ||
+            revision != node.historyRevision ||
+            (p.driveAccount == null && (await node.vault.read(_backupKeyName) ?? '') != kj)) {
           ok = false;
           continue;
         }
@@ -914,7 +1138,8 @@ class AppState extends ChangeNotifier {
             await drive.save(
               node.me!.id,
               versions[p],
-              stage!,
+              open!,
+              about: DriveBackup.aboutFile(node.me!.name, node.contacts.length),
               canUpload: () async => await allowed(p) && revision == node.historyRevision,
             );
           } else {
@@ -937,7 +1162,7 @@ class AppState extends ChangeNotifier {
         }
         notifyListeners();
       }
-      if (saved.containsKey('previous') && await node.vault.read(_backupKeyName) == kj) {
+      if (key != null && saved.containsKey('previous') && await node.vault.read(_backupKeyName) == kj) {
         await _saveBackupKeys(key, previous);
       }
     } catch (_) {
@@ -1036,37 +1261,23 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Back to keeping everything on this phone only: no places, no password.
-  /// The files already in those places stay.
-  Future<void> turnOffBackup() async {
-    for (final p in prefs.backupPlaces) {
-      if (p.driveAccount == null) await native.backupForget(p.uri);
-    }
-    prefs.backupPlaces.clear();
-    prefs.mediaBackup = MediaBackup.off;
-    _retryAfter.clear();
-    await node.vault.write(_backupKeyName, '');
-    backupPasswordSet = false;
-    _planBackups();
-    notifyListeners();
-    await _savePrefs();
-  }
-
   Future<void> backupAskedOnce() async {
     prefs.backupAsked = true;
     notifyListeners();
     await _savePrefs();
   }
 
-  /// Setting up from a backup instead of a new identity. Throws [BackupError]
-  /// for a wrong password or a file that is not a Skibo backup.
-  Future<void> restore(BackupSource file, String password, {BackupPlace? drivePlace, String? driveName}) async {
-    final key = await backupKeyForFile(file.metadata, password);
-    final archive = await openBackupWithKeys(file.metadata, [key]);
-    if (drivePlace != null) {
+  /// Setting up from a backup instead of a new identity: [from] the chosen
+  /// Google account, or a file. Throws [BackupError] for a wrong password or
+  /// a file that is not a Skibo backup.
+  Future<void> restore(BackupSource file, {String? password, DriveSnapshot? from}) async {
+    final key = password == null ? null : await backupKeyForFile(file.metadata, password);
+    final archive = await openBackupWithKeys(file.metadata, [?key]);
+    final place = prefs.google.isEmpty ? null : BackupPlace.drive(prefs.google);
+    if (from != null) {
       final owner = Identity.fromJson(jsonDecode(archive['identity'] as String)).id;
-      if (driveName != DriveBackup.nameFor(owner)) throw const BackupError(BackupError.notBackup);
-      drivePlace.last = archive['made'] as int;
+      if (from.name != DriveBackup.nameFor(owner)) throw const BackupError(BackupError.notBackup);
+      place!.last = archive['made'] as int;
     }
     final restored = await file.extract(node, archive);
     await node.importArchive(archive, restored: restored);
@@ -1075,18 +1286,20 @@ class AppState extends ChangeNotifier {
     final docs = archive['docs'];
     prefs = Prefs.fromJson(docs is Map ? docs['settings'] : null)
       ..terms = prefs.terms
+      ..google = prefs.google
+      ..googleLeft = []
       ..mailboxAccount = ''
       ..mailboxLeft = false
-      ..askedBackground = false
-      ..backupPlaces = [?drivePlace]
-      ..backupAsked = drivePlace != null;
-    await _savePrefs();
-    // The same password for the backups this phone will make.
-    await _saveBackupKeys(key, {});
-    backupPasswordSet = true;
-    await _startNetwork();
-    notifyListeners();
-    unawaited(native.requestNotifications().then((_) => refreshPermissions()));
+      ..askedPermissions = prefs.askedPermissions
+      ..backupPlaces = [?place]
+      ..backupAsked = place != null;
+    if (key != null && !key.isOpen) {
+      // The same password for the files this phone will make. It also opens
+      // the copy in Google Drive until that is saved again without one.
+      await _saveBackupKeys(key, {});
+      backupPasswordSet = true;
+    }
+    await _settleIn();
   }
 
   // ---------------------------------------------------------------- settings
@@ -1147,28 +1360,35 @@ class AppState extends ChangeNotifier {
   Future<void> refreshPermissions() async {
     final p = await native.status();
     if (!mapEquals(p, permissions.value)) permissions.value = p;
-    await _askBackground();
-  }
-
-  /// Once, on screen and after setup: Android's "always run in the
-  /// background?" question. That is what lets Skibo stay reachable while it is
-  /// closed without showing any notification. After a no, the Background
-  /// switch under You asks again.
-  Future<void> _askBackground() async {
-    if (!foreground || !node.hasIdentity || !prefs.reachable || prefs.askedBackground) {
-      return;
-    }
-    if (permissions.value['battery'] != false) return;
-    prefs.askedBackground = true;
-    await _savePrefs();
-    await askBackground();
   }
 
   /// Asks Android to let Skibo run in the background, then reads the answer.
+  /// That is what lets it stay reachable while it is closed without showing
+  /// any notification.
   Future<void> askBackground() async {
     await native.requestBattery();
-    final p = await native.status();
-    if (!mapEquals(p, permissions.value)) permissions.value = p;
+    await refreshPermissions();
+  }
+
+  /// Android still keeps Skibo from something it needs to be reached, and the
+  /// user has not been asked yet. Once: afterwards the switches under You ask.
+  bool get permissionsToAsk =>
+      !prefs.askedPermissions &&
+      const ['notifications', 'battery', 'fullScreen'].any((p) => permissions.value[p] == false);
+
+  /// Asks for one after the other. For calls over the lock screen Android has
+  /// no question, only a page with a switch.
+  Future<void> askPermissions() async {
+    if (permissions.value['notifications'] == false) await native.requestNotifications();
+    if (permissions.value['battery'] == false) await native.requestBattery();
+    if (permissions.value['fullScreen'] == false) await native.openFullScreenSettings();
+    await refreshPermissions();
+  }
+
+  Future<void> permissionsAsked() async {
+    prefs.askedPermissions = true;
+    notifyListeners();
+    await _savePrefs();
   }
 
   bool get ready => node.hasIdentity && prefs.terms == kTermsVersion && rtc != null;
@@ -1313,7 +1533,10 @@ class AppState extends ChangeNotifier {
       _pendingChange = null;
       if (route) node.log?.call('network changed');
       await refreshPhone(moved: route);
-      if (route) unawaited(autoBackup(reconnected: true));
+      if (route) {
+        unawaited(autoBackup(reconnected: true));
+        unawaited(alignGoogle());
+      }
     });
   }
 

@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Private messages, voice calls and video calls for Android.</b><br>
-  No phone number. No sign-up. Invite only.
+  No phone number. No central server. Invite only.
 </p>
 
 <p align="center">
@@ -33,14 +33,14 @@
 Skibo tries a direct connection between phones first. A mutual contact with forwarding
 enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
-your phone unless you back it up.
+your phone and in a backup in your own Google Drive.
 
-**This guide describes Skibo 1.3.3.** Both contacts need a compatible build.
+**This guide describes Skibo 1.3.4.** Both contacts need a compatible build.
 
 <table>
   <tr>
     <td width="33%" valign="top"><img src="site/assets/icons/server-off.svg" width="32" alt=""><br><b>End-to-end encrypted</b><br>Skibo has no central messaging server. Only the communicating phones have the keys to read their conversation.</td>
-    <td width="33%" valign="top"><img src="site/assets/icons/no-number.svg" width="32" alt=""><br><b>No phone number</b><br>No number, no email, no account. You just pick a name.</td>
+    <td width="33%" valign="top"><img src="site/assets/icons/no-number.svg" width="32" alt=""><br><b>No phone number</b><br>You just pick a name. Your Google account is only for your own backup and mailbox.</td>
     <td width="33%" valign="top"><img src="site/assets/icons/invite.svg" width="32" alt=""><br><b>Invite only</b><br>People can reach you only if you've given them your invite.</td>
   </tr>
 </table>
@@ -61,7 +61,7 @@ Android 7.0 or newer · Free
 
 ## Getting started
 
-<img src="site/assets/screens/welcome.png" width="220" align="right" alt="The first screen: pick a name">
+<img src="site/assets/screens/welcome.png" width="220" align="right" alt="Setup: connect your Google account">
 
 1. **Install Skibo.** It isn't in the Play Store yet.
    [Download the APK](https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk)
@@ -70,11 +70,13 @@ Android 7.0 or newer · Free
    [releases page](https://github.com/masud70/skibo/releases).)
 2. **Accept the terms.** They're short, in plain words, and you can read them
    again any time under **You → Terms**.
-3. **Type your name** and tap **Start**. Moving from another phone? Tap
-   **Restore a backup** instead (see [Storage and backup](#storage-and-backup)).
-4. **Say yes when Android asks** to allow notifications and to let Skibo run
-   in the background. Without these, you'll only get messages and calls while
-   Skibo is open (see [Staying reachable](#staying-reachable)).
+3. **Allow what Android asks for:** notifications, running in the background
+   and calls over the lock screen. Without these, you'll miss messages and
+   calls while Skibo is closed (see [Staying reachable](#staying-reachable)).
+4. **Connect your Google account.** Skibo keeps your backup there. If an
+   account is already saved in it, Skibo shows whose it is and brings it back
+   with all its chats (see [Storage and backup](#storage-and-backup)).
+5. **New here?** Type your name and tap **Start**.
 
 <br clear="right">
 
@@ -194,7 +196,7 @@ haven't seen yet. Open your own strand to see who has seen it.
 
 ## Storage and backup
 
-<img src="site/assets/screens/backup.png" width="200" align="right" alt="Storage and backup: Google Drive and a memory card">
+<img src="site/assets/screens/backup.png" width="200" align="right" alt="Storage and backup: saved on this phone and in Google Drive">
 
 Messages, contacts, settings, file references, files you send and partial
 transfers are encrypted in Skibo’s private storage. Completed photos, videos
@@ -209,43 +211,42 @@ Chat bubbles check the saved media location, name and size. If a file has
 moved, been renamed, been trashed or been deleted, the bubble indicates
 that it is unavailable.
 
-**Backup is optional.** Encrypted backups always include chat history,
-captions and local file locations. If an original gallery entry is still
-available on restore, Skibo can reuse it. To restore attachments on a new
-phone, include them in the backup before moving.
+**Your backup is in your own Google Drive.** Skibo saves it right after setup
+and keeps it up to date, in a hidden part of Drive that only Skibo uses. It
+needs no password: whoever can sign in to your Google account can restore it,
+so keep that account safe. Google could technically open it too.
 
-Skibo asks about backup after you add your first contact. You can also set
-it up under **You → Storage and backup**.
+Backups always include your contacts, chat history, captions and local file
+locations. If an original gallery entry is still available on restore, Skibo
+can reuse it. To restore attachments on a new phone, include them in the
+backup before moving.
 
-1. **Set a backup password** and type it twice. You'll need it to restore, and
-   nobody can reset it for you, so keep it somewhere safe.
-2. **Add a place.** For **Google Drive**, choose your Google account and allow
-   access to Skibo’s private app data. Your encrypted backup stays hidden in
-   Drive. You can also use **Another app** or a **Memory card** through
-   Android’s file picker. Each place gets its own copy when you add it.
-3. **Choose how often.** Skibo targets **3 AM on the phone’s local clock**
+Under **You → Storage and backup** you can:
+
+1. **Sync now**, for example before you change phones.
+2. **Choose how often.** Skibo targets **3 AM on the phone’s local clock**
    daily (the default), weekly or monthly. If the phone was offline, Skibo
    checks again as soon as an allowed connection returns. Android may delay
    background work. Choose manual to sync only when you tap **Sync now**.
-4. **Choose the network:** **Wi-Fi only** (the default) or **Wi-Fi or mobile
+3. **Choose the network:** **Wi-Fi only** (the default) or **Wi-Fi or mobile
    data**. A memory card doesn't need either.
-5. After adding a place, choose **Back up attachments**. The choices are
+4. **Back up attachments** as well. The choices are
    **Off** (default), **Wi-Fi only**, and **Wi-Fi and cellular**. The schedule
    still follows the overall network setting. A Wi-Fi-only media archive
    waits for Wi-Fi before replacing a cloud copy. A local card works offline.
-   Skibo uploads the encrypted archive directly to hidden Drive storage.
-   For files chosen through Android, the storage provider handles uploads.
+5. **Add other copies** in **Another app** or on a **Memory card**, through
+   Android’s file picker. These files are sealed with a backup password. You
+   type it twice, and nobody can reset it for you, so keep it somewhere safe.
 
-You can also **change the password** (every place gets a new backup sealed
-with it), **remove a place**, or **turn off backup**, which forgets the places
-and the password. Backup files already made stay where they are.
-To permanently erase the hidden archive for this identity, open the menu
-beside its Google account and choose **Delete Drive backup**.
+**Changing your Google account:** open the menu beside it and choose **Change
+Google account**. The backup and the mailbox always use the same account, so
+both move. Once the new backup is complete, Skibo deletes its files in the old
+account. To erase the backup without a new one, choose **Delete Drive backup**.
 
-**Moving from an older version?** A visible Drive file remains connected
-until you remove it. Add Google Drive, verify the hidden backup’s last sync
-time, then remove the old place if you want only the hidden copy updated.
-You can delete the old visible file yourself in Drive.
+**Updating from 1.3.3 or older?** Skibo goes on with the Google account it has
+for the backup, or else the mailbox. The next sync saves the backup without a
+password. A visible backup file in Drive stays connected under **Other
+copies** until you remove it, and you can delete that file yourself in Drive.
 
 - A folder on the phone itself isn't offered: your chats are already there,
   so a copy beside them wouldn't help if the phone is lost.
@@ -262,18 +263,23 @@ You can delete the old visible file yourself in Drive.
 - Files that are disconnected, provider version history, and independent
   copies stay outside sync. A backup that cannot be read or authenticated
   is skipped so you can check the file and its permissions.
-- A backup is sealed with your password. Without it, nobody can open it: not
-  Google, not the storage app, and not the makers of Skibo.
-- Hidden backups use Google Play services. The mailbox has separate
-  permissions. See [Google Drive setup](docs/google-drive.md).
+- Copies outside Skibo’s hidden Drive storage are sealed with your backup
+  password. Without it, nobody can open them: not the storage app, and not
+  the makers of Skibo.
+- The Drive backup needs Google Play services. A phone without them can use
+  Skibo with backup files only. See [Google Drive setup](docs/google-drive.md).
 
-**Restoring on a new phone:** install Skibo, accept the terms, then tap
-**Restore a backup** on the first screen. Choose **Google Drive** and the same
-Google account, or **Choose a backup file** for a visible file. Enter your
-backup password. Your identity and chats carry over, and undelivered text
-messages are sent again. A restored hidden backup stays connected. For a
-visible file, go to **Storage and backup**, add a place and choose
-**Connect existing backup file** to give this phone ongoing access.
+**Restoring after a reinstall or on a new phone:** install Skibo and choose
+the same Google account. Skibo shows whose backup it found and goes on by
+itself. Your identity and chats carry over as they were at the last sync, and
+undelivered text messages are sent again. Use your account on one phone at a
+time. To start fresh, choose **Create a new account instead**: after you
+confirm, Skibo deletes the saved backup first.
+
+To use a backup file instead, tap **Restore from a backup file** on the page
+where you type your name, and enter its password. Then go to **Storage and
+backup**, add a file and choose **Connect existing backup file** to give this
+phone ongoing access.
 
 <br clear="right">
 
@@ -310,8 +316,8 @@ visible file, go to **Storage and backup**, add a place and choose
     may introduce two accepted contacts, hold sealed messages and forward
     encrypted traffic between them. It can help on Wi-Fi with at least 30%
     battery or while charging. It forwards one call at a time.
-  - **Google Drive mailbox** starts on and requires **Connect Google Drive**
-    before it can write. Connect with each contact once after setup to exchange
+  - **Google Drive mailbox** starts on and uses the same Google account as your
+    backup. Connect with each contact once after setup to exchange
     mailbox addresses. The sender removes temporary encrypted message pages
     after delivery is confirmed. Attachments always wait for a direct path.
     See [mailbox setup and privacy](docs/google-drive.md).
@@ -325,8 +331,8 @@ visible file, go to **Storage and backup**, add a place and choose
 Because there's no server to wake your phone up, Skibo runs quietly in the
 background. It doesn't show a notification while it does this.
 
-- Android asks once whether Skibo may **always run in the background**. If you
-  said no, Skibo can only receive while it's open, and **You → Background**
+- During setup, Android asks whether Skibo may **always run in the background**.
+  If you said no, Skibo can only receive while it's open, and **You → Background**
   shows "Needs permission". Turn the switch on to be asked again.
 - **Xiaomi, Redmi and POCO phones (MIUI):** in the phone's Settings, also turn
   on **Autostart** for Skibo and set its battery saver to **No restrictions**.
@@ -339,7 +345,7 @@ Skibo starts by looking nearby and trying saved addresses. It tries direct
 IPv6 and IPv4 where available. When a direct connection fails, a mutual
 contact who has enabled forwarding may be able to help with a live link.
 The app can also leave sealed messages in a public directory, with a helper
-or in the sender’s optional Drive mailbox.
+or in the sender’s Drive mailbox.
 
 An attempt usually lasts about 30 seconds. Foreground retries wait 1, 2, 4,
 then 8 minutes and finally 10 minutes between attempts. Background retries
@@ -385,7 +391,7 @@ never passes on your messages or calls.
 <table>
   <tr>
     <td width="50%" valign="top"><img src="site/assets/icons/lock.svg" width="28" alt=""><br><b>End-to-end encrypted.</b> Every message gets a new key. Calls are encrypted too.</td>
-    <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> History and contacts are encrypted on your phone. Delivery may leave temporary encrypted copies elsewhere. Backups are optional.</td>
+    <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> History and contacts are encrypted on your phone. Delivery may leave temporary encrypted copies elsewhere. Your backup is in your own Google Drive.</td>
   </tr>
   <tr>
     <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. So can contacts who help, and the computers of the public phone book, which can also observe timing and traffic volume.</td>

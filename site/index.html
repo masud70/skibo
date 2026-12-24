@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Skibo · Messages and calls, phone to phone</title>
-  <meta name="description" content="Skibo is a free messenger for Android. End-to-end encrypted messages and calls, with no phone number or sign-up.">
+  <meta name="description" content="Skibo is a free messenger for Android. End-to-end encrypted messages and calls, with no phone number and no central server.">
   <meta name="theme-color" content="#0B1530">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/icon-512.png">
@@ -92,7 +92,7 @@
           <figure class="phone back"><img src="assets/screens/chats.png" alt="" width="784" height="1700"></figure>
           <figure class="phone front"><img src="assets/screens/chat.png" alt="" width="784" height="1700"></figure>
           <div class="chip chip-a"><svg class="ic"><use href="#i-lock"/></svg>End-to-end encrypted</div>
-          <div class="chip chip-b"><svg class="ic"><use href="#i-server-off"/></svg>No sign-up</div>
+          <div class="chip chip-b"><svg class="ic"><use href="#i-server-off"/></svg>No central server</div>
         </div>
       </div>
     </section>
@@ -110,7 +110,7 @@
           <li>
             <svg class="ic big" aria-hidden="true"><use href="#i-hash-off"/></svg>
             <h3>No phone number</h3>
-            <p>No number, no email, no account. You pick a name and you're in.</p>
+            <p>You pick a name. Your Google account is only for your own backup and mailbox.</p>
           </li>
           <li>
             <svg class="ic big" aria-hidden="true"><use href="#i-qr"/></svg>
@@ -150,8 +150,8 @@
           </article>
           <article class="feature">
             <svg class="ic" aria-hidden="true"><use href="#i-backup"/></svg>
-            <h3>Backup, your way</h3>
-            <p>Chats are saved on your phone as they happen. Add encrypted backups to your own Google Drive, another storage app or a memory card: daily, weekly or monthly, on Wi-Fi only if you like.</p>
+            <h3>Backup in your own Drive</h3>
+            <p>Your account and chats are backed up in your own Google Drive and come back when you reinstall Skibo. Add password-protected copies in another storage app or on a memory card.</p>
           </article>
           <article class="feature">
             <svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg>
@@ -170,7 +170,7 @@
           <h2>Phones that find each other</h2>
           <p class="section-lede">Skibo tries nearby Wi-Fi and saved addresses. Phones can also find each other using encrypted notes in the public BitTorrent directory. A mutual contact’s phone can forward encrypted traffic when a direct link fails.</p>
           <ol class="steps">
-            <li><span>1</span><div><h3>Install and pick a name</h3><p>No sign-up. Your identity is a key made on your phone.</p></div></li>
+            <li><span>1</span><div><h3>Install and pick a name</h3><p>Connect your Google account for the backup. Your identity is a key made on your phone.</p></div></li>
             <li><span>2</span><div><h3>Swap invites</h3><p>Show your QR code or send your invite link to people you know.</p></div></li>
             <li><span>3</span><div><h3>Check the connection</h3><p>Active now means you can call. Messages only means Skibo can try leaving encrypted messages for later.</p></div></li>
           </ol>
@@ -207,7 +207,7 @@
         <figure><div class="phone"><img loading="lazy" src="assets/screens/chat.png" alt="A private chat in Skibo" width="784" height="1700"></div><figcaption>Private messages</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/call.jpg" alt="A voice call on a direct connection" width="784" height="1700"></div><figcaption>Direct calls</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/strands.png" alt="Strands from contacts, for 24 hours" width="784" height="1700"></div><figcaption>Strands for 24 hours</figcaption></figure>
-        <figure><div class="phone"><img loading="lazy" src="assets/screens/backup.png" alt="Storage and backup: saved on this phone, backed up to Google Drive and a memory card" width="784" height="1700"></div><figcaption>Backup where you choose</figcaption></figure>
+        <figure><div class="phone"><img loading="lazy" src="assets/screens/backup.png" alt="Storage and backup: saved on this phone and in Google Drive" width="784" height="1700"></div><figcaption>Backup in your Google Drive</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/chats-clear-sky.png" alt="The Chats tab in the light Clear sky look" width="784" height="1700"></div><figcaption>Clear sky look</figcaption></figure>
         <figure><div class="phone"><img loading="lazy" src="assets/screens/welcome.png" alt="Pick a name to get started" width="784" height="1700"></div><figcaption>Start with just a name</figcaption></figure>
       </div>
@@ -243,17 +243,17 @@
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
             <h3>Your messages and calls</h3>
-            <p>Only the two phones hold the keys to your conversation. Encrypted messages may wait in the directory, on a helper’s phone or in an optional Drive mailbox.</p>
+            <p>Only the two phones hold the keys to your conversation. Encrypted messages may wait in the directory, on a helper’s phone or in a Drive mailbox.</p>
           </div>
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-phone-device"/></svg>
             <h3>Your chats and contacts</h3>
-            <p>Your chat history and contacts are encrypted on your phone. You can also save a separate encrypted backup.</p>
+            <p>Your chat history and contacts are encrypted on your phone.</p>
           </div>
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-backup"/></svg>
             <h3>Your backup</h3>
-            <p>Optional. Sealed with your password and saved in the places you choose, as often as you choose. Only your password opens it.</p>
+            <p>Kept in a hidden part of your own Google Drive. It has no password: whoever can sign in to your Google account can restore it. Copies in other places are sealed with a password.</p>
           </div>
           <div class="pcard">
             <svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg>
@@ -293,12 +293,12 @@
           <p>Yes. <strong>You → Connections → Help my contacts connect</strong> starts on, and you can switch it off at any time. Your phone can hold sealed messages and pass encrypted packets between two of your accepted contacts on Wi-Fi. It helps with one call at a time and pauses below 30% battery unless charging.</p>
         </details>
         <details>
-          <summary>How does the optional Google Drive mailbox work?</summary>
-          <p>Enable it under <strong>You → Connections</strong>, then connect to each contact once to exchange file links. Anyone with a file’s link can download the encrypted bytes. Only the recipient can open the message. Reading a contact’s file needs no Google sign-in. To send through Drive in both directions, enable it on both phones. Backups have separate settings.</p>
+          <summary>How does the Google Drive mailbox work?</summary>
+          <p>It lets a message wait in your own Google Drive until your contact is online. It uses the Google account you chose during setup, and you can turn it off under <strong>You → Connections</strong>. Your phones have to connect once to exchange file links. Anyone with a file’s link can download the encrypted bytes. Only the recipient can open the message. Reading a contact’s file needs no Google sign-in. To send through Drive in both directions, it has to be on for both of you.</p>
         </details>
         <details>
           <summary>What if I lose my phone?</summary>
-          <p>Under <strong>You → Storage and backup</strong>, set a password and choose Google Drive, another storage app or a memory card. Google Drive keeps the encrypted backup hidden. Skibo syncs when you tap <strong>Sync now</strong> or on a daily, weekly or monthly schedule. Automatic sync targets 3 AM local time and waits for an allowed connection. On a new phone, tap <strong>Restore a backup</strong>, choose the same Google account or backup file and enter your backup password.</p>
+          <p>Install Skibo on your new phone and choose the same Google account. Your name, contacts and chats come back as they were at the last sync. Skibo syncs when you tap <strong>Sync now</strong> and on a daily, weekly or monthly schedule. Automatic sync targets 3 AM local time and waits for an allowed connection. Use your account on one phone at a time.</p>
         </details>
         <details>
           <summary>Why isn't it in the Play Store?</summary>

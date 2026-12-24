@@ -206,9 +206,17 @@ class GoogleDrive implements LinkDrive {
     _folder = null;
   });
 
+  /// Removes the mailboxes that other owners left in this Google account.
+  Future<void> clearOthers() => _mine(() async {
+    for (final id in await _folders(others: true)) {
+      await _delete(id);
+    }
+  });
+
   // ---------------------------------------------------------------- folder
 
   Future<String>? _folder;
+  static const _folderType = 'application/vnd.google-apps.folder';
 
   /// A new account must resolve its own folder. Existing contents stay
   /// intact until the user explicitly turns off their connected mailbox.
@@ -217,16 +225,20 @@ class GoogleDrive implements LinkDrive {
   /// Only I can see this mark, and only my own files carry it.
   late final _mark = b64(Crypto.sha256(utf8.encode('skibo drive $owner')).sublist(0, 12));
 
-  Future<List<String>> _folders() async {
+  Future<List<String>> _folders({bool others = false}) async {
+    final which = others
+        ? "name = '$folderName' and mimeType = '$_folderType'"
+        : "appProperties has { key='skibo' and value='$_mark' }";
     final (status, found) = await _ask('GET', '/drive/v3/files', {
-      'q': "appProperties has { key='skibo' and value='$_mark' } and trashed = false",
-      'fields': 'files(id)',
+      'q': '$which and trashed = false',
+      'fields': 'files(id,appProperties)',
     });
     final files = found?['files'];
     if (status != 200 || files is! List) throw DriveException(DriveTrouble.unreachable, 'no list ($status)');
     return [
       for (final f in files)
-        if (f is Map && f['id'] is String) f['id'] as String,
+        if (f case {'id': final String id, 'appProperties': {'skibo': final String mark}})
+          if (others == (mark != _mark)) id,
     ];
   }
 
@@ -241,7 +253,7 @@ class GoogleDrive implements LinkDrive {
         json: {
           'name': folderName,
           'description': folderAbout,
-          'mimeType': 'application/vnd.google-apps.folder',
+          'mimeType': _folderType,
           'appProperties': {'skibo': _mark},
         },
       );

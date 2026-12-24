@@ -19,6 +19,7 @@ void main() {
   late List<Map<String, Object>> files;
   late BytesBuilder uploaded;
   late int total;
+  late Map<String, String> about;
   late bool redirect;
   late bool incomplete;
 
@@ -33,6 +34,7 @@ void main() {
     tokens = [];
     uploaded = BytesBuilder();
     total = 0;
+    about = {};
     redirect = incomplete = false;
     entry = {'id': 'file_1', 'name': name, 'version': '1', 'size': '3', 'modifiedTime': '2026-12-24T09:30:00Z'};
     files = [];
@@ -75,10 +77,12 @@ void main() {
                 'name': name,
                 'parents': ['appDataFolder'],
                 'mimeType': 'application/octet-stream',
+                if (about.isNotEmpty) 'appProperties': about,
               });
             } else {
-              expect(body, isEmpty);
+              expect(body, {if (about.isNotEmpty) 'appProperties': about});
             }
+            if (about.isNotEmpty) entry['appProperties'] = about;
             total = int.parse(req.headers.value('X-Upload-Content-Length')!);
             uploaded = BytesBuilder();
             res.headers.set(HttpHeaders.locationHeader, redirect ? 'https://invalid.example/upload' : '$origin/upload');
@@ -102,8 +106,8 @@ void main() {
             expect(q['alt'], 'media');
             res.add(uploaded.toBytes());
           case 'DELETE /drive/v3/files/file_1':
+            res.statusCode = files.isEmpty ? 404 : 204;
             files.clear();
-            res.statusCode = 204;
           default:
             fail('Unexpected request $request');
         }
@@ -139,7 +143,23 @@ void main() {
     expect(requests, contains('PATCH /upload/drive/v3/files/file_1'));
     await drive.delete(updated);
     expect(await drive.find(owner), isNull);
+    await drive.delete(updated); // gone already
     expect(tokens, [null, 'old']);
+  });
+
+  test('each file says whose it is, how many contacts are in it and that it needs no password', () async {
+    // Skibo 1.3.3 wrote none of this.
+    files = [entry];
+    final old = (await drive.list()).single;
+    expect((old.owner, old.contacts, old.open), (null, null, false));
+    // Google takes 124 bytes; a long name is cut between two characters.
+    final long = 'মাসুদ ' * 20;
+    about = DriveBackup.aboutFile(long, 12);
+    await drive.save(owner, old, archive, about: about);
+    final saved = (await drive.list()).single;
+    expect(long, startsWith(saved.owner!));
+    expect(utf8.encode(saved.owner!).length, inInclusiveRange(95, 100));
+    expect((saved.contacts, saved.open), (12, true));
   });
 
   test('a network policy change between upload chunks leaves the prior backup intact', () async {

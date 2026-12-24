@@ -11,10 +11,10 @@ import '../core/node.dart' show HistorySync, MediaBackup;
 /// Where chats are kept, and where copies of them go.
 ///
 /// Everything is saved on this phone the moment it happens: that is where
-/// Skibo keeps it. A backup is a copy somewhere else, set up in order: a
-/// password first, then one or more places (Google Drive, another app that
-/// keeps files, a memory card), how often, and over which network. A place
-/// gets everything on the phone as soon as it is connected.
+/// Skibo keeps it. A backup is a copy somewhere else. The one in the user's
+/// Google account is always there. More copies can go to files, in another
+/// app or on a memory card: those are sealed with a password. A place gets
+/// everything on the phone as soon as it is connected.
 class BackupScreen extends StatefulWidget {
   final AppState app;
   const BackupScreen({super.key, required this.app});
@@ -55,14 +55,6 @@ class _BackupScreenState extends State<BackupScreen> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(text)));
 
-  /// Step one; then straight on to step two, where.
-  Future<void> _setPassword() async {
-    final pw = await askNewBackupPassword(context);
-    if (pw == null || !mounted) return;
-    await _run('Getting ready…', () => app.setBackupPassword(pw));
-    if (mounted && app.prefs.backupPlaces.isEmpty) await _addPlace();
-  }
-
   Future<void> _changePassword() async {
     final pw = await askNewBackupPassword(context);
     if (pw == null || !mounted) return;
@@ -73,8 +65,9 @@ class _BackupScreenState extends State<BackupScreen> {
     });
   }
 
-  /// Google Drive, another app or a memory card. Once chosen, the place is
-  /// connected and gets everything on this phone straight away.
+  /// Another app or a memory card. Once chosen, the place is connected and
+  /// gets everything on this phone straight away. The first one needs a
+  /// password, as anyone who finds the file could open it otherwise.
   Future<void> _addPlace() async {
     final card = await app.native.hasMemoryCard();
     if (!mounted) return;
@@ -86,15 +79,11 @@ class _BackupScreenState extends State<BackupScreen> {
       builder: (_) => SingleChildScrollView(child: _AddPlace(card: card)),
     );
     if (kind == null || !mounted) return;
-    if (kind == 'drive') {
-      return _run('Connecting to Google Drive…', () async {
-        try {
-          final p = await app.connectDriveBackup();
-          if (mounted) await _backUp(only: p.uri);
-        } catch (e) {
-          if (mounted) _driveProblem(context, e);
-        }
-      });
+    if (!app.backupPasswordSet || !app.prefs.backupPlaces.any((p) => p.driveAccount == null)) {
+      final pw = await askNewBackupPassword(context);
+      if (pw == null || !mounted) return;
+      await _run('Getting ready…', () => app.setBackupPassword(pw));
+      if (!mounted) return;
     }
     await _run('Connecting…', () async {
       final r = await app.addBackupPlace(existing: kind == 'existing');
@@ -108,13 +97,52 @@ class _BackupScreenState extends State<BackupScreen> {
     });
   }
 
-  Future<void> _deleteDrive(BackupPlace p) async {
+  /// Google asks which account. The backup and the mailbox move there.
+  Future<void> _changeGoogle() async {
+    final had = app.prefs.google;
+    if (had.isNotEmpty) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Change Google account?'),
+          content: Text(
+            'Your backup and mailbox move to the account you choose next. '
+            'Once they are there, Skibo deletes its files in $had.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Choose account')),
+          ],
+        ),
+      );
+      if (yes != true || !mounted) return;
+    }
+    await _askGoogle();
+  }
+
+  Future<void> _askGoogle({bool renew = false}) => _run('Connecting to Google…', () async {
+    try {
+      final done = await app.changeGoogle((account, others) async {
+        if (!mounted) return false;
+        return confirmDeleteBackups(context, account, others, moving: true);
+      }, renew: renew);
+      if (!mounted || !done) return;
+      final place = app.drivePlace!;
+      _say(place.error.isEmpty ? 'Backed up to ${place.driveAccount}' : _problem(place.error));
+      _refresh();
+    } catch (e) {
+      if (driveProblem(e) case final why? when mounted) _say(why);
+    }
+  });
+
+  Future<void> _deleteDrive() async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete Google Drive backup?'),
-        content: Text(
-          'This permanently deletes this Skibo backup from ${p.driveAccount} and stops syncing there. Chats on this phone stay.',
+        title: const Text('Delete the backup in Google Drive?'),
+        content: const Text(
+          'Without it, your account and chats are lost if you lose this phone or remove Skibo. '
+          'Your chats on this phone stay. Automatic backup is turned off.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -123,12 +151,12 @@ class _BackupScreenState extends State<BackupScreen> {
       ),
     );
     if (!mounted || yes != true) return;
-    await _run('Deleting backup…', () async {
+    await _run('Deleting the backup…', () async {
       try {
-        await app.deleteDriveBackup(p);
+        await app.deleteDriveBackup();
         if (mounted) _say('Google Drive backup deleted');
       } catch (e) {
-        if (mounted) _driveProblem(context, e);
+        if (driveProblem(e) case final why? when mounted) _say(why);
       }
     });
   }
@@ -142,7 +170,7 @@ class _BackupScreenState extends State<BackupScreen> {
         final opened = await showDialog<bool>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => _Unlock(app: app, file: file, place: place.name, onUnlock: (value) => key = value),
+          builder: (_) => _Unlock(app: app, file: file, place: place.title, onUnlock: (value) => key = value),
         );
         return opened == true ? key : null;
       },
@@ -155,10 +183,10 @@ class _BackupScreenState extends State<BackupScreen> {
     if (!ok && app.waitingForBackupWifi && places.any((p) => !p.card)) {
       _say('Connect to Wi-Fi to back up with media.');
     } else if (ok) {
-      _say(places.length == 1 ? 'Synced with ${places.single.name}' : 'Synced with ${places.length} places');
+      _say(places.length == 1 ? 'Synced with ${places.single.title}' : 'Synced with ${places.length} places');
     } else {
       final bad = places.where((p) => p.error.isNotEmpty).firstOrNull;
-      _say(bad == null ? _problem(Prefs.failed) : '${bad.name}: ${_problem(bad.error)}');
+      _say(bad == null ? _problem(Prefs.failed) : '${bad.title}: ${_problem(bad.error)}');
     }
     _refresh();
   }
@@ -239,27 +267,8 @@ class _BackupScreenState extends State<BackupScreen> {
     },
   );
 
-  Future<void> _turnOff() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.cloud_off_outlined),
-        title: const Text('Turn off backup?'),
-        content: const Text(
-          'Skibo stops backing up and forgets your backup password. Your chats stay on this phone, '
-          'and the backup files stay where they are.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Turn off')),
-        ],
-      ),
-    );
-    if (ok == true) await app.turnOffBackup();
-  }
-
   static String _problem(String error) => error == 'auth'
-      ? 'Add Google Drive again to renew access.'
+      ? 'Google needs your permission again.'
       : error == Prefs.gone
       ? 'Skibo can no longer access this backup. Remove it and add it again.'
       : 'Couldn’t sync. Check the file and your connection.';
@@ -278,7 +287,11 @@ class _BackupScreenState extends State<BackupScreen> {
       final cs = Theme.of(context).colorScheme;
       final p = app.prefs;
       final busy = _busy ?? (app.backingUp ? 'Syncing…' : null);
-      final ready = app.backupPasswordSet;
+      final drive = app.drivePlace;
+      final files = [
+        for (final place in p.backupPlaces)
+          if (place.driveAccount == null) place,
+      ];
       return Scaffold(
         appBar: AppBar(title: const Text('Storage and backup')),
         body: ListView(
@@ -309,63 +322,38 @@ class _BackupScreenState extends State<BackupScreen> {
                   ],
                 ),
               ),
-            if (!ready) ...[
-              const _Step(
-                n: 1,
-                active: true,
-                title: 'Set a backup password',
-                text: 'You need it to restore. Skibo can’t reset it.',
+            if (drive != null)
+              _PlaceTile(
+                place: drive,
+                enabled: busy == null,
+                onBackUp: () => _run('Syncing with Google Drive…', () => _backUp(only: drive.uri)),
+                onDelete: _deleteDrive,
+                onGoogle: _changeGoogle,
+                onAllow: () => _askGoogle(renew: true),
+              )
+            else
+              ListTile(
+                leading: Icon(Icons.add_to_drive, color: cs.primary),
+                title: Text(
+                  'Connect your Google account',
+                  style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text('So your account and chats can come back on another phone.'),
+                onTap: busy != null ? null : _changeGoogle,
               ),
-              const _Step(
-                n: 2,
-                title: 'Choose where',
-                text: 'Google Drive, another app that keeps files, or a memory card. One or more.',
-              ),
-              const _Step(
-                n: 3,
-                title: 'Choose how often',
-                text: 'Daily, weekly or monthly, on Wi-Fi only or mobile data too.',
-              ),
+            if (app.backupOn)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    icon: const Icon(Icons.key_outlined),
-                    label: const Text('Set a backup password'),
-                    onPressed: busy != null ? null : _setPassword,
+                    icon: const Icon(Icons.sync),
+                    label: const Text('Sync now'),
+                    onPressed: busy != null ? null : () => _run('Syncing…', _backUp),
                   ),
                 ),
               ),
-            ] else ...[
-              for (final place in p.backupPlaces)
-                _PlaceTile(
-                  place: place,
-                  enabled: busy == null,
-                  onBackUp: () => _run('Syncing with ${place.name}…', () => _backUp(only: place.uri)),
-                  onRemove: () => _remove(place),
-                  onDelete: place.driveAccount == null ? null : () => _deleteDrive(place),
-                ),
-              ListTile(
-                leading: Icon(Icons.add, color: cs.primary),
-                title: Text(
-                  p.backupPlaces.isEmpty ? 'Add a place to back up to' : 'Add another place',
-                  style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
-                ),
-                onTap: busy != null ? null : _addPlace,
-              ),
-              if (p.backupPlaces.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.sync),
-                      label: const Text('Sync now'),
-                      onPressed: busy != null ? null : () => _run('Syncing…', _backUp),
-                    ),
-                  ),
-                ),
+            if (app.backupOn) ...[
               const _Header('Settings'),
               ListTile(
                 leading: const Icon(Icons.event_repeat),
@@ -382,26 +370,38 @@ class _BackupScreenState extends State<BackupScreen> {
                 trailing: _Value(p.backupWifiOnly ? 'Wi-Fi only' : 'Wi-Fi or mobile data'),
                 onTap: _network,
               ),
-              if (app.backupOn)
-                ListTile(
-                  leading: const Icon(Icons.perm_media_outlined),
-                  title: const Text('Back up attachments'),
-                  subtitle: Text(_mediaOptions.firstWhere((e) => e.$1 == p.mediaBackup).$2),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: busy == null ? _media : null,
-                ),
+              ListTile(
+                leading: const Icon(Icons.perm_media_outlined),
+                title: const Text('Back up attachments'),
+                subtitle: Text(_mediaOptions.firstWhere((e) => e.$1 == p.mediaBackup).$2),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy == null ? _media : null,
+              ),
+            ],
+            const _Header('Other copies'),
+            for (final place in files)
+              _PlaceTile(
+                place: place,
+                enabled: busy == null,
+                onBackUp: () => _run('Syncing with ${place.name}…', () => _backUp(only: place.uri)),
+                onRemove: () => _remove(place),
+              ),
+            ListTile(
+              leading: Icon(Icons.add, color: cs.primary),
+              title: Text(
+                files.isEmpty ? 'Add a backup file' : 'Add another file',
+                style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
+              ),
+              subtitle: files.isEmpty ? const Text('In another app or on a memory card, with a password.') : null,
+              onTap: busy != null ? null : _addPlace,
+            ),
+            if (files.isNotEmpty)
               ListTile(
                 leading: const Icon(Icons.key_outlined),
                 title: const Text('Password'),
                 trailing: const _Value('Change'),
                 onTap: busy != null ? null : _changePassword,
               ),
-              ListTile(
-                leading: Icon(Icons.cloud_off_outlined, color: cs.error),
-                title: Text('Turn off backup', style: TextStyle(color: cs.error)),
-                onTap: busy != null ? null : _turnOff,
-              ),
-            ],
             const SizedBox(height: 16),
             const _Facts(),
           ],
@@ -481,45 +481,20 @@ class _Header extends StatelessWidget {
   );
 }
 
-/// One step of setting up, before the password is set. Later steps are dimmed.
-class _Step extends StatelessWidget {
-  final int n;
-  final String title, text;
-  final bool active;
-  const _Step({required this.n, required this.title, required this.text, this.active = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final dim = active ? 1.0 : 0.5;
-    return Opacity(
-      opacity: dim,
-      child: ListTile(
-        leading: CircleAvatar(
-          radius: 15,
-          backgroundColor: active ? cs.primary : cs.surfaceContainerHighest,
-          foregroundColor: active ? cs.onPrimary : cs.onSurfaceVariant,
-          child: Text('$n', style: const TextStyle(fontWeight: FontWeight.w700)),
-        ),
-        title: Text(title),
-        subtitle: Text(text),
-      ),
-    );
-  }
-}
-
 /// A connected place: when it was last backed up to, or what went wrong.
 class _PlaceTile extends StatelessWidget {
   final BackupPlace place;
   final bool enabled;
-  final VoidCallback onBackUp, onRemove;
-  final VoidCallback? onDelete;
+  final VoidCallback onBackUp;
+  final VoidCallback? onRemove, onDelete, onGoogle, onAllow;
   const _PlaceTile({
     required this.place,
     required this.enabled,
     required this.onBackUp,
-    required this.onRemove,
+    this.onRemove,
     this.onDelete,
+    this.onGoogle,
+    this.onAllow,
   });
 
   @override
@@ -528,29 +503,33 @@ class _PlaceTile extends StatelessWidget {
     final problem = place.error.isNotEmpty;
     return ListTile(
       leading: Icon(problem ? Icons.sync_problem : placeIcon(place), color: problem ? cs.error : cs.primary),
-      title: Text(place.name),
-      subtitle: Text(
-        problem
-            ? _BackupScreenState._problem(place.error)
-            : place.last == 0
-            ? 'No backup yet'
-            : 'Last sync ${whenText(place.last)}',
-        style: TextStyle(color: problem ? cs.error : null),
-      ),
-      trailing: PopupMenuButton<String>(
-        tooltip: 'More for ${place.name}',
-        enabled: enabled,
-        onSelected: (v) => v == 'now'
-            ? onBackUp()
-            : v == 'delete'
-            ? onDelete?.call()
-            : onRemove(),
-        itemBuilder: (_) => [
-          const PopupMenuItem(value: 'now', child: Text('Sync now')),
-          const PopupMenuItem(value: 'remove', child: Text('Remove')),
-          if (onDelete != null) const PopupMenuItem(value: 'delete', child: Text('Delete Drive backup')),
+      title: Text(place.title),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (place.driveAccount != null) Text(place.driveAccount!, maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(
+            problem
+                ? _BackupScreenState._problem(place.error)
+                : place.last == 0
+                ? 'No backup yet'
+                : 'Last sync ${whenText(place.last)}',
+            style: TextStyle(color: problem ? cs.error : null),
+          ),
         ],
       ),
+      trailing: PopupMenuButton<VoidCallback>(
+        tooltip: 'More for ${place.name}',
+        enabled: enabled,
+        onSelected: (act) => act(),
+        itemBuilder: (_) => [
+          PopupMenuItem(value: onBackUp, child: const Text('Sync now')),
+          if (onGoogle != null) PopupMenuItem(value: onGoogle, child: const Text('Change Google account')),
+          if (onRemove != null) PopupMenuItem(value: onRemove, child: const Text('Remove')),
+          if (onDelete != null) PopupMenuItem(value: onDelete, child: const Text('Delete Drive backup')),
+        ],
+      ),
+      onTap: enabled && place.error == 'auth' ? onAllow : null,
     );
   }
 }
@@ -571,14 +550,6 @@ class _AddPlace extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
             child: Text('Back up to', style: Theme.of(context).textTheme.titleLarge),
-          ),
-          ListTile(
-            leading: Icon(Icons.add_to_drive, color: cs.primary),
-            title: const Text('Google Drive'),
-            subtitle: const Text(
-              'Choose a Google account. Your encrypted backup stays hidden in Drive and can be restored in Skibo.',
-            ),
-            onTap: () => Navigator.pop(context, 'drive'),
           ),
           ListTile(
             leading: Icon(Icons.cloud_outlined, color: cs.primary),
@@ -628,8 +599,10 @@ class _Facts extends StatelessWidget {
           Icons.perm_media_outlined,
           'Captions and local file locations are always included. Attachment backup is optional. Wi-Fi only delays the whole cloud backup until Wi-Fi is available.',
         ),
-        fact(Icons.lock_outline, 'Backups are encrypted with your password'),
-        fact(Icons.visibility_off_outlined, 'Nobody else can open them'),
+        fact(
+          Icons.lock_outline,
+          'Your Google account protects the backup in Google Drive. Other copies open only with your password.',
+        ),
         fact(
           Icons.swap_horiz,
           'A photo removed from Gallery can come back at the next sync. Delete it in Skibo to remove it from your backup.',
@@ -759,110 +732,111 @@ class _NewPasswordState extends State<_NewPassword> {
   }
 }
 
-void _driveProblem(BuildContext context, Object e) {
-  if (e is DriveBackupError && e.reason == 'cancelled') return;
-  final reason = e is DriveBackupError ? e.reason : '';
-  final message = switch (reason) {
-    'denied' || 'ask' => 'Allow access to Skibo’s private app data in Google Drive.',
-    'missing' => 'Google Play services are required to use Google Drive.',
-    'unregistered' => 'Google doesn’t recognize this Android build.',
-    'none' => 'No hidden Skibo backup found. Try another Google account or choose a backup file.',
-    _ => 'Couldn’t access the Google Drive backup. Check your connection and try again.',
-  };
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-}
+/// Why Google Drive did not work, in words. Null if they only backed out.
+String? driveProblem(Object e) => switch (e is DriveBackupError ? e.reason : '') {
+  'cancelled' => null,
+  'denied' || 'ask' => 'Allow Skibo to keep its own data in your Google Drive.',
+  'missing' => 'This phone has no Google Play services, so Skibo can’t use Google Drive.',
+  'unregistered' => 'Google doesn’t recognize this Android build.',
+  'full' => 'This Google Drive is full.',
+  'busy' => 'Skibo is still syncing. Try again in a moment.',
+  _ when e is BackupError || e is FormatException => 'This backup can’t be opened.',
+  _ => 'Google can’t be reached. Check your connection and try again.',
+};
 
-/// Google hides app data from the system file picker. Existing documents
-/// made using earlier versions remain restorable through that picker.
-Future<bool> restoreFromBackup(BuildContext context, AppState app) async {
-  final useDrive = await showModalBottomSheet<bool>(
+/// "3 contacts · saved today 13:54".
+String backupText(DriveSnapshot b) => [
+  if (b.contacts case final n?) n == 1 ? '1 contact' : '$n contacts' else sizeText(b.size),
+  'saved ${whenText(b.modified.millisecondsSinceEpoch)}',
+].join(' · ');
+
+/// One Google account holds one Skibo account. What is there goes only after
+/// a clear yes. [moving]: this phone's account takes its place, else a new one.
+Future<bool> confirmDeleteBackups(
+  BuildContext context,
+  String account,
+  List<DriveSnapshot> backups, {
+  bool moving = false,
+}) async {
+  final cs = Theme.of(context).colorScheme;
+  final yes = await showDialog<bool>(
     context: context,
-    showDragHandle: true,
-    builder: (ctx) => SafeArea(
-      child: Column(
+    builder: (ctx) => AlertDialog(
+      icon: Icon(Icons.delete_outline, color: cs.error),
+      title: Text(backups.length == 1 ? 'Delete the saved account?' : 'Delete the saved accounts?'),
+      content: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ListTile(
-            leading: const Icon(Icons.add_to_drive),
-            title: const Text('Google Drive'),
-            subtitle: const Text('Find hidden backups in your Google account'),
-            onTap: () => Navigator.pop(ctx, true),
+          Text(
+            moving
+                ? '$account already holds another Skibo account. To use it here, delete that one first:'
+                : 'A new account takes the place of what is saved in $account:',
           ),
-          ListTile(
-            leading: const Icon(Icons.folder_open),
-            title: const Text('Choose a backup file'),
-            subtitle: const Text('Files from older versions, other apps or a memory card'),
-            onTap: () => Navigator.pop(ctx, false),
-          ),
+          const SizedBox(height: 12),
+          for (final b in backups)
+            Text(
+              '• ${b.owner ?? 'Saved with a password'} (${backupText(b)})',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          const SizedBox(height: 12),
+          const Text('Its contacts and chats can’t be brought back after that.'),
         ],
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text('Delete backup', style: TextStyle(color: cs.error)),
+        ),
+      ],
     ),
   );
-  if (useDrive == null || !context.mounted) return false;
-  DriveBackup? drive;
-  BackupPlace? place;
-  DriveSnapshot? selected;
-  File? stage;
+  return yes == true;
+}
+
+/// During setup: the account saved in Google Drive comes back. Only a backup
+/// from Skibo 1.3.3 still asks for its password, for the last time.
+Future<void> restoreFromDrive(BuildContext context, AppState app, DriveSnapshot from) async {
+  final stage = await app.fetchBackup(from);
   try {
-    if (useDrive) {
-      final client = drive = app.backupDrive(ask: true);
-      place = BackupPlace.drive(await client.account());
-      final files = await client.list();
-      if (files.isEmpty) throw const DriveBackupError('none');
-      if (!context.mounted) return false;
-      selected = files.length == 1
-          ? files.single
-          : await showDialog<DriveSnapshot>(
-              context: context,
-              builder: (ctx) => SimpleDialog(
-                title: const Text('Choose a Skibo backup'),
-                children: [
-                  for (final item in files)
-                    SimpleDialogOption(
-                      onPressed: () => Navigator.pop(ctx, item),
-                      child: Text('${item.modified.toString().substring(0, 16)} · ${sizeText(item.size)}'),
-                    ),
-                ],
-              ),
-            );
-      if (selected == null || !context.mounted) return false;
-      stage = File(await app.native.backupStage());
-      await client.download(selected, stage);
-    } else {
-      final path = await app.native.backupOpen();
-      if (path == null) return false;
-      stage = File(path);
-    }
     final file = await BackupSource.read(stage);
-    if (!context.mounted) return false;
-    return await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (_) => _Unlock(app: app, file: file, drivePlace: place, driveName: selected?.name),
-        ) ==
-        true;
-  } catch (e) {
-    if (context.mounted) {
-      if (useDrive) {
-        _driveProblem(context, e);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('That file isn’t a Skibo backup')));
-      }
-    }
-    return false;
+    if (context.mounted) await _restore(context, app, file, from: from);
   } finally {
-    drive?.close();
-    if (stage != null && await stage.exists()) await stage.delete();
+    if (await stage.exists()) await stage.delete();
   }
+}
+
+/// During setup: a backup file from another app or a memory card. Older
+/// versions of Skibo kept one in Google Drive where everybody can see it.
+Future<void> restoreFromFile(BuildContext context, AppState app) async {
+  final path = await app.native.backupOpen();
+  if (path == null) return;
+  final stage = File(path);
+  try {
+    final file = await BackupSource.read(stage);
+    if (context.mounted) await _restore(context, app, file);
+  } finally {
+    if (await stage.exists()) await stage.delete();
+  }
+}
+
+Future<void> _restore(BuildContext context, AppState app, BackupSource file, {DriveSnapshot? from}) async {
+  if (!backupNeedsPassword(file.metadata)) return app.restore(file, from: from);
+  await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _Unlock(app: app, file: file, from: from),
+  );
 }
 
 class _Unlock extends StatefulWidget {
   final AppState app;
   final BackupSource file;
-  final String? place, driveName;
-  final BackupPlace? drivePlace;
+  final String? place;
+  final DriveSnapshot? from;
   final ValueChanged<BackupKey>? onUnlock;
-  const _Unlock({required this.app, required this.file, this.place, this.onUnlock, this.drivePlace, this.driveName});
+  const _Unlock({required this.app, required this.file, this.place, this.onUnlock, this.from});
   @override
   State<_Unlock> createState() => _UnlockState();
 }
@@ -891,7 +865,7 @@ class _UnlockState extends State<_Unlock> {
         widget.app.node.checkSyncArchive(data);
         unlock(key);
       } else {
-        await widget.app.restore(widget.file, _pw.text, drivePlace: widget.drivePlace, driveName: widget.driveName);
+        await widget.app.restore(widget.file, password: _pw.text, from: widget.from);
       }
       if (mounted) Navigator.pop(context, true);
     } on BackupError catch (e) {
@@ -924,7 +898,9 @@ class _UnlockState extends State<_Unlock> {
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
           labelText: 'Backup password',
-          helperText: widget.onUnlock == null
+          helperText: widget.from != null
+              ? 'An earlier version of Skibo saved this with a password. You need it only this once.'
+              : widget.onUnlock == null
               ? null
               : 'Use the password for this file. Sync will save it with your current backup password.',
           helperMaxLines: 4,

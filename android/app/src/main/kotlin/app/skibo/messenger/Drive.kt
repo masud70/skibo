@@ -22,7 +22,7 @@ import java.security.MessageDigest
 /**
  * Google's permission to keep mailbox files or private backups in Drive.
  * Google Play services ask the user and hand out tokens that last an hour;
- * Skibo never sees a password. Each feature requests its own scope.
+ * Skibo never sees a password. The user is asked once, for both.
  *
  * Google knows an app by its package name and signing certificate. Its maker
  * enters both in the Google Cloud Console once (docs/google-drive.md), so no
@@ -38,19 +38,23 @@ class Drive(private val context: Context) {
      * "missing" (no Google on this phone), "offline" or "failed".
      *
      * [bad] is a token Google no longer takes. With [ask], the user may be asked.
+     * The token is for the mailbox, for the [backup], or for [both]. Then only
+     * the backup must be granted: Skibo works without the mailbox.
      */
-    fun token(activity: Activity?, account: String?, bad: String?, ask: Boolean, backup: Boolean, done: (Map<String, String>) -> Unit) {
+    fun token(activity: Activity?, account: String?, bad: String?, ask: Boolean, backup: Boolean, both: Boolean, done: (Map<String, String>) -> Unit) {
         if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS) {
             return done(error("missing"))
         }
-        val scope = if (backup) APP_DATA else SCOPE
-        if (bad == null) return authorize(activity, account, ask, scope, done)
+        val scopes = if (both) listOf(APP_DATA, SCOPE) else listOf(if (backup) APP_DATA else SCOPE)
+        if (bad == null) return authorize(activity, account, ask, scopes, done)
         Identity.getAuthorizationClient(context).clearToken(ClearTokenRequest.builder().setToken(bad).build())
-            .addOnCompleteListener { authorize(activity, account, ask, scope, done) }
+            .addOnCompleteListener { authorize(activity, account, ask, scopes, done) }
     }
 
-    private fun authorize(activity: Activity?, account: String?, ask: Boolean, scope: String, done: (Map<String, String>) -> Unit) {
-        val request = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(scope)))
+    /** The first of [scopes] is the one that has to be granted. */
+    private fun authorize(activity: Activity?, account: String?, ask: Boolean, scopes: List<String>, done: (Map<String, String>) -> Unit) {
+        val scope = scopes.first()
+        val request = AuthorizationRequest.builder().setRequestedScopes(scopes.map { Scope(it) })
         if (account != null) request.setAccount(Account(account, "com.google"))
         // Someone with two Google accounts chooses which one.
         else if (ask) request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
@@ -95,7 +99,7 @@ class Drive(private val context: Context) {
     fun revoke(account: String, done: () -> Unit) {
         val request = RevokeAccessRequest.builder()
             .setAccount(Account(account, "com.google"))
-            .setScopes(listOf(Scope(SCOPE)))
+            .setScopes(listOf(Scope(SCOPE), Scope(APP_DATA)))
             .build()
         Identity.getAuthorizationClient(context).revokeAccess(request).addOnCompleteListener { done() }
     }

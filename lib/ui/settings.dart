@@ -11,7 +11,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.3.3';
+const kVersion = '1.3.4';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -198,10 +198,7 @@ class SettingsScreen extends StatelessWidget {
             SwitchListTile(
               secondary: const Icon(Icons.volunteer_activism_outlined),
               title: const Text('Help my contacts connect'),
-              subtitle: const Text(
-                'Forward encrypted chats and calls and hold sealed messages for mutual contacts. '
-                'Uses Wi-Fi and battery. Pauses below 30% unless charging.',
-              ),
+              subtitle: const Text('Pass on their encrypted messages and calls over Wi-Fi'),
               value: app.prefs.helpContacts,
               onChanged: app.setHelpContacts,
             ),
@@ -212,31 +209,20 @@ class SettingsScreen extends StatelessWidget {
                 app.mailboxBusy
                     ? (app.prefs.mailbox || !app.prefs.mailboxLeft ? 'Setting it up…' : 'Removing the files…')
                     : _mailboxProblem ??
-                          (app.prefs.mailbox
-                              ? app.prefs.mailboxAccount.isEmpty
-                                    ? 'Connect Google Drive to activate. Only sealed messages and attachment notices can wait here.'
-                                    : 'Temporary messages in ${app.prefs.mailboxAccount}. Attachments transfer directly.'
-                              : app.prefs.mailboxLeft
-                              ? 'Off. Its files are removed as soon as Google can be reached.'
-                              : 'When a contact can’t be reached, your message waits sealed in your own Google Drive. '
-                                    'Connect once after switching this on to share the mailbox link.'),
+                          (app.prefs.mailboxLeft
+                              ? 'Its files are removed when Google can be reached'
+                              : 'Hold messages until your contacts are online'),
                 style: !app.mailboxBusy && _mailboxProblem != null ? TextStyle(color: cs.error) : null,
               ),
-              value: app.prefs.mailbox && app.mailboxTrouble != DriveTrouble.signIn,
+              // On with the Google account that has the backup, without any
+              // more to set up. Off: switched off, or Google wants a yes.
+              value:
+                  app.prefs.mailbox &&
+                  app.prefs.google.isNotEmpty &&
+                  app.mailboxTrouble != DriveTrouble.signIn &&
+                  (app.prefs.mailboxAccount.isNotEmpty || app.mailboxSetupError == null),
               onChanged: app.mailboxBusy ? null : (on) => _mailbox(context, on),
             ),
-
-            if (app.prefs.mailbox && app.prefs.mailboxAccount.isEmpty)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 58),
-                  child: TextButton(
-                    onPressed: app.mailboxBusy ? null : () => _mailbox(context, true),
-                    child: const Text('Connect Google Drive'),
-                  ),
-                ),
-              ),
             // --------------------------------------------------- appearance
             const _Header('Appearance'),
             Padding(
@@ -311,13 +297,13 @@ class SettingsScreen extends StatelessWidget {
               value: !app.backupOn
                   ? 'Phone only'
                   : app.prefs.backupPlaces.length == 1
-                  ? app.prefs.backupPlaces.single.name
+                  ? app.prefs.backupPlaces.single.title
                   : '${app.prefs.backupPlaces.length} places',
               onTap: () => _push(context, BackupScreen(app: app)),
             ),
             _Row(icon: Icons.gavel_outlined, title: 'Terms', onTap: () => _push(context, const TermsScreen())),
             ListTile(
-              leading: const SkiboMark(size: 32, tile: true),
+              leading: const SkiboMark(size: 24, tile: true),
               title: const Text('Skibo'),
               trailing: Text(kVersion, style: TextStyle(color: cs.onSurfaceVariant)),
               onTap: () => showAboutDialog(
@@ -721,7 +707,8 @@ class _PlayState extends State<_Play> {
   );
 }
 
-/// A setting: its name, and its value on the right.
+/// A setting: its name, and its value on the right. A long value is cut off,
+/// so it never squeezes the name.
 class _Row extends StatelessWidget {
   final IconData icon;
   final Color? iconColor;
@@ -739,7 +726,16 @@ class _Row extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (value != null) Text(value!, style: TextStyle(color: cs.onSurfaceVariant)),
+          if (value != null)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.4),
+              child: Text(
+                value!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: cs.onSurfaceVariant),
+              ),
+            ),
           const SizedBox(width: 4),
           Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
         ],

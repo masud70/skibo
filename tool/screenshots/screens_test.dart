@@ -286,8 +286,9 @@ void main() {
   testWidgets('backup', (tester) async {
     app
       ..backupPasswordSet = true
+      ..prefs.google = 'sam@example.com'
       ..prefs.backupPlaces.addAll([
-        BackupPlace(uri: 'content://demo/drive', name: 'Google Drive', last: _ago(95)),
+        BackupPlace.drive('sam@example.com')..last = _ago(95),
         BackupPlace(uri: 'content://demo/card', name: 'Memory card', card: true, last: _ago(95)),
       ]);
     await shot(tester, 'backup', BackupScreen(app: app), pushed: true);

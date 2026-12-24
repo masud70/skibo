@@ -396,7 +396,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "driveToken" -> drive.token(activity, args["account"] as? String, args["bad"] as? String,
-                args["ask"] == true, args["backup"] == true) { result.success(it) }
+                args["ask"] == true, args["backup"] == true, args["both"] == true) { result.success(it) }
             "driveRevoke" -> drive.revoke(call.arguments as String) { result.success(null) }
             "requestNotifications" -> requestNotifications(result)
             "requestBattery" -> requestBattery(result)

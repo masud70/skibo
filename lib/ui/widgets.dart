@@ -12,6 +12,17 @@ const _palette = [
   Color(0xFF8A4FB8), Color(0xFF1B7AB0), Color(0xFF5F7F22), Color(0xFFB0487F),
 ];
 
+final _letter = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+/// The first letters of the first two words: "~Ana~ (work)" gives "AW". A name
+/// of only symbols gives its first one.
+String initialsOf(String name) {
+  final words = name.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  if (words.isEmpty) return '?';
+  final letters = words.map((w) => w.characters.where(_letter.hasMatch).firstOrNull).nonNulls.take(2);
+  return letters.isEmpty ? words.first.characters.first : letters.map((c) => c.toUpperCase()).join();
+}
+
 class Avatar extends StatelessWidget {
   final String name;
   final String seed;
@@ -29,8 +40,7 @@ class Avatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final words = name.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    final initials = words.isEmpty ? '?' : words.take(2).map((w) => w.characters.first.toUpperCase()).join();
+    final initials = initialsOf(name);
     final color = _palette[seed.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0xffff) % _palette.length];
     final inset = ring == StrandRing.none ? 0.0 : max(4.0, size * 0.08);
     final inner = size - inset * 2;

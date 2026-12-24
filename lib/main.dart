@@ -62,7 +62,7 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final app = widget.app;
     return ListenableBuilder(
-      listenable: app,
+      listenable: Listenable.merge([app, app.permissions]),
       builder: (context, _) => MaterialApp(
         navigatorKey: _nav,
         title: 'Skibo',
@@ -70,7 +70,11 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
         // One of two looks, whatever the phone's dark mode: Midnight unless
         // Clear sky is chosen in Settings.
         theme: skiboTheme(app.prefs.theme),
-        home: app.ready ? HomeScreen(app: app) : OnboardingScreen(app: app),
+        home: !app.ready
+            ? OnboardingScreen(app: app)
+            : app.permissionsToAsk
+            ? PermissionsScreen(app: app)
+            : HomeScreen(app: app),
         builder: (context, child) =>
             !app.ready ? child! : CallLayer(app: app, child: child!),
       ),
