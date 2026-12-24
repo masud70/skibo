@@ -953,7 +953,9 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
         return;
       }
       final bytes = a.kind == MediaKind.photo ? await (_image ?? _photoBytes()) : null;
-      if (mounted) await viewMedia(context, app, a.kind, bytes, m.text, location: m.location);
+      if (mounted && m.st != 'deleted') {
+        await viewMedia(context, app, a.kind, bytes, m.text, location: m.location, message: m);
+      }
     } catch (_) {
       if (mounted) mediaNotice(context, 'This attachment is unavailable on this phone.');
     } finally {

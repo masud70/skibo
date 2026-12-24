@@ -150,6 +150,9 @@ class Native {
   Future<bool> galleryAccess() async => await _invoke<bool>('galleryAccess') ?? false;
   Future<Uint8List> galleryPhoto(String location) async =>
       (await _ch.invokeMethod<Uint8List>('galleryPhoto', location))!;
+  Future<bool> galleryDelete(String location, int size) async =>
+      await _invoke<bool>('galleryDelete', {'location': location, 'size': size}) ?? false;
+
   Future<bool> galleryValid(String location, int size) async =>
       await _invoke<bool>('galleryValid', {'location': location, 'size': size}) ?? false;
 
@@ -299,8 +302,8 @@ class Native {
   /// Android's "save to" screen for a backup file: Google Drive, another app
   /// that keeps files, or a memory card. Null if they backed out. Where the
   /// file is: [kind] 'phone' (this phone's own storage), 'card' or 'other'.
-  Future<({String uri, String place, String kind})?> backupCreate() async {
-    final r = await _invoke<Map>('backupCreate');
+  Future<({String uri, String place, String kind})?> backupCreate({bool existing = false}) async {
+    final r = await _invoke<Map>(existing ? 'backupConnect' : 'backupCreate');
     if (r == null || r['uri'] is! String) return null;
     final kind = r['kind'];
     return (
@@ -324,6 +327,7 @@ class Native {
 
   /// Android's "open" screen, for restoring: the file chosen, or null.
   Future<String?> backupOpen() => _invoke<String>('backupOpen');
+  Future<String> backupRead(String uri) async => (await _ch.invokeMethod<String>('backupRead', uri))!;
   Future<String> backupStage() async => (await _ch.invokeMethod<String>('backupStage'))!;
 
   /// Replaces the backup file. Null when written, else "gone" or "failed".

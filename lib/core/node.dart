@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show FileSystemException;
+import 'dart:io' show File, FileSystemException;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -14,6 +14,9 @@ import 'store.dart';
 
 export 'models.dart';
 
+part 'history.dart';
+part 'sync.dart';
+
 /// The Skibo engine: who I am, my contacts, and what we write to each other,
 /// kept encrypted on this phone. Getting it to the other phone is [link]'s
 /// part. Routes include a direct link, a willing mutual contact, the
@@ -25,6 +28,11 @@ class SkiboNode implements LinkHost {
   ReceiveRule receiveRule = ReceiveRule.ask;
   Future<String> Function(Attachment, Stream<Uint8List>)? publishGallery;
   Future<bool> Function(String, int)? validGallery;
+  Future<bool> Function(String, int)? deleteGallery;
+  final _deletions = <String, Map<(bool, String), _Deletion>>{};
+  final _deliveryOnly = <String, Map<String, Msg>>{};
+  int _historyRevision = 0;
+  int get historyRevision => _historyRevision;
   Stream<Uint8List> Function(String)? readGallery;
   final _publishing = <Msg, Future<void>>{};
   final _preparing = <String, List<Msg>>{};
@@ -110,6 +118,7 @@ class SkiboNode implements LinkHost {
     s.forEach((k, v) => _sessions[k] = Ratchet.fromJson(Map<String, dynamic>.from(v)));
     final o = await store.readDoc('outbox') as Map? ?? const {};
     o.forEach((k, v) => _outbox[k] = [for (final e in v) Map<String, dynamic>.from(e)]);
+    await _loadDeletions();
     await store.deleteDoc('peers'); // 1.0.1 kept other phones' addresses there
     _homes = List<String>.from(await store.readDoc('homes') ?? const []);
     _deleted.addAll(Map<String, int>.from(await store.readDoc('deleted') as Map? ?? const {}));
@@ -535,6 +544,8 @@ class SkiboNode implements LinkHost {
           await store.append(_logName(cid), {'u': item.id, 'revision': revision, 'ask': item.awaitingPermission});
           _emit('status', cid, item);
         });
+      case 'delete-message':
+        return _inTurn(cid, () => _receiveDeletion(c, m));
       case 'media-cancel' when m['id'] is String:
         final id = m['id'] as String;
         if (!RegExp(r'^[A-Za-z0-9_-]{16}$').hasMatch(id)) return false;
@@ -659,6 +670,7 @@ class SkiboNode implements LinkHost {
   Future<void> deleteContact(String cid) async {
     final c = contacts.remove(cid);
     if (c == null) return;
+    _historyRevision++;
     _deleted[_deletedKey(cid)] = c.askedAt;
     while (_deleted.length > 500) {
       _deleted.remove(_deleted.keys.first);
@@ -674,6 +686,7 @@ class SkiboNode implements LinkHost {
       _outbox.remove(cid);
       _logs.remove(cid);
       _withdrawn.remove(cid);
+      if (_deliveryOnly.remove(cid) != null) await _saveDeliveries();
       photos.remove(cid);
       await store.deleteLog(_logName(cid));
       await mediaFiles.deleteChat(cid);
@@ -830,7 +843,9 @@ class SkiboNode implements LinkHost {
   Future<void> _sealAgain(String cid, {required bool sync, bool quiet = false}) async {
     final out = <Map<String, dynamic>>[];
     for (final m in await messages(cid)) {
-      if (!m.out || (m.kind != 'text' && m.media == null) || (m.st != 'pending' && m.st != 'sent')) continue;
+      if (!m.out || m.historyOnly || (m.kind != 'text' && m.media == null) || (m.st != 'pending' && m.st != 'sent')) {
+        continue;
+      }
       out.add(await _seal(cid, m.id, _payload(m)));
     }
     if (out.isEmpty && sync) {
@@ -936,6 +951,8 @@ class SkiboNode implements LinkHost {
         throw StateError('Contact unavailable');
       }
       m.st = 'pending';
+      await messages(cid);
+      _cleanReply(cid, m);
       final env = await _seal(cid, m.id, _payload(m));
       await _addMsg(cid, m);
       await _saveSessions();
@@ -991,7 +1008,15 @@ class SkiboNode implements LinkHost {
     try {
       final location = await put(m.media!, mediaStream(cid, m));
       if (location.isEmpty || !contacts.containsKey(cid)) return;
+      if (m.st == 'deleted') {
+        await _removeGallery(location, m.media!.size);
+        return;
+      }
       await store.append(_logName(cid), {'u': m.id, 'loc': location});
+      if (m.st == 'deleted') {
+        await _removeGallery(location, m.media!.size);
+        return;
+      }
       m.location = location;
       _emit('status', cid, m);
       await mediaFiles.remove(cid, m.id, m.out);
@@ -1104,6 +1129,10 @@ class SkiboNode implements LinkHost {
     final c = contacts[cid];
     if (id is! String || c == null || c.blocked) return null;
     if ((await messages(cid)).any((m) => m.id == id && !m.out)) return id;
+    // A deletion may have beaten the envelope here. Acknowledge retries
+    // without showing it, even after the session has moved on.
+    final deletion = _deletions[cid]?[(false, id)];
+    if (deletion != null && deletion.received) return id;
     final epoch = env['e'] is int ? env['e'] as int : 0;
     if (epoch < c.epoch) {
       await _askToStartOver(cid);
@@ -1128,6 +1157,11 @@ class SkiboNode implements LinkHost {
     await _saveSessions();
     if (p['k'] == 'sync') return id;
     final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
+    if (deletion != null && deletion.sent == ts) {
+      deletion.received = true;
+      await _saveDeletions();
+      return id;
+    }
     if (_whileBlocked(c, ts)) return id;
     if (contacts[cid] != c || c.blocked) return null;
     final Msg message;
@@ -1152,6 +1186,7 @@ class SkiboNode implements LinkHost {
       message = Msg(id, false, ts, p['x'] as String, 'text', 'received', reply: reply);
     }
     // Count it before announcing it: listeners of 'message' read [Contact.unread].
+    _cleanReply(cid, message);
     c.unread++;
     await _addMsg(cid, message);
     if (message.st == 'offered') await _permission(c, message);
@@ -1172,6 +1207,14 @@ class SkiboNode implements LinkHost {
       await _saveOutbox();
     }
     final type = e?['r'];
+    if (type == 'delete-message') {
+      final d = _deletions[cid]?[(true, (e!['b'] as Map)['id'] as String)];
+      if (d != null) {
+        d.acknowledged = true;
+        await _saveDeletions();
+      }
+      return;
+    }
     if (type is! String) return _setStatus(cid, id, 'delivered');
     final c = contacts[cid];
     if (c == null || (type != 'hello' && type != 'welcome')) return;
@@ -1231,6 +1274,9 @@ class SkiboNode implements LinkHost {
   Future<void> _onSeen(String cid, Object? ids) async {
     if (ids is! List) return;
     final left = ids.whereType<String>().toSet(), now = <String>[];
+    for (final id in _deliveryOnly[cid]?.keys.toList() ?? const <String>[]) {
+      if (left.contains(id)) await _finishDelivery(cid, id);
+    }
     for (final m in (await messages(cid)).reversed) {
       if (left.isEmpty) break;
       if (!left.remove(m.id) ||
@@ -1336,22 +1382,41 @@ class SkiboNode implements LinkHost {
   /// sealed again, strands only last a day, and the way to other phones is
   /// found anew.
   static bool _inBackup(String doc) =>
-      !const {'sessions', 'outbox', 'strands', 'net-link', 'net-helping', 'net-drive'}.contains(doc) &&
+      !const {'sessions', 'outbox', 'delivery-only', 'strands', 'net-link', 'net-helping', 'net-drive'}.contains(doc) &&
       !doc.startsWith('st-');
 
   /// Always retain captions and local references. An optional media backup
   /// adds the encrypted files outside this in-memory archive.
   Future<Map<String, dynamic>> exportArchive() async {
+    await Future.wait(_turns.values.toList());
+    await store.settle();
     final (docs, logs) = await store.names();
+    // Serialize the current state of loaded conversations. A missing or
+    // truncated log must not make the next backup drop the live copy.
+    final live = <String, List<Map<String, dynamic>>>{};
+    for (final cid in _logs.keys.toList()) {
+      final all = await _logs[cid];
+      if (all == null || !contacts.containsKey(cid)) continue;
+      live[_logName(cid)] = [
+        for (final id in _withdrawn[cid] ?? const <String>{}) {'cancel': id},
+        for (final m in all)
+          if (!_isDeleted(cid, m)) m.toJson(),
+      ];
+    }
     return {
       'v': 1,
       'made': DateTime.now().millisecondsSinceEpoch,
       'identity': await vault.read('identity'),
       'docs': {
         for (final d in docs)
-          if (_inBackup(d)) d: await store.readDoc(d),
+          if (_inBackup(d) && d != 'contacts') d: await store.readDoc(d),
+        'contacts': [for (final c in contacts.values) c.toJson()],
       },
-      'logs': {for (final l in logs) l: await store.readLog(l)},
+      'logs': {
+        for (final l in logs)
+          if (!live.containsKey(l)) l: await store.readLog(l),
+        ...live,
+      },
     };
   }
 
@@ -1411,6 +1476,7 @@ class SkiboNode implements LinkHost {
           await store.append(_logName(cid), {'u': m.id, 'st': m.st, 'allow': false});
         }
       }
+      await _queueDeletions(cid);
       await _sealAgain(cid, sync: true, quiet: true);
       _logs.remove(cid); // read again when it is opened
     }
@@ -1421,8 +1487,14 @@ class SkiboNode implements LinkHost {
 
   Future<List<Msg>> messages(String cid) => _logs[cid] ??= _readMessages(cid);
 
-  Future<List<Msg>> _readMessages(String cid) async =>
-      _decodeMessages(await store.readLog(_logName(cid)), cancelled: _withdrawn[cid] ??= {});
+  Future<List<Msg>> _readMessages(String cid) async {
+    final list = _decodeMessages(await store.readLog(_logName(cid)), cancelled: _withdrawn[cid] ??= {});
+    list.removeWhere((m) => _isDeleted(cid, m));
+    for (final m in list) {
+      _cleanReply(cid, m);
+    }
+    return list;
+  }
 
   // Backups enumerate the immutable log snapshot, never a later live list.
   List<Msg> archivedMessages(Map<String, dynamic> archive, String cid) =>
@@ -1478,6 +1550,7 @@ class SkiboNode implements LinkHost {
   }
 
   Future<void> _setStatus(String cid, String id, String st, {bool mediaOnly = false}) async {
+    if (mediaOnly && _deliveryOnly[cid]?.containsKey(id) == true) return _finishDelivery(cid, id);
     final m = (await messages(cid)).where((m) => m.out && m.id == id).lastOrNull;
     if (m == null || m.st == 'unavailable' || m.st == 'cancelled' || (mediaOnly && m.media == null)) return;
     // Mail acknowledges the small description. The file gets its own receipt.

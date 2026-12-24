@@ -64,13 +64,27 @@ Future<Uint8List> sealBackup(Map<String, dynamic> archive, BackupKey k) async {
 
 /// The archive in [file], opened with [password]. Throws [BackupError].
 Future<Map<String, dynamic>> openBackup(Uint8List file, String password) async {
-  final (header, params, body) = _split(file);
-  final k = await BackupKey.fromPassword(
+  return openBackupWithKeys(file, [await backupKeyForFile(file, password)]);
+}
+
+Future<BackupKey> backupKeyForFile(Uint8List file, String password) async {
+  final (_, params, _) = _split(file);
+  return BackupKey.fromPassword(
     password,
     salt: unb64(params['s'] as String),
     memory: params['m'] as int,
     iterations: params['t'] as int,
   );
+}
+
+/// Scheduled sync uses the key in the vault. During password rotation some
+/// destinations may still be sealed with their previous key.
+Future<Map<String, dynamic>> openBackupWithKeys(Uint8List file, Iterable<BackupKey> keys) async {
+  final (header, params, body) = _split(file);
+  final k = keys
+      .where((key) => b64(key.salt) == params['s'] && key.memory == params['m'] && key.iterations == params['t'])
+      .firstOrNull;
+  if (k == null) throw const BackupError(BackupError.wrongPassword);
   final List<int> plain;
   try {
     plain = await Crypto.open(k.key, body, ad: utf8.encode(header));

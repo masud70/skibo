@@ -24,10 +24,19 @@ Future<void> viewMedia(
   String caption, {
   String? handle,
   String? location,
+  Msg? message,
 }) => Navigator.of(context).push<void>(
   MaterialPageRoute(
     fullscreenDialog: true,
-    builder: (_) => _Viewer(app: app, kind: kind, bytes: bytes, caption: caption, handle: handle, location: location),
+    builder: (_) => _Viewer(
+      app: app,
+      kind: kind,
+      bytes: bytes,
+      caption: caption,
+      handle: handle,
+      location: location,
+      message: message,
+    ),
   ),
 );
 
@@ -37,11 +46,13 @@ class _Viewer extends StatefulWidget {
   final Uint8List? bytes;
   final String? handle, location;
   final String caption;
+  final Msg? message;
   const _Viewer({
     required this.app,
     required this.kind,
     required this.bytes,
     required this.caption,
+    this.message,
     this.handle,
     this.location,
   });
@@ -53,6 +64,7 @@ class _Viewer extends StatefulWidget {
 class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
   final _session = nextMediaSession();
   Timer? _poll;
+  StreamSubscription<KEvent>? _changes;
   bool _playing = false, _failed = false, _reading = false;
   int _duration = 0, _position = 0;
   double? _drag;
@@ -63,6 +75,13 @@ class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (widget.message != null) {
+      _changes = widget.app.node.events.listen((e) {
+        if (!mounted || e.type != 'deleted' || widget.message?.st != 'deleted') return;
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+      });
+    }
     if (_photo) return;
     WidgetsBinding.instance.addObserver(this);
     widget.app.rtc?.call.addListener(_callChanged);
@@ -125,6 +144,7 @@ class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _changes?.cancel();
     if (!_photo) {
       _poll?.cancel();
       WidgetsBinding.instance.removeObserver(this);

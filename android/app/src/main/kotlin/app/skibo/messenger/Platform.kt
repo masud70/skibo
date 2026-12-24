@@ -295,6 +295,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "galleryPhoto" -> files.photo(call.arguments as String, result)
+            "galleryDelete" -> files.delete(args["location"] as String, (args["size"] as Number).toLong(), result)
             "galleryValid" -> files.valid(args["location"] as String, (args["size"] as Number).toLong(), result)
             "mediaReader" -> files.reader(args["handle"] as? String, args["location"] as? String, result)
             "mediaRead" -> files.read(call.arguments as String, result)
@@ -385,9 +386,15 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                     }
                 result.success(opened)
             }
+            "backupConnect" -> pickDocument(REQUEST_BACKUP_CONNECT, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                .setType("*/*"))
             "backupOpen" -> pickDocument(REQUEST_BACKUP_OPEN, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*"))
+            "backupRead" -> backupRead(Uri.parse(call.arguments as String), result)
             "backupStage" -> result.success(File.createTempFile("send-", ".skibo", backupCache).path)
             "backupWrite" -> backupWrite(Uri.parse(args["uri"] as String), args["data"] as? ByteArray,
                 args["path"] as? String, result)
@@ -519,7 +526,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 if (!ok || uri == null) return reply.success(null)
                 files.chosen(uri, pickedPhoto, reply)
             }
-            REQUEST_BACKUP_CREATE -> {
+            REQUEST_BACKUP_CREATE, REQUEST_BACKUP_CONNECT -> {
                 val reply = documentReply.also { documentReply = null } ?: return
                 val uri = data?.data
                 if (!ok || uri == null) return reply.success(null)
@@ -535,21 +542,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 val reply = documentReply.also { documentReply = null } ?: return
                 val uri = data?.data
                 if (!ok || uri == null) return reply.success(null)
-                Thread {
-                    val path = runCatching {
-                        val target = File.createTempFile("restore-", ".skibo", backupCache)
-                        try {
-                            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-                                target.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
-                            }
-                            target.path
-                        } catch (e: Exception) {
-                            target.delete()
-                            throw e
-                        }
-                    }.getOrNull()
-                    main.post { reply.success(path) }
-                }.start()
+                backupRead(uri, reply, picking = true)
             }
         }
     }
@@ -595,6 +588,30 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         }
         documentReply = null
         result.success(null)
+    }
+
+    /** Stage the encrypted document before any replacement is attempted. */
+    private fun backupRead(uri: Uri, result: MethodChannel.Result, picking: Boolean = false) {
+        Thread {
+            try {
+                val target = File.createTempFile("restore-", ".skibo", backupCache)
+                try {
+                    requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        target.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+                    }
+                } catch (e: Exception) {
+                    target.delete()
+                    throw e
+                }
+                main.post { result.success(target.path) }
+            } catch (e: Exception) {
+                val error = if (e is SecurityException || !stillThere(uri)) "gone" else "failed"
+                main.post {
+                    if (picking) result.success(null)
+                    else result.error(error, "Could not read backup", null)
+                }
+            }
+        }.start()
     }
 
     /** Replaces the backup file. Null when written, else why not: "gone" (no longer allowed, or deleted) or "failed". */
@@ -859,6 +876,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         private const val REQUEST_BATTERY = 7302
         private const val REQUEST_BACKUP_CREATE = 7303
         private const val REQUEST_BACKUP_OPEN = 7304
+        private const val REQUEST_BACKUP_CONNECT = 7311
         // Drive.REQUEST owns 7305. Never route a picker result to OAuth.
         private const val REQUEST_MEDIA = 7306
         private const val PERMISSION_VOICE = 7307

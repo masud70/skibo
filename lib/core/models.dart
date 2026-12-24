@@ -248,15 +248,30 @@ class Msg {
   final Attachment? media;
 
   /// The message this one answers.
-  final ReplyRef? reply;
+  ReplyRef? reply;
+
+  static const deleteWindow = Duration(minutes: 10);
+
+  bool canDeleteAt(int now) =>
+      (kind == 'text' || kind == 'media') &&
+      st != 'preparing' &&
+      st != 'deleted' &&
+      now >= ts &&
+      now - ts <= deleteWindow.inMilliseconds;
+  bool get canDelete => canDeleteAt(DateTime.now().millisecondsSinceEpoch);
+
   // Local fields only. Never send a receiver's approval or a phone's path.
   String location;
   bool approved;
+  // An outgoing entry recovered during sync has no live delivery job.
+  bool historyOnly = false;
   double prepared = 0;
   int permissionRevision;
   bool awaitingPermission;
-  bool get canUnsend => out && media != null && (st == 'pending' || st == 'sent');
-  bool get complete => out ? st == 'delivered' || st == 'seen' : st == 'received' || st == 'opened';
+  bool get canUnsend => !historyOnly && out && media != null && (st == 'pending' || st == 'sent');
+  bool get complete => out
+      ? st == 'delivered' || st == 'seen' || (historyOnly && media != null && (st == 'pending' || st == 'sent'))
+      : st == 'received' || st == 'opened';
   String get preview {
     if (st == 'cancelled') return 'Attachment unsent';
     final label = media?.label;
@@ -333,6 +348,7 @@ class Msg {
     if (reply != null) 're': reply!.toJson(),
     if (location.isNotEmpty) 'loc': location,
     if (approved) 'allow': true,
+    if (historyOnly) 'historyOnly': true,
     if (permissionRevision > 0) 'revision': permissionRevision,
     if (awaitingPermission) 'ask': true,
     if (kind == 'call') ...{'v': video, 'r': result, 'd': secs},
@@ -361,7 +377,7 @@ class Msg {
       video: j['v'] == true,
       result: j['r'] as String? ?? CallResult.ok,
       secs: j['d'] as int? ?? 0,
-    );
+    )..historyOnly = j['historyOnly'] == true;
   }
 
   static (bool, bool, String, int) _oldCall(String text, bool out) {

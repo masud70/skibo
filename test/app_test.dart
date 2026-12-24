@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -1436,6 +1437,31 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('delete confirmation shows the warning only for my messages and respects expiry', (tester) async {
+      node.wrote(rosa, 'my message');
+      final now = DateTime.now().millisecondsSinceEpoch;
+      (await node.messages(rosa))
+        ..add(Msg('incoming', false, now, 'received here', 'text', 'received'))
+        ..add(Msg('expired', true, now - 601000, 'older message', 'text', 'delivered'));
+      await open(tester);
+      for (final text in ['my message', 'received here', 'older message']) {
+        await tester.longPress(bubble(text));
+        await tester.pumpAndSettle();
+        if (text == 'older message') {
+          expect(find.text('Delete'), findsNothing);
+          break;
+        }
+        await tester.tap(find.text('Delete'));
+        await tester.pumpAndSettle();
+        expect(find.text('Delete for me'), findsOneWidget);
+        expect(find.text('Delete for everyone'), text == 'my message' ? findsOneWidget : findsNothing);
+        expect(find.textContaining('isn’t guaranteed'), text == 'my message' ? findsOneWidget : findsNothing);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      }
+      expect(await node.messages(rosa), hasLength(3));
+    });
+
     testWidgets('long press copies the text', (tester) async {
       String? copied;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
@@ -2062,7 +2088,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.1');
+      expect(kVersion, '1.3.2');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -2309,7 +2335,8 @@ void main() {
     const downloads = {'uri': 'content://downloads/backup', 'place': 'Downloads', 'kind': 'phone'};
     int count(String uri) => written[uri]?.length ?? 0;
 
-    setUp(() {
+    setUp(() async {
+      await node.createIdentity('Me');
       wifi = false;
       writeErrors.clear();
       written.clear();
@@ -2319,12 +2346,17 @@ void main() {
         switch (c.method) {
           case 'status':
             return {'notifications': true};
+          case 'backupConnect':
           case 'backupCreate':
             return pick;
           case 'unmetered':
             return wifi;
           case 'phoneState':
             return {'wifi': wifi};
+          case 'backupRead':
+            final copy = File('${node.store.dir.path}/read.stage');
+            await copy.writeAsBytes(written[c.arguments]?.last ?? const <int>[]);
+            return copy.path;
           case 'backupStage':
             return (await File('${node.store.dir.path}/backup.stage').create()).path;
           case 'backupWrite':
@@ -2370,6 +2402,94 @@ void main() {
       await app.setMediaBackup(MediaBackup.off);
       expect(await app.backupNow(), isTrue);
       expect(isBackup(written[place.uri]!.last), isTrue);
+    });
+
+    test('manual and scheduled sync merge both ways and purge a deleted message from both files', () async {
+      await app.setBackupPassword('first password');
+      final drivePlace = (await app.addBackupPlace()).place!;
+      pick = card;
+      final sd = (await app.addBackupPlace()).place!;
+      wifi = app.onWifi = true;
+      node.wrote(rosa, 'remove this');
+      node.wrote(rosa, 'recover this');
+      node.wrote(rosa, 'discard');
+      final all = await node.messages(rosa);
+      // Committing a deletion writes the current chat and contact index.
+      await node.deleteMessage(rosa, all.last, everyone: false);
+      expect(await app.backupNow(), isTrue);
+      await node.deleteMessage(rosa, all.first, everyone: false);
+      all.clear();
+      node.wrote(rosa, 'new here');
+      drivePlace.last = sd.last = 1;
+      await app.autoBackup();
+      expect(all.map((m) => m.text), containsAll(['recover this', 'new here']));
+      expect(all, hasLength(2));
+      for (final place in [drivePlace, sd]) {
+        final decoded = await openBackup(written[place.uri]!.last, 'first password');
+        expect(jsonEncode(decoded), isNot(contains('remove this')));
+        expect(node.archivedMessages(decoded, rosa), hasLength(2));
+      }
+      await app.setBackupPassword('new password');
+      writeErrors[drivePlace.uri] = Prefs.failed;
+      expect(await app.backupNow(), isFalse);
+      writeErrors.clear();
+      expect(await app.backupNow(), isTrue);
+      for (final place in [drivePlace, sd]) {
+        final copy = await openBackup(written[place.uri]!.last, 'new password');
+        expect(node.archivedMessages(copy, rosa), hasLength(2));
+      }
+    });
+
+    test('a reconnected backup uses its own password once and then the active backup key', () async {
+      await app.setBackupPassword('old password');
+      final place = (await app.addBackupPlace()).place!;
+      expect(await app.backupNow(), isTrue);
+      await app.turnOffBackup();
+      await app.setBackupPassword('new password');
+      await app.addBackupPlace(existing: true);
+      expect(await app.backupNow(), isFalse);
+      expect(count(place.uri), 1);
+      expect(
+        await app.backupNow(
+          unlock: (p, source) async {
+            expect(p.uri, place.uri);
+            return backupKeyForFile(source.metadata, 'old password');
+          },
+        ),
+        isTrue,
+      );
+      expect(await app.backupNow(), isTrue);
+      expect(count(place.uri), 3);
+      await openBackup(written[place.uri]!.last, 'new password');
+    });
+
+    test('malformed, empty and foreign backups are left untouched, including on reconnect', () async {
+      await app.setBackupPassword('long enough');
+      final place = (await app.addBackupPlace()).place!;
+      expect(await app.backupNow(), isTrue);
+      final good = written[place.uri]!.single;
+      final key = BackupKey.fromJson(jsonDecode((await node.vault.read('backup_key'))!));
+      final foreign = await sealBackup({
+        ...await node.exportArchive(),
+        'identity': jsonEncode((await Identity.create('Someone else')).toJson()),
+      }, key);
+      for (final invalid in [
+        Uint8List(0),
+        Uint8List.fromList([1, 2, 3]),
+        foreign,
+      ]) {
+        written[place.uri] = [invalid];
+        expect(await app.backupNow(), isFalse);
+        expect(written[place.uri]!.single, same(invalid));
+      }
+      await app.removeBackupPlace(place.uri);
+      await app.addBackupPlace(existing: true);
+      written[place.uri] = [Uint8List(0)];
+      expect(await app.backupNow(), isFalse);
+      expect(count(place.uri), 1);
+      written[place.uri] = [good];
+      expect(await app.backupNow(), isTrue);
+      expect(count(place.uri), 2);
     });
 
     test('a failed platform channel never records a successful backup', () async {
@@ -2532,7 +2652,7 @@ void main() {
       await tester.runAsync(() => app.setBackupPassword('long enough'));
       await tester.pump();
       expect(find.text('Add a place to back up to'), findsOneWidget);
-      expect(find.text('Back up now'), findsNothing);
+      expect(find.text('Sync now'), findsNothing);
       expect(find.text('How often'), findsOneWidget);
       expect(find.text('Daily'), findsOneWidget);
       expect(find.text('Wi-Fi only'), findsOneWidget);
@@ -2542,7 +2662,7 @@ void main() {
       expect(find.text('Google Drive'), findsOneWidget);
       expect(find.text('No backup yet'), findsOneWidget);
       expect(find.text('Add another place'), findsOneWidget);
-      expect(find.text('Back up now'), findsOneWidget);
+      expect(find.text('Sync now'), findsOneWidget);
 
       // Adding: Drive's hint about the menu on Android's "save to" screen.
       await tester.tap(find.text('Add another place'));

@@ -168,10 +168,15 @@ class MediaTransfer extends ChangeNotifier {
   Future<void> _serve(String cid, String id, int start) async {
     if (!_serving.add(cid)) return;
     try {
-      final m = (await node.messages(cid)).where((m) => m.out && m.id == id).firstOrNull;
+      final m = await node.outgoingFile(cid, id);
       final a = m?.media;
       if (!_allowed(cid)) return;
-      if (m == null || a == null || m.st == 'unavailable' || m.st == 'cancelled' || node.inGallery(m)) {
+      if (m == null ||
+          a == null ||
+          m.st == 'unavailable' ||
+          m.st == 'cancelled' ||
+          m.st == 'deleted' ||
+          node.inGallery(m)) {
         node.link.sendData(cid, {'k': 'media-missing', 'id': id});
         return;
       }
@@ -179,7 +184,7 @@ class MediaTransfer extends ChangeNotifier {
       final end = min(start + _window, a.count);
       final bytes = await node.mediaFiles.window(cid, id, a, start, end);
       for (var i = start; i < end; i++) {
-        if (!_allowed(cid) || m.st == 'cancelled') return;
+        if (!_allowed(cid) || m.st == 'cancelled' || m.st == 'deleted') return;
         final offset = a.offset(i) - a.offset(start);
         final part = Uint8List.sublistView(bytes, offset, offset + a.partSize(i));
         if (!node.link.sendData(cid, {'k': 'media-part', 'id': id, 'i': i, 'd': b64(part)})) return;

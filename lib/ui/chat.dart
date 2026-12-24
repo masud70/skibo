@@ -79,7 +79,19 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _sub = node.events.listen((e) {
       if (e.cid != widget.cid || !mounted) return;
-      if (e.type == 'message' || e.type == 'status' || e.type == 'media-ready' || e.type == 'preparing') {
+      if (e.type == 'deleted') {
+        if (_audio.msg?.id == e.data) _audio.stop();
+        setState(() {
+          if (_reply?.id == e.data) _reply = null;
+          _keys.remove(e.data);
+          if (_missed > 0) _missed--;
+        });
+      }
+      if (e.type == 'message' ||
+          e.type == 'synced' ||
+          e.type == 'status' ||
+          e.type == 'media-ready' ||
+          e.type == 'preparing') {
         setState(() {
           if (e.type == 'message' && _up && e.data is Msg && !(e.data as Msg).out) _missed++;
         });
@@ -374,7 +386,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final preparing = node.preparing(widget.cid);
-    final messages = preparing.isEmpty ? _msgs : [..._msgs, ...preparing];
+    final messages = [..._msgs, ...preparing];
     if (node.contacts[widget.cid] == null) return const Scaffold();
     final cs = Theme.of(context).colorScheme;
     return ListenableBuilder(
@@ -844,13 +856,54 @@ class _Bubble extends StatelessWidget {
     );
   }
 
+  Future<void> _confirmDelete(BuildContext context) async {
+    final everyone = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(m.media == null ? 'Delete message?' : 'Delete attachment?'),
+        content: Text(
+          [
+            if (m.media != null && m.complete) 'Skibo will try to remove its saved file.',
+            'Your backups update on the next sync.',
+            if (m.canUnsend) 'Delete for me lets the transfer continue.',
+            if (m.out) 'Deletion for everyone isn’t guaranteed. Saved, moved or forwarded copies may remain.',
+          ].join(' '),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Delete for me')),
+          if (m.out)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('Delete for everyone', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+            ),
+        ],
+      ),
+    );
+    if (everyone == null) return;
+    String? error;
+    try {
+      if (!await app.node.deleteMessage(cid, m, everyone: everyone)) {
+        error = 'This message can no longer be deleted. The limit is 10 minutes.';
+      }
+    } catch (_) {
+      error = 'Couldn’t finish deleting. Please try again.';
+    }
+    if (error != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    }
+  }
+
   Future<void> _actions(BuildContext context, String status) async {
     final pick = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
             if (onReply != null)
               ListTile(
@@ -864,6 +917,12 @@ class _Bubble extends StatelessWidget {
                 title: Text(m.media == null ? 'Copy text' : 'Copy caption'),
                 onTap: () => Navigator.pop(ctx, 'copy'),
               ),
+            if (m.canDelete)
+              ListTile(
+                leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
+                title: const Text('Delete'),
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
             ListTile(
               leading: Icon(m.out ? Icons.info_outline : Icons.schedule),
               title: Text(m.out ? status : 'Received'),
@@ -874,7 +933,9 @@ class _Bubble extends StatelessWidget {
         ),
       ),
     );
-    if (pick == 'reply') onReply?.call();
+    if (pick == 'delete' && context.mounted) return _confirmDelete(context);
+    if (pick == 'reply' && m.st != 'deleted') onReply?.call();
+    if (m.st == 'deleted') return;
     if (pick != 'copy') return;
     await Clipboard.setData(ClipboardData(text: m.text));
     if (context.mounted) {

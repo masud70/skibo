@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_state.dart';
 import '../core/backup.dart';
 import '../core/media_backup.dart';
-import '../core/media.dart' show MediaBackup;
+import '../core/node.dart' show HistorySync, MediaBackup;
 
 /// Where chats are kept, and where copies of them go.
 ///
@@ -88,17 +88,19 @@ class _BackupScreenState extends State<BackupScreen> {
     final kind = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
-      builder: (_) => _AddPlace(options: _options),
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => SingleChildScrollView(child: _AddPlace(options: _options)),
     );
     if (kind == null || !mounted) return;
     if (kind == 'drive' && !_options.drive) return _getDrive();
     await _run('Connecting…', () async {
-      final r = await app.addBackupPlace();
+      final r = await app.addBackupPlace(existing: kind == 'existing');
       if (!mounted) return;
       if (r.onPhone) {
         _say('That’s on this phone, where your chats already are. Choose a place somewhere else.');
       } else if (r.place != null) {
-        setState(() => _busy = 'Backing up to ${r.place!.name}…');
+        setState(() => _busy = 'Syncing with ${r.place!.name}…');
         await _backUp(only: r.place!.uri);
       }
     });
@@ -122,7 +124,19 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Future<void> _backUp({String? only}) async {
-    final ok = await app.backupNow(only: only);
+    final ok = await app.backupNow(
+      only: only,
+      unlock: (place, file) async {
+        if (!mounted) return null;
+        BackupKey? key;
+        final opened = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _Unlock(app: app, file: file, place: place.name, onUnlock: (value) => key = value),
+        );
+        return opened == true ? key : null;
+      },
+    );
     if (!mounted) return;
     final places = [
       for (final p in app.prefs.backupPlaces)
@@ -131,7 +145,7 @@ class _BackupScreenState extends State<BackupScreen> {
     if (!ok && app.waitingForBackupWifi && places.any((p) => !p.card)) {
       _say('Connect to Wi-Fi to back up with media.');
     } else if (ok) {
-      _say(places.length == 1 ? 'Backed up to ${places.single.name}' : 'Backed up to ${places.length} places');
+      _say(places.length == 1 ? 'Synced with ${places.single.name}' : 'Synced with ${places.length} places');
     } else {
       final bad = places.where((p) => p.error.isNotEmpty).firstOrNull;
       _say(bad == null ? _problem(Prefs.failed) : '${bad.name}: ${_problem(bad.error)}');
@@ -160,7 +174,7 @@ class _BackupScreenState extends State<BackupScreen> {
       (Prefs.daily, 'Daily'),
       (Prefs.weekly, 'Weekly'),
       (Prefs.monthly, 'Monthly'),
-      (Prefs.manual, 'Only when I tap Back up now'),
+      (Prefs.manual, 'Only when I tap Sync now'),
     ]);
     if (pick != null) await app.setBackupEvery(pick);
   }
@@ -235,8 +249,8 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   static String _problem(String error) => error == Prefs.gone
-      ? 'Skibo can no longer write there. Remove it and add it again.'
-      : 'Couldn’t back up. Skibo tries again later.';
+      ? 'Skibo can no longer access this backup. Remove it and add it again.'
+      : 'Couldn’t sync. Check the file and your connection.';
 
   static String everyText(int days) => switch (days) {
     Prefs.weekly => 'Weekly',
@@ -251,7 +265,7 @@ class _BackupScreenState extends State<BackupScreen> {
     builder: (context, _) {
       final cs = Theme.of(context).colorScheme;
       final p = app.prefs;
-      final busy = _busy ?? (app.backingUp ? 'Backing up…' : null);
+      final busy = _busy ?? (app.backingUp ? 'Syncing…' : null);
       final ready = app.backupPasswordSet;
       return Scaffold(
         appBar: AppBar(title: const Text('Storage and backup')),
@@ -266,7 +280,7 @@ class _BackupScreenState extends State<BackupScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Text(
-                'A copy somewhere else, for when you lose or change phones.',
+                'Sync restores missing items and applies deletions made in Skibo.',
                 style: TextStyle(color: cs.onSurfaceVariant),
               ),
             ),
@@ -316,7 +330,7 @@ class _BackupScreenState extends State<BackupScreen> {
                 _PlaceTile(
                   place: place,
                   enabled: busy == null,
-                  onBackUp: () => _run('Backing up to ${place.name}…', () => _backUp(only: place.uri)),
+                  onBackUp: () => _run('Syncing with ${place.name}…', () => _backUp(only: place.uri)),
                   onRemove: () => _remove(place),
                 ),
               ListTile(
@@ -333,9 +347,9 @@ class _BackupScreenState extends State<BackupScreen> {
                   child: SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
-                      icon: const Icon(Icons.backup_outlined),
-                      label: const Text('Back up now'),
-                      onPressed: busy != null ? null : () => _run('Backing up…', _backUp),
+                      icon: const Icon(Icons.sync),
+                      label: const Text('Sync now'),
+                      onPressed: busy != null ? null : () => _run('Syncing…', _backUp),
                     ),
                   ),
                 ),
@@ -497,7 +511,7 @@ class _PlaceTile extends StatelessWidget {
             ? _BackupScreenState._problem(place.error)
             : place.last == 0
             ? 'No backup yet'
-            : 'Last backup ${whenText(place.last)}',
+            : 'Last sync ${whenText(place.last)}',
         style: TextStyle(color: problem ? cs.error : null),
       ),
       trailing: PopupMenuButton<String>(
@@ -505,7 +519,7 @@ class _PlaceTile extends StatelessWidget {
         enabled: enabled,
         onSelected: (v) => v == 'now' ? onBackUp() : onRemove(),
         itemBuilder: (_) => const [
-          PopupMenuItem(value: 'now', child: Text('Back up now')),
+          PopupMenuItem(value: 'now', child: Text('Sync now')),
           PopupMenuItem(value: 'remove', child: Text('Remove')),
         ],
       ),
@@ -558,6 +572,12 @@ class _AddPlace extends StatelessWidget {
             ),
             onTap: () => Navigator.pop(context, 'card'),
           ),
+          ListTile(
+            leading: Icon(Icons.sync, color: cs.primary),
+            title: const Text('Connect existing backup'),
+            subtitle: const Text('Choose the file you restored from or one previously synced with this phone.'),
+            onTap: () => Navigator.pop(context, 'existing'),
+          ),
           const SizedBox(height: 12),
         ],
       ),
@@ -585,7 +605,10 @@ class _Facts extends StatelessWidget {
         ),
         fact(Icons.lock_outline, 'Backups are encrypted with your password'),
         fact(Icons.visibility_off_outlined, 'Nobody else can open them'),
-        fact(Icons.swap_horiz, 'Each backup replaces the last one in its place'),
+        fact(
+          Icons.swap_horiz,
+          'A photo removed from Gallery can come back at the next sync. Delete it in Skibo to remove it from your backup.',
+        ),
       ],
     );
   }
@@ -739,7 +762,9 @@ Future<bool> restoreFromBackup(BuildContext context, AppState app) async {
 class _Unlock extends StatefulWidget {
   final AppState app;
   final BackupSource file;
-  const _Unlock({required this.app, required this.file});
+  final String? place;
+  final ValueChanged<BackupKey>? onUnlock;
+  const _Unlock({required this.app, required this.file, this.place, this.onUnlock});
   @override
   State<_Unlock> createState() => _UnlockState();
 }
@@ -762,7 +787,14 @@ class _UnlockState extends State<_Unlock> {
       _error = null;
     });
     try {
-      await widget.app.restore(widget.file, _pw.text);
+      if (widget.onUnlock case final unlock?) {
+        final key = await backupKeyForFile(widget.file.metadata, _pw.text);
+        final data = await openBackupWithKeys(widget.file.metadata, [key]);
+        widget.app.node.checkSyncArchive(data);
+        unlock(key);
+      } else {
+        await widget.app.restore(widget.file, _pw.text);
+      }
       if (mounted) Navigator.pop(context, true);
     } on BackupError catch (e) {
       if (!mounted) return;
@@ -782,7 +814,7 @@ class _UnlockState extends State<_Unlock> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     icon: const Icon(Icons.settings_backup_restore),
-    title: const Text('Restore'),
+    title: Text(widget.place == null ? 'Restore' : 'Sync with ${widget.place}'),
     content: TextField(
       controller: _pw,
       autofocus: true,
@@ -792,6 +824,10 @@ class _UnlockState extends State<_Unlock> {
       onChanged: (_) => setState(() {}),
       decoration: InputDecoration(
         labelText: 'Backup password',
+        helperText: widget.onUnlock == null
+            ? null
+            : 'Use the password for this file. Sync will save it with your current backup password.',
+        helperMaxLines: 4,
         errorText: _error,
         suffixIcon: IconButton(
           tooltip: _show ? 'Hide password' : 'Show password',
@@ -802,7 +838,16 @@ class _UnlockState extends State<_Unlock> {
     ),
     actions: [
       TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
-      TextButton(onPressed: _busy || _pw.text.isEmpty ? null : _open, child: Text(_busy ? 'Opening…' : 'Restore')),
+      TextButton(
+        onPressed: _busy || _pw.text.isEmpty ? null : _open,
+        child: Text(
+          _busy
+              ? 'Opening…'
+              : widget.onUnlock == null
+              ? 'Restore'
+              : 'Sync now',
+        ),
+      ),
     ],
   );
 }

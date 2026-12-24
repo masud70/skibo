@@ -116,6 +116,9 @@ class Attachment {
     return null;
   }
 
+  bool matches(Attachment? other) =>
+      other != null && kind == other.kind && size == other.size && compareBytes(_key, other._key) == 0;
+
   int get count => (size - 1) ~/ chunk + 1;
   int get sealedSize => size + count * _overhead;
   int offset(int index) => index >= count ? sealedSize : index * (chunk + _overhead);
@@ -220,8 +223,24 @@ class MediaFiles {
     return bytes.takeBytes();
   }
 
+  /// Check an encrypted backup in place without touching the live file.
+  Future<void> verify(RandomAccessFile input, String id, Attachment a) async {
+    for (var i = 0; i < a.count; i++) {
+      await a._open(id, i, await input.read(a.partSize(i)));
+    }
+  }
+
   /// Authenticate every frame before a restored file becomes addressable.
   Future<void> restore(RandomAccessFile input, String cid, String id, bool out, Attachment a) async {
+    final tmp = await stageRestore(input, cid, id, out, a);
+    try {
+      await tmp.rename(_file(cid, id, out).path);
+    } finally {
+      if (await tmp.exists()) await tmp.delete();
+    }
+  }
+
+  Future<File> stageRestore(RandomAccessFile input, String cid, String id, bool out, Attachment a) async {
     await _dir(cid).create(recursive: true);
     final f = _file(cid, id, out);
     final tmp = File('${f.path}.restore');
@@ -237,9 +256,10 @@ class MediaFiles {
       } finally {
         await writer.close();
       }
-      await tmp.rename(f.path);
-    } finally {
+      return tmp;
+    } catch (_) {
       if (await tmp.exists()) await tmp.delete();
+      rethrow;
     }
   }
 

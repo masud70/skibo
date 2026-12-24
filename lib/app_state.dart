@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:skibo_link/google_drive.dart';
@@ -36,19 +37,34 @@ class SecureVault implements Vault {
 class BackupPlace {
   final String uri;
   final String name;
-  final bool card;
+  final bool card, existing;
   int last;
   String error;
 
-  BackupPlace({required this.uri, required this.name, this.card = false, this.last = 0, this.error = ''});
+  BackupPlace({
+    required this.uri,
+    required this.name,
+    this.card = false,
+    this.existing = false,
+    this.last = 0,
+    this.error = '',
+  });
 
-  Map<String, dynamic> toJson() => {'uri': uri, 'name': name, 'card': card, 'last': last, 'err': error};
+  Map<String, dynamic> toJson() => {
+    'uri': uri,
+    'name': name,
+    'card': card,
+    if (existing) 'existing': true,
+    'last': last,
+    'err': error,
+  };
 
   static BackupPlace? fromJson(Object? j) => j is Map && j['uri'] is String && (j['uri'] as String).isNotEmpty
       ? BackupPlace(
           uri: j['uri'] as String,
           name: j['name'] is String ? j['name'] as String : 'Another app',
           card: j['card'] == true,
+          existing: j['existing'] == true,
           last: j['last'] is int ? j['last'] as int : 0,
           error: j['err'] == Prefs.gone || j['err'] == Prefs.failed ? j['err'] as String : '',
         )
@@ -249,11 +265,12 @@ class AppState extends ChangeNotifier {
   static Future<AppState> boot() async {
     final dir = Directory('${(await getApplicationSupportDirectory()).path}/skibo');
     final node = SkiboNode(Store(dir), SecureVault())..log = kReleaseMode ? null : (m) => debugPrint('skibo: $m');
-    await node.load();
     final app = AppState._(node);
     node.publishGallery = (a, source) => app.native.publish(a.kind.name, a.mime, a.label, source);
     node.validGallery = app.native.galleryValid;
+    node.deleteGallery = app.native.galleryDelete;
     node.readGallery = (location) => app.native.mediaReader(location: location);
+    await node.load();
     app.prefs = Prefs.fromJson(await node.store.readDoc('settings'));
     app.backupPasswordSet = await app.hasBackupPassword();
     if (node.hasIdentity && app.prefs.terms == kTermsVersion) await app._startNetwork();
@@ -589,11 +606,15 @@ class AppState extends ChangeNotifier {
   /// they backed out or chose somewhere on this phone ([onPhone]): Skibo
   /// keeps everything there already, so a copy beside it is no backup. A
   /// file chosen twice is the same place.
-  Future<({BackupPlace? place, bool onPhone})> addBackupPlace() async {
-    final r = await native.backupCreate();
+  Future<({BackupPlace? place, bool onPhone})> addBackupPlace({bool existing = false}) async {
+    final r = await native.backupCreate(existing: existing);
     if (r == null) return (place: null, onPhone: false);
     if (r.kind == 'phone') {
-      await native.backupDiscard(r.uri);
+      if (existing) {
+        await native.backupForget(r.uri);
+      } else {
+        await native.backupDiscard(r.uri);
+      }
       return (place: null, onPhone: true);
     }
     final had = prefs.backupPlaces.where((p) => p.uri == r.uri).firstOrNull;
@@ -603,7 +624,7 @@ class AppState extends ChangeNotifier {
     for (var n = 2; prefs.backupPlaces.any((p) => p.name == name); n++) {
       name = '${r.place} $n';
     }
-    final place = BackupPlace(uri: r.uri, name: name, card: r.kind == 'card');
+    final place = BackupPlace(uri: r.uri, name: name, card: r.kind == 'card', existing: existing);
     prefs
       ..backupPlaces.add(place)
       ..backupAsked = true;
@@ -617,6 +638,14 @@ class AppState extends ChangeNotifier {
     prefs.backupPlaces.removeWhere((p) => p.uri == uri);
     _retryAfter.remove(uri);
     await native.backupForget(uri);
+    final old = await node.vault.read(_backupKeyName);
+    if (old != null && old.isNotEmpty) {
+      final keys = jsonDecode(old) as Map;
+      final previous = keys['previous'] as Map?;
+      if (previous != null && previous.remove(uri) != null) {
+        await _saveBackupKeys(BackupKey.fromJson(keys), previous);
+      }
+    }
     notifyListeners();
     await _savePrefs();
   }
@@ -625,10 +654,24 @@ class AppState extends ChangeNotifier {
   /// need no password. The password itself is not kept.
   Future<void> setBackupPassword(String password) async {
     final k = await BackupKey.fromPassword(password);
-    await node.vault.write(_backupKeyName, jsonEncode(k.toJson()));
+    final old = await node.vault.read(_backupKeyName);
+    final previous = <String, dynamic>{};
+    if (old != null && old.isNotEmpty) {
+      final prior = jsonDecode(old) as Map;
+      final keys = prior['previous'] as Map? ?? const {};
+      for (final place in prefs.backupPlaces) {
+        previous[place.uri] = keys[place.uri] ?? BackupKey.fromJson(prior).toJson();
+      }
+    }
+    // A place might be offline during rotation. Retain its old key in
+    // the vault only until the file has been read and re-encrypted.
+    await _saveBackupKeys(k, previous);
     backupPasswordSet = true;
     notifyListeners();
   }
+
+  Future<void> _saveBackupKeys(BackupKey key, Map previous) =>
+      node.vault.write(_backupKeyName, jsonEncode({...key.toJson(), if (previous.isNotEmpty) 'previous': previous}));
 
   static const _backupKeyName = 'backup_key';
 
@@ -668,60 +711,120 @@ class AppState extends ChangeNotifier {
     unawaited(autoBackup());
   }
 
-  /// Writes a backup now to every place, or only to [only]. False unless
-  /// every one was written (see each place's [BackupPlace.error]).
-  Future<bool> backupNow({String? only}) => _backUpTo([
+  /// Manual and scheduled backups use the same two-way merge.
+  Future<bool> backupNow({String? only, Future<BackupKey?> Function(BackupPlace, BackupSource)? unlock}) => _backUpTo([
     for (final p in prefs.backupPlaces)
       if (only == null || p.uri == only) p,
-  ]);
+  ], unlock: unlock);
 
-  Future<bool> _backUpTo(List<BackupPlace> places) async {
-    final kj = await node.vault.read(_backupKeyName) ?? '';
-    if (kj.isEmpty || places.isEmpty || backingUp) return false;
+  Future<bool> _backUpTo(
+    List<BackupPlace> places, {
+    Future<BackupKey?> Function(BackupPlace, BackupSource)? unlock,
+  }) async {
+    if (backingUp || places.isEmpty) return false;
     backingUp = true;
     notifyListeners();
+    final staged = <File>[];
+    final ready = <BackupPlace>[];
+    final archives = <SyncArchive>[];
     var ok = true;
-    File? stage;
     try {
-      // Do not replace a Wi-Fi-only media archive with a smaller cellular
-      // copy. A local memory card consumes no network data.
+      final kj = await node.vault.read(_backupKeyName) ?? '';
+      if (kj.isEmpty) return false;
+      final saved = jsonDecode(kj) as Map;
+      final key = BackupKey.fromJson(saved);
+      final previous = Map<String, dynamic>.from(saved['previous'] as Map? ?? const {});
       final policy = prefs.mediaBackup;
       final wifiOnly = policy == MediaBackup.wifi;
-      final eligible = places.where((p) => p.card || !wifiOnly || onWifi).toList();
-      if (eligible.isEmpty) return false;
-      if (eligible.length != places.length) ok = false;
-      final key = BackupKey.fromJson(jsonDecode(kj) as Map);
+      for (final p in places) {
+        if (!p.card && wifiOnly && (!onWifi || !(await native.phoneState()).wifi)) {
+          ok = false;
+          continue;
+        }
+        try {
+          // Never interpret a failed read, an unreadable backup or a
+          // truncated existing file as permission to overwrite it.
+          final input = File(await native.backupRead(p.uri));
+          staged.add(input);
+          if (p.existing || p.last != 0 || await input.length() > 0) {
+            final source = await BackupSource.read(input);
+            Map<String, dynamic> archive;
+            try {
+              archive = await openBackupWithKeys(source.metadata, [
+                key,
+                if (previous[p.uri] case final Map old) BackupKey.fromJson(old),
+              ]);
+            } on BackupError catch (e) {
+              // A reconnected file can have a different salt even if the
+              // same password was used. Only a manual sync can prompt.
+              if (unlock == null || e.reason != BackupError.wrongPassword) rethrow;
+              final other = await unlock(p, source);
+              if (other == null) rethrow;
+              archive = await openBackupWithKeys(source.metadata, [other]);
+            }
+            archives.add(await source.prepareSync(node, archive));
+          }
+          ready.add(p);
+        } catch (e) {
+          p.error = e is PlatformException && e.code == Prefs.gone ? Prefs.gone : Prefs.failed;
+          ok = false;
+        }
+      }
+      if (ready.isEmpty) return false;
+      await node.mergeHistory(archives);
+      for (final input in staged) {
+        if (await input.exists()) await input.delete();
+      }
+      staged.clear();
+      // A single snapshot goes to all successfully read destinations.
+      // If a deletion races a long media export, discard the stale output.
+      final revision = node.historyRevision;
       Uint8List? file;
+      File? stage;
       if (policy == MediaBackup.off) {
         file = await sealBackup(await node.exportArchive(), key);
       } else {
         stage = File(await native.backupStage());
+        staged.add(stage);
         await writeMediaBackup(node, key, stage);
       }
-      for (final p in eligible) {
+      for (final p in ready) {
         if (!p.card && wifiOnly && !(await native.phoneState()).wifi) {
+          ok = false;
+          continue;
+        }
+        if (!prefs.backupPlaces.contains(p) ||
+            revision != node.historyRevision ||
+            prefs.mediaBackup != policy ||
+            await node.vault.read(_backupKeyName) != kj) {
           ok = false;
           continue;
         }
         final error = await native.backupWrite(p.uri, file, path: stage?.path);
         p.error = error == null ? '' : (error == Prefs.gone ? Prefs.gone : Prefs.failed);
-        if (error == null) {
+        if (error == null && revision == node.historyRevision) {
           p.last = DateTime.now().millisecondsSinceEpoch;
+          previous.remove(p.uri);
         } else {
           ok = false;
         }
         notifyListeners();
       }
+      if (saved.containsKey('previous') && await node.vault.read(_backupKeyName) == kj) {
+        await _saveBackupKeys(key, previous);
+      }
     } catch (_) {
-      for (final p in places) {
+      for (final p in ready) {
         p.error = Prefs.failed;
       }
       ok = false;
     } finally {
-      try {
-        if (stage != null && await stage.exists()) await stage.delete();
-      } on FileSystemException {
-        // The encrypted staging directory is also cleared on startup.
+      for (final f in staged) {
+        try {
+          if (await f.exists()) await f.delete();
+        } on FileSystemException {
+          // Android also clears the encrypted staging directory on startup.
+        }
       }
       backingUp = false;
       notifyListeners();
@@ -778,7 +881,8 @@ class AppState extends ChangeNotifier {
   /// Setting up from a backup instead of a new identity. Throws [BackupError]
   /// for a wrong password or a file that is not a Skibo backup.
   Future<void> restore(BackupSource file, String password) async {
-    final archive = await openBackup(file.metadata, password);
+    final key = await backupKeyForFile(file.metadata, password);
+    final archive = await openBackupWithKeys(file.metadata, [key]);
     final restored = await file.extract(node, archive);
     await node.importArchive(archive, restored: restored);
     // The old phone's settings, but not where its backups went: Android's
@@ -793,7 +897,8 @@ class AppState extends ChangeNotifier {
       ..backupAsked = false;
     await _savePrefs();
     // The same password for the backups this phone will make.
-    await setBackupPassword(password);
+    await _saveBackupKeys(key, {});
+    backupPasswordSet = true;
     await _startNetwork();
     notifyListeners();
     unawaited(native.requestNotifications().then((_) => refreshPermissions()));
@@ -1052,6 +1157,12 @@ class AppState extends ChangeNotifier {
     changes.value++;
     final m = e.data, cid = e.cid;
     if (e.type == 'media-ready' && cid != null) chatUpdated(cid);
+    if (e.type == 'deleted' && cid != null) {
+      _notifyTimers.remove(cid)?.cancel();
+      _notified.remove(cid);
+      unawaited(native.cancelMessages(cid));
+      if ((node.contacts[cid]?.unread ?? 0) > 0) _messageArrived(cid);
+    }
     if (e.type == 'message' && m is Msg && !m.out && cid != null) {
       _messageArrived(cid);
     }

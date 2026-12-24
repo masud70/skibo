@@ -180,6 +180,22 @@ internal class Attachments(private val context: Context) {
 
     fun photo(location: String, reply: Result) = io(reply) { photoBytes(source(null, location)) }
 
+    // Only the unchanged item Skibo published, never a picker URI or a
+    // moved/renamed file. Android may also refuse deletion after reinstall.
+    fun delete(location: String, size: Long, reply: Result) = io(reply) {
+        runCatching {
+            val uri = source(null, location)
+            require(JSONObject(location).getLong("size") == size)
+            if (Build.VERSION.SDK_INT >= 29) {
+                val columns = arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                resolver.query(uri, columns, null, null, null).use {
+                    require(it != null && it.moveToFirst() && it.getString(0) == context.packageName)
+                }
+            }
+            resolver.delete(uri, null, null) == 1
+        }.getOrDefault(false)
+    }
+
     fun valid(location: String, size: Long, reply: Result) = io(reply) {
         runCatching {
             val uri = source(null, location)

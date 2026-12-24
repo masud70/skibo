@@ -81,7 +81,7 @@ class Rtc extends ChangeNotifier {
         link.links.online.forEach(_sendProfile);
       case 'strands-mine':
         link.links.online.forEach(_sendStrands);
-      case 'message' || 'status' || 'blocked' || 'media-ready' when cid != null:
+      case 'message' || 'deleted' || 'synced' || 'status' || 'blocked' || 'media-ready' when cid != null:
         media.statusChanged(cid);
       case 'accepted' when cid != null:
         media.refresh(cid);

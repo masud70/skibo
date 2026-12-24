@@ -73,7 +73,34 @@ class BackupSource {
 
   /// Do not import the identity or publish anything to the gallery until
   /// every included attachment has authenticated, including the final byte.
-  Future<Set<(String, String)>> extract(SkiboNode node, Map<String, dynamic> archive) async {
+  Future<Set<(String, String)>> extract(SkiboNode node, Map<String, dynamic> archive) => _walk(node, archive);
+
+  /// Validate the whole file first. Keep only offsets into the encrypted
+  /// staging file so sync needs no second copy of all the attachments.
+  Future<SyncArchive> prepareSync(SkiboNode node, Map<String, dynamic> archive) async {
+    final offsets = <(String, String), int>{};
+    final data = node.checkSyncArchive(archive);
+    await _walk(node, archive, offsets: offsets);
+    for (final e in offsets.entries) {
+      final (cid, id) = e.key;
+      data.files[e.key] = (m) async {
+        final input = await file.open();
+        try {
+          await input.setPosition(e.value);
+          return await node.mediaFiles.stageRestore(input, cid, id, m.out, m.media!);
+        } finally {
+          await input.close();
+        }
+      };
+    }
+    return data;
+  }
+
+  Future<Set<(String, String)>> _walk(
+    SkiboNode node,
+    Map<String, dynamic> archive, {
+    Map<(String, String), int>? offsets,
+  }) async {
     final entries = archive['attachments'] as List? ?? const [];
     final seen = <(String, String)>{};
     final written = <(String, Msg)>[];
@@ -88,8 +115,13 @@ class BackupSource {
         if (m == null || m.media == null || (!m.complete && !m.canUnsend) || !seen.add((cid, id))) {
           throw const FormatException();
         }
-        await node.mediaFiles.restore(reader, cid, id, m.out, m.media!);
-        written.add((cid, m));
+        if (offsets != null) {
+          offsets[(cid, id)] = await reader.position();
+          await node.mediaFiles.verify(reader, id, m.media!);
+        } else {
+          await node.mediaFiles.restore(reader, cid, id, m.out, m.media!);
+          written.add((cid, m));
+        }
       }
       if (await reader.position() != await reader.length()) throw const FormatException();
       return seen;

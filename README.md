@@ -35,7 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone unless you back it up.
 
-**This guide describes Skibo 1.3.1.** Both contacts need a compatible build.
+**This guide describes Skibo 1.3.2.** Both contacts need a compatible build.
 
 <table>
   <tr>
@@ -125,6 +125,21 @@ can **Unsend** before delivery, leaving the original source untouched.
 Other messages, attachments and calls can continue. The second tick
 confirms receipt of the complete file.
 
+**Deleting a message or attachment.** Within 10 minutes of sending, long-press
+the bubble and tap **Delete**. Both choices use the original send time.
+
+- **Delete for me** removes your copy. The other person keeps theirs. A
+  pending transfer can still finish. Choose **Unsend** to cancel an unfinished
+  file transfer, even after the 10 minutes have passed.
+- **Delete for everyone** is available to the sender. Skibo queues an
+  encrypted request and retries when the recipient is reachable, even days
+  later. Both phones need a version that understands these requests.
+  Deletion on another phone is never guaranteed.
+
+Skibo tries to remove the file it saved at the original location. It leaves
+the file you picked to send and any moved, renamed, forwarded or independently
+saved copies alone. A reply remains in chat with its deleted quote removed.
+
 Under each message you send, you can see how far it got:
 
 | Status | Looks like | Meaning |
@@ -210,7 +225,7 @@ it up under **You → Storage and backup**.
    soon as a place is added, Skibo saves a backup there.
    Add as many places as you like; each gets its own copy.
 3. **Choose how often:** daily (the default), weekly, monthly, or only when you
-   tap **Back up now**.
+   tap **Sync now**.
 4. **Choose the network:** **Wi-Fi only** (the default) or **Wi-Fi or mobile
    data**. A memory card doesn't need either.
 5. After adding a place, choose **Back up attachments**. The choices are
@@ -226,7 +241,19 @@ and the password. Backup files already made stay where they are.
 
 - A folder on the phone itself isn't offered: your chats are already there,
   so a copy beside them wouldn't help if the phone is lost.
-- Each backup replaces the last one in its place, so it doesn't pile up.
+- Each sync reads and verifies the connected files that are due, merges chat
+  history, then updates those files. An encrypted deletion record keeps
+  deliberately removed messages and files from returning. Each phone applies
+  its own deletions when it next syncs. A recipient’s backup can change only
+  after their phone has processed the request.
+- Missing messages with no deletion record come back automatically. Files
+  removed from Gallery outside Skibo also come back if a connected backup
+  has the bytes. A locations-only backup cannot recreate a missing file.
+  Turning attachment backup off leaves only locations and captions in the
+  next backup.
+- Files that are disconnected, provider version history, and independent
+  copies stay outside sync. A backup that cannot be read or authenticated
+  is skipped so you can check the file and its permissions.
 - A backup is sealed with your password. Without it, nobody can open it: not
   Google, not the storage app, and not the makers of Skibo.
 - **Google Drive not listed?** It has to be installed on the phone (on
@@ -237,7 +264,10 @@ and the password. Backup files already made stay where they are.
 **Restore a backup** on the first screen. Choose the backup file and enter your
 password. You're the same person to your contacts, with your chats, and
 undelivered text messages are sent again. Your password carries
-over; add a place again to keep backing up.
+over. In **Storage and backup**, add a place and choose **Connect existing
+backup** to grant this phone access to the file you restored from. You can
+also create a new backup file. Scheduled sync needs Skibo to be able to
+run and the storage location to be available.
 
 <br clear="right">
 
