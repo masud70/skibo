@@ -1138,6 +1138,7 @@ class SkiboNode implements LinkHost {
       await _askToStartOver(cid);
       return null;
     }
+    if (epoch == c.epoch && _sessions[cid]?.unkept.contains(id) == true) return id;
     final Map p;
     try {
       // A later session: they restored a backup and started over. It counts
@@ -1154,9 +1155,10 @@ class SkiboNode implements LinkHost {
       log?.call('could not decrypt message from ${c.name}: $e');
       return null;
     }
+    final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
+    if (p['k'] == 'sync' || _whileBlocked(c, ts)) _sessions[cid]?.unkept.add(id);
     await _saveSessions();
     if (p['k'] == 'sync') return id;
-    final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
     if (deletion != null && deletion.sent == ts) {
       deletion.received = true;
       await _saveDeletions();

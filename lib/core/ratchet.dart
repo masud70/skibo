@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:skibo_link/core.dart';
@@ -21,7 +22,11 @@ class Ratchet {
   int ns = 0, nr = 0, pn = 0;
   Map<String, String> skipped = {};
 
-  static const maxSkip = 500;
+  /// Messages opened in this session but kept in no chat. A key opens only
+  /// once, so a second copy that comes another way is known by its ID.
+  final unkept = <String>{};
+
+  static const maxSkip = 500, _maxUnkept = 500;
 
   Ratchet._(this.rk, this.dhsSeed, this.dhsPub);
 
@@ -142,6 +147,7 @@ class Ratchet {
         'nr': nr,
         'pn': pn,
         'sk': Map<String, String>.from(skipped),
+        if (unkept.isNotEmpty) 'uk': unkept.skip(max(0, unkept.length - _maxUnkept)).toList(),
       };
 
   void _load(Map<String, dynamic> j) {
@@ -158,5 +164,7 @@ class Ratchet {
   }
 
   static Ratchet fromJson(Map<String, dynamic> j) =>
-      Ratchet._(unb64(j['rk']), unb64(j['ds']), unb64(j['dp'])).._load(j);
+      Ratchet._(unb64(j['rk']), unb64(j['ds']), unb64(j['dp']))
+        .._load(j)
+        ..unkept.addAll((j['uk'] as List? ?? const []).cast<String>());
 }

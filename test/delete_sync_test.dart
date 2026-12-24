@@ -122,6 +122,22 @@ void main() {
       expect(jsonEncode(await alice.exportArchive()), isNot(contains('vanishing text')));
     });
 
+    test('written while blocked and coming twice: confirmed both times, also after a restart, shown never', () async {
+      await bob.setBlocked(a, true);
+      final m = await alice.sendText(b, 'why?'), env = alice.pending(b).singleWhere((e) => e['id'] == m.id);
+      expect(await bob.receive(a, env), isNull, reason: 'still blocked');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await bob.setBlocked(a, false);
+      expect(await bob.receive(a, env), m.id);
+      expect(await bob.receive(a, env), m.id, reason: 'the same message by another way');
+      await bob.store.settle();
+      final again = SkiboNode(Store(Directory('${tmp.path}/Bob')), bob.vault, port: 0, lan: false);
+      await again.load();
+      expect(await again.receive(a, env), m.id, reason: 'and after a restart');
+      expect(await again.messages(a), isEmpty);
+      await again.stop();
+    });
+
     test('deleting a pending file locally retains only the sealed transfer until receipt', () async {
       final m = await alice.sendMedia(b, MediaKind.file, Uint8List(1800), caption: 'local caption');
       final inbound = await deliver(m);
