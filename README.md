@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk"><img alt="Download for Android" src="https://img.shields.io/badge/Download-Android%20APK-7FD4FF?style=for-the-badge&labelColor=0B1530"></a>
+  <a href="https://masud70.github.io/skibo/#download"><img alt="Download for Android" src="https://img.shields.io/badge/Download-Android%20APK-7FD4FF?style=for-the-badge&labelColor=0B1530"></a>
   <a href="https://masud70.github.io/skibo/"><img alt="Website" src="https://img.shields.io/badge/Website-skibo-FF5F40?style=for-the-badge&labelColor=0B1530"></a>
   <a href="https://github.com/masud70/skibo/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/masud70/skibo?style=for-the-badge&label=Version&labelColor=0B1530&color=192A50"></a>
 </p>
@@ -35,7 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone and in a backup in your own Google Drive.
 
-**This guide describes Skibo 1.3.5.** Both contacts need a compatible build.
+**This guide describes Skibo 1.3.6.** Both contacts need a compatible build.
 
 <table>
   <tr>
@@ -64,10 +64,10 @@ Android 7.0 or newer · Free
 <img src="site/assets/screens/welcome.png" width="220" align="right" alt="Setup: connect your Google account">
 
 1. **Install Skibo.** It isn't in the Play Store yet.
-   [Download the APK](https://github.com/masud70/skibo/releases/latest/download/skibo-arm64.apk)
+   [Download the APK](https://masud70.github.io/skibo/#download)
    on your phone and open it. If Android asks, allow installing apps from that
-   source. (For an older 32-bit phone, take `skibo-arm32.apk` from the
-   [releases page](https://github.com/masud70/skibo/releases).)
+   source. (For an older 32-bit phone, take the 32-bit APK from the
+   same page.)
 2. **Accept the terms.** They're short, in plain words, and you can read them
    again any time under **You → Terms**.
 3. **Allow what Android asks for:** notifications, running in the background

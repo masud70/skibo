@@ -1360,16 +1360,19 @@ class AppState extends ChangeNotifier {
 
   /// Android still keeps Skibo from something it needs to be reached, and the
   /// user has not been asked yet. Once: afterwards the switches under You ask.
-  bool get permissionsToAsk =>
-      !prefs.askedPermissions &&
-      const ['notifications', 'battery', 'fullScreen'].any((p) => permissions.value[p] == false);
+  bool get permissionsToAsk => !prefs.askedPermissions && permissionsMissing.isNotEmpty;
 
-  /// Asks for one after the other. For calls over the lock screen Android has
-  /// no question, only a page with a switch.
-  Future<void> askPermissions() async {
-    if (permissions.value['notifications'] == false) await native.requestNotifications();
-    if (permissions.value['battery'] == false) await native.requestBattery();
-    if (permissions.value['fullScreen'] == false) await native.openFullScreenSettings();
+  Set<String> get permissionsMissing => {
+    for (final p in const ['notifications', 'battery', 'fullScreen'])
+      if (permissions.value[p] == false) p,
+  };
+
+  /// Asks for [which], one after the other. For calls over the lock screen
+  /// Android has no question, only a page with a switch.
+  Future<void> askPermissions(Set<String> which) async {
+    if (which.contains('notifications') && !await askNotifications()) return;
+    if (which.contains('battery')) await native.requestBattery();
+    if (which.contains('fullScreen')) await native.openFullScreenSettings();
     await refreshPermissions();
   }
 
@@ -1399,13 +1402,14 @@ class AppState extends ChangeNotifier {
 
   /// Asks Android for notifications. Once someone has said no twice, Android
   /// stops asking and answers at once: then open Skibo's notification settings.
-  Future<void> askNotifications() async {
+  /// False if they are open now, to be changed there.
+  Future<bool> askNotifications() async {
     final asked = DateTime.now();
     final ok = await native.requestNotifications();
-    if (!ok && DateTime.now().difference(asked) < const Duration(milliseconds: 600)) {
-      await native.openNotificationSettings();
-    }
+    final settings = !ok && DateTime.now().difference(asked) < const Duration(milliseconds: 600);
+    if (settings) await native.openNotificationSettings();
     await refreshPermissions();
+    return !settings;
   }
 
   // ----------------------------------------------------------------- lifecycle

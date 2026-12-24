@@ -12,6 +12,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart'
     show
         BottomSheet,
+        CheckboxListTile,
         CircularProgressIndicator,
         Icon,
         IconButton,
@@ -2279,7 +2280,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.5');
+      expect(kVersion, '1.3.6');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -2971,6 +2972,7 @@ void main() {
     late _Google google;
     late _Drive drive;
     var allowed = <String, bool>{};
+    var grants = true;
     const mine = 'me@example.com', other = 'other@example.com';
 
     /// Skibo as on a phone where it was just installed.
@@ -2988,11 +2990,13 @@ void main() {
     setUp(() async {
       google = _Google();
       allowed = {'notifications': true};
+      grants = true;
       var n = 0;
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
         return switch (c.method) {
           'status' => allowed,
+          'requestNotifications' => (allowed = {...allowed, 'notifications': grants})['notifications'],
           'driveToken' => {'token': 't1'},
           'backupStage' => (await File('${node.store.dir.path}/stage${n++}').create()).path,
           'phoneState' => {'wifi': false, 'connected': true},
@@ -3268,6 +3272,85 @@ void main() {
       // Damaged on the way: noticed, although there is no password.
       final broken = Uint8List.fromList(google.of(mine).single.$2)..last ^= 1;
       await expectLater(openBackup(broken, ''), throwsA(isA<BackupError>()));
+    });
+
+    testWidgets('what Android must allow is all selected, and only what stays selected is asked', (tester) async {
+      await tester.runAsync(() async {
+        allowed = {'notifications': false, 'battery': false, 'fullScreen': false};
+        await app.refreshPermissions();
+      });
+      await tester.pumpWidget(MaterialApp(home: OnboardingScreen(app: app)));
+      List<bool?> ticks() => [
+        for (final t in tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile))) t.value,
+      ];
+      expect(ticks(), [true, true, true]);
+      // The whole row can be tapped, and tapped back.
+      await tester.tap(find.text('Lock-screen calls'));
+      await tester.pump();
+      expect(ticks(), [true, true, false]);
+      await tester.tap(find.text('Lock-screen calls'));
+      await tester.pump();
+      expect(ticks(), [true, true, true]);
+      await tester.tap(find.text('Lock-screen calls'));
+      await tester.tap(find.text('Background'));
+      await tester.pump();
+      expect(ticks(), [true, false, false]);
+      calls.clear();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Allow'));
+        await settle(50);
+      });
+      await tester.pumpAndSettle();
+      expect(methods().where((m) => m != 'status'), ['requestNotifications']);
+      expect(find.text('Continue with Google'), findsOneWidget, reason: 'all that was selected is allowed');
+    });
+
+    testWidgets('notifications refused for good: Skibo’s notification settings open, and the page stays', (
+      tester,
+    ) async {
+      grants = false;
+      await tester.runAsync(() async {
+        allowed = {'notifications': false, 'battery': true, 'fullScreen': true};
+        await app.refreshPermissions();
+      });
+      await tester.pumpWidget(MaterialApp(home: OnboardingScreen(app: app)));
+      calls.clear();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Allow'));
+        await settle(50);
+      });
+      await tester.pumpAndSettle();
+      expect(methods().where((m) => m != 'status'), ['requestNotifications', 'openNotificationSettings']);
+      expect(find.text('Never miss a call'), findsOneWidget);
+      // Taken out instead: on to the next step.
+      await tester.tap(find.text('Notifications'));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Continue'));
+        await settle(50);
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Continue with Google'), findsOneWidget);
+    });
+
+    testWidgets('with nothing selected, the permission page just goes on', (tester) async {
+      await tester.runAsync(() async {
+        allowed = {'notifications': true, 'battery': false, 'fullScreen': true};
+        await app.refreshPermissions();
+      });
+      await tester.pumpWidget(MaterialApp(home: OnboardingScreen(app: app)));
+      expect(find.text('Allowed'), findsNWidgets(2));
+      await tester.tap(find.text('Background'));
+      await tester.pump();
+      expect(find.text('Allow'), findsNothing);
+      calls.clear();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Continue'));
+        await settle(50);
+      });
+      await tester.pumpAndSettle();
+      expect(methods().where((m) => m != 'status'), isEmpty);
+      expect(find.text('Continue with Google'), findsOneWidget);
     });
 
     testWidgets('what Android must allow is asked once, before the account', (tester) async {

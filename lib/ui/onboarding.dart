@@ -346,7 +346,11 @@ class PermissionsScreen extends StatefulWidget {
 }
 
 class _PermissionsScreenState extends State<PermissionsScreen> {
-  bool _asking = false;
+  bool _asking = false, _asked = false;
+
+  /// Everything is selected until the user takes it out.
+  final _off = <String>{};
+  Set<String> get _selected => widget.app.permissionsMissing.difference(_off);
 
   @override
   void initState() {
@@ -360,44 +364,59 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     super.dispose();
   }
 
-  /// All allowed, perhaps on Android's own page: on to the next step.
+  /// All that was selected is allowed, perhaps on Android's own page: on to the
+  /// next step.
   void _check() {
-    if (!widget.app.permissionsToAsk) unawaited(widget.app.permissionsAsked());
+    if (widget.app.prefs.askedPermissions) return;
+    if (!widget.app.permissionsToAsk || (_asked && _selected.isEmpty)) unawaited(widget.app.permissionsAsked());
   }
 
   Future<void> _ask() async {
-    setState(() => _asking = true);
-    await widget.app.askPermissions();
-    if (mounted) setState(() => _asking = false);
+    setState(() => _asking = _asked = true);
+    await widget.app.askPermissions(_selected);
+    if (!mounted) return;
+    setState(() => _asking = false);
+    _check();
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme, p = widget.app.permissions.value;
-    Widget row(String what, IconData icon, String title, String text) => ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, color: cs.primary),
-      title: Text(title),
-      subtitle: Text(text),
-      trailing: Icon(
-        p[what] == false ? Icons.radio_button_unchecked : Icons.check_circle,
-        color: p[what] == false ? cs.onSurfaceVariant : cs.primary,
-        semanticLabel: p[what] == false ? 'Not allowed yet' : 'Allowed',
-      ),
-    );
+    Widget row(String what, IconData icon, String title, String text) => p[what] == false
+        ? CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: Icon(icon, color: cs.primary),
+            title: Text(title),
+            subtitle: Text(text),
+            checkboxShape: const CircleBorder(),
+            value: !_off.contains(what),
+            onChanged: _asking ? null : (on) => setState(() => on! ? _off.remove(what) : _off.add(what)),
+          )
+        : ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(icon, color: cs.primary),
+            title: Text(title),
+            subtitle: Text(text),
+            trailing: Text('Allowed', style: TextStyle(color: cs.primary)),
+          );
     return _Page(
       icon: Icons.notifications_active_outlined,
       title: 'Never miss a call',
-      text: 'Android asks for each of these.',
+      text: 'Tap Allow, and say yes each time Android asks.',
       children: [
         if (p.containsKey('notifications'))
           row('notifications', Icons.notifications_outlined, 'Notifications', 'For messages and calls'),
         if (p.containsKey('battery'))
           row('battery', Icons.wifi_tethering, 'Background', 'Stay reachable while Skibo is closed'),
         if (p.containsKey('fullScreen'))
-          row('fullScreen', Icons.phone_locked_outlined, 'Lock-screen calls', 'Turn on the switch on the next page'),
+          row(
+            'fullScreen',
+            Icons.phone_locked_outlined,
+            'Lock-screen calls',
+            p['fullScreen'] == false ? 'Turn on the switch on the next page' : 'Calls ring while the phone is locked',
+          ),
         const SizedBox(height: 24),
-        _Wide(label: 'Allow', onPressed: _asking ? null : _ask),
+        _Wide(label: _selected.isEmpty ? 'Continue' : 'Allow', onPressed: _asking ? null : _ask),
         TextButton(onPressed: widget.app.permissionsAsked, child: const Text('Not now')),
       ],
     );

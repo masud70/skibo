@@ -4,7 +4,8 @@
 #
 # The tag must match `version:` in pubspec.yaml. The tests run first; then the
 # APKs are built, signed with the release key and published on the releases
-# page as skibo-arm64.apk and skibo-arm32.apk, with their SHA-256 checksums.
+# page as skibo-v1.0.0.apk and, for older 32-bit phones, skibo-v1.0.0-arm32.apk,
+# with their SHA-256 checksums. The website links to them by version.
 #
 # Needs four repository secrets (Settings > Secrets and variables > Actions):
 #   SKIBO_KEYSTORE_BASE64    the release keystore (.jks), base64-encoded
@@ -90,15 +91,15 @@ jobs:
       - name: Name the files and write the notes
         run: |
           mkdir dist
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/skibo-arm64.apk
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/skibo-arm32.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/skibo-v$VERSION.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/skibo-v$VERSION-arm32.apk"
           (cd dist && sha256sum skibo-*.apk > SHA256SUMS.txt)
           {
             echo "## Install"
             echo
-            echo "On your Android phone (7.0 or newer), download **skibo-arm64.apk** and open it."
+            echo "On your Android phone (7.0 or newer), download **skibo-v$VERSION.apk** and open it."
             echo "If Android asks, allow installing apps from your browser or files app."
-            echo "For an older 32-bit phone, use **skibo-arm32.apk**."
+            echo "For an older 32-bit phone, use **skibo-v$VERSION-arm32.apk**."
             echo
             echo "Already have Skibo? This version installs over it and keeps your chats."
             echo "Upgrade both phones. The connection protocol in 1.1 is incompatible with 1.0.x."
@@ -122,7 +123,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" dist/skibo-arm64.apk dist/skibo-arm32.apk dist/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "dist/skibo-v$VERSION.apk" "dist/skibo-v$VERSION-arm32.apk" dist/SHA256SUMS.txt
           --title "Skibo $VERSION"
           --notes-file "$RUNNER_TEMP/notes.md"
           --verify-tag

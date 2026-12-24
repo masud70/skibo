@@ -32,8 +32,8 @@ jobs:
       - name: Fill in the version
         run: |
           version=$(sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' pubspec.yaml)
-          sed -i "s/__VERSION__/$version/g" site/index.html
-          ! grep -q "__VERSION__" site/index.html
+          grep -rl "__VERSION__" site --include='*.html' | xargs sed -i "s/__VERSION__/$version/g"
+          ! grep -rq "__VERSION__" site --include='*.html'
 
       - uses: actions/configure-pages@v5
 
