@@ -11,7 +11,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.3.2';
+const kVersion = '1.3.3';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.

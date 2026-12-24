@@ -20,16 +20,16 @@ import com.google.android.gms.common.api.Scope
 import java.security.MessageDigest
 
 /**
- * Google's permission to keep files in the user's own Drive, for the mailbox.
+ * Google's permission to keep mailbox files or private backups in Drive.
  * Google Play services ask the user and hand out tokens that last an hour;
- * Skibo never sees a password. The permission covers only the files Skibo
- * makes itself.
+ * Skibo never sees a password. Each feature requests its own scope.
  *
  * Google knows an app by its package name and signing certificate. Its maker
  * enters both in the Google Cloud Console once (docs/google-drive.md), so no
  * key or ID is in here.
  */
 class Drive(private val context: Context) {
+    private var waitingScope = SCOPE
     private var waiting: ((Map<String, String>) -> Unit)? = null
 
     /**
@@ -39,17 +39,18 @@ class Drive(private val context: Context) {
      *
      * [bad] is a token Google no longer takes. With [ask], the user may be asked.
      */
-    fun token(activity: Activity?, account: String?, bad: String?, ask: Boolean, done: (Map<String, String>) -> Unit) {
+    fun token(activity: Activity?, account: String?, bad: String?, ask: Boolean, backup: Boolean, done: (Map<String, String>) -> Unit) {
         if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) != ConnectionResult.SUCCESS) {
             return done(error("missing"))
         }
-        if (bad == null) return authorize(activity, account, ask, done)
+        val scope = if (backup) APP_DATA else SCOPE
+        if (bad == null) return authorize(activity, account, ask, scope, done)
         Identity.getAuthorizationClient(context).clearToken(ClearTokenRequest.builder().setToken(bad).build())
-            .addOnCompleteListener { authorize(activity, account, ask, done) }
+            .addOnCompleteListener { authorize(activity, account, ask, scope, done) }
     }
 
-    private fun authorize(activity: Activity?, account: String?, ask: Boolean, done: (Map<String, String>) -> Unit) {
-        val request = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(SCOPE)))
+    private fun authorize(activity: Activity?, account: String?, ask: Boolean, scope: String, done: (Map<String, String>) -> Unit) {
+        val request = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(scope)))
         if (account != null) request.setAccount(Account(account, "com.google"))
         // Someone with two Google accounts chooses which one.
         else if (ask) request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
@@ -58,10 +59,11 @@ class Drive(private val context: Context) {
             .addOnSuccessListener { r ->
                 val question = r.pendingIntent
                 when {
-                    question == null -> done(reply(r))
+                    question == null -> done(reply(r, scope))
                     !ask || activity == null -> done(error("ask"))
                     else -> {
-                        waiting?.invoke(error("cancelled"))
+                        if (waiting != null) return@addOnSuccessListener done(error("cancelled"))
+                        waitingScope = scope
                         waiting = done
                         try {
                             @Suppress("DEPRECATION")
@@ -82,7 +84,7 @@ class Drive(private val context: Context) {
         if (data == null) return done(error("cancelled"))
         done(
             try {
-                reply(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data))
+                reply(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data), waitingScope)
             } catch (e: Exception) {
                 reason(e)
             }
@@ -98,11 +100,11 @@ class Drive(private val context: Context) {
         Identity.getAuthorizationClient(context).revokeAccess(request).addOnCompleteListener { done() }
     }
 
-    private fun reply(r: AuthorizationResult): Map<String, String> {
+    private fun reply(r: AuthorizationResult, scope: String): Map<String, String> {
         val token = r.accessToken
         return when {
             // The box for Drive was left empty.
-            SCOPE !in r.grantedScopes -> error("denied")
+            scope !in r.grantedScopes -> error("denied")
             token == null -> error("failed")
             else -> mapOf("token" to token)
         }
@@ -148,6 +150,7 @@ class Drive(private val context: Context) {
 
     companion object {
         const val REQUEST = 7305
+        private const val APP_DATA = "https://www.googleapis.com/auth/drive.appdata"
         private const val SCOPE = "https://www.googleapis.com/auth/drive.file"
     }
 }

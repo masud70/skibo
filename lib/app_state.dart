@@ -12,6 +12,7 @@ import 'package:skibo_link/google_drive.dart';
 import 'package:skibo_link/skibo_link.dart' show LinkNetwork;
 
 import 'core/backup.dart';
+import 'core/drive_backup.dart';
 import 'core/invite.dart';
 import 'core/media_backup.dart';
 import 'core/node.dart';
@@ -38,6 +39,10 @@ class BackupPlace {
   final String uri;
   final String name;
   final bool card, existing;
+  static const _drivePrefix = 'skibo-drive:';
+  String? get driveAccount => uri.startsWith(_drivePrefix) ? uri.substring(_drivePrefix.length) : null;
+  factory BackupPlace.drive(String email) => BackupPlace(uri: '$_drivePrefix$email', name: 'Google Drive · $email');
+
   int last;
   String error;
 
@@ -66,7 +71,7 @@ class BackupPlace {
           card: j['card'] == true,
           existing: j['existing'] == true,
           last: j['last'] is int ? j['last'] as int : 0,
-          error: j['err'] == Prefs.gone || j['err'] == Prefs.failed ? j['err'] as String : '',
+          error: const {Prefs.gone, Prefs.failed, 'auth'}.contains(j['err']) ? j['err'] as String : '',
         )
       : null;
 }
@@ -105,7 +110,7 @@ class Prefs {
 
   /// Backups. Everything is kept on this phone, saved the moment it happens;
   /// a backup is a copy somewhere else. Once a backup password is set, a copy
-  /// sealed with it goes to each of [backupPlaces] every [backupEvery] days
+  /// sealed with it goes to each of [backupPlaces] on a local calendar schedule
   /// ([manual]: only when asked), on Wi-Fi only if [backupWifiOnly] (a memory
   /// card needs no network).
   List<BackupPlace> backupPlaces;
@@ -213,6 +218,17 @@ class Prefs {
   }
 }
 
+/// Local calendar dates keep the target at 03:00 through DST and short
+/// months. A manual backup before today's daily run does not skip that run.
+DateTime nextBackupTime(DateTime last, int every) {
+  if (every == Prefs.monthly) {
+    final end = DateTime(last.year, last.month + 2, 0).day;
+    return DateTime(last.year, last.month + 1, min(last.day, end), 3);
+  }
+  final days = every == Prefs.daily && last.hour < 3 ? 0 : every;
+  return DateTime(last.year, last.month, last.day + days, 3);
+}
+
 class AppState extends ChangeNotifier {
   final SkiboNode node;
   final native = Native();
@@ -246,6 +262,16 @@ class AppState extends ChangeNotifier {
     native.replies.listen(_onReply);
     native.reads.listen(_onRead);
     native.wakes.listen((_) => unawaited(_onWake()));
+    native.backupWakes.listen((id) async {
+      try {
+        if (rtc != null) await autoBackup(reconnected: id == 0);
+      } finally {
+        if (id != 0) {
+          await native.backupFinished(id);
+          _planBackups();
+        }
+      }
+    });
   }
 
   /// An app around [node] and [rtc] that are already running.
@@ -408,12 +434,9 @@ class AppState extends ChangeNotifier {
     _phoneTimer ??= Timer.periodic(const Duration(minutes: 2), (_) => unawaited(refreshPhone()));
     await native.reachable(prefs.reachable);
     await native.setRingtone(prefs.ringtone);
-    // The daily backup: looked at every half hour, and a minute after start.
-    _backupTimer ??= Timer.periodic(const Duration(minutes: 30), (_) {
-      unawaited(autoBackup());
-      unawaited(tidyMailbox());
-    });
-    _backupSoon ??= Timer(const Duration(minutes: 1), () => unawaited(autoBackup()));
+    _mailboxTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(tidyMailbox()));
+    _scheduleLive = true;
+    unawaited(autoBackup());
   }
 
   // ----------------------------------------------------------------- mailbox
@@ -572,7 +595,10 @@ class AppState extends ChangeNotifier {
       if (e.why != DriveTrouble.signIn) return;
     }
     if (prefs.mailbox) return; // turned on again meanwhile
-    if (prefs.mailboxAccount.isNotEmpty) await native.driveRevoke(prefs.mailboxAccount);
+    // Revoking Google's app grant can also disconnect an active private backup.
+    if (prefs.mailboxAccount.isNotEmpty && !prefs.backupPlaces.any((p) => p.driveAccount == prefs.mailboxAccount)) {
+      await native.driveRevoke(prefs.mailboxAccount);
+    }
     _token = null;
     prefs
       ..mailboxLeft = false
@@ -584,7 +610,11 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------------ backup
 
-  Timer? _backupTimer, _backupSoon;
+  Timer? _backupTimer, _mailboxTimer;
+  bool _scheduleLive = false;
+  Future<void>? _automatic;
+  bool _checkAgain = false;
+  bool get _wifiRequired => prefs.backupWifiOnly || prefs.mediaBackup == MediaBackup.wifi;
 
   /// After a failed try, a place waits an hour for the next one.
   final _retryAfter = <String, int>{};
@@ -601,6 +631,49 @@ class AppState extends ChangeNotifier {
 
   /// A place could not be written the last time it was tried.
   bool get backupProblem => backupOn && prefs.backupPlaces.any((p) => p.error.isNotEmpty);
+
+  /// The account and OAuth scope for backups are independent of the mailbox.
+  /// Only an explicit account choice or reauthorization can display Google UI.
+  DriveBackup backupDrive({String? account, bool ask = false}) {
+    return DriveBackup((bad) async {
+      final r = await native.driveToken(account: account, bad: bad, ask: ask && bad == null, backup: true);
+      if (r.token == null) throw DriveBackupError(r.error);
+      return r.token!;
+    });
+  }
+
+  Future<BackupPlace> connectDriveBackup() async {
+    final drive = backupDrive(ask: true);
+    try {
+      final place = BackupPlace.drive(await drive.account());
+      final had = prefs.backupPlaces.where((p) => p.uri == place.uri).firstOrNull;
+      if (had != null) return had;
+      prefs.backupPlaces.add(place);
+      prefs.backupAsked = true;
+      await _savePrefs();
+      notifyListeners();
+      return place;
+    } finally {
+      drive.close();
+    }
+  }
+
+  Future<void> deleteDriveBackup(BackupPlace place) async {
+    final email = place.driveAccount;
+    if (email == null || backingUp || !prefs.backupPlaces.contains(place)) throw StateError('Backup unavailable');
+    backingUp = true;
+    notifyListeners();
+    final drive = backupDrive(account: email, ask: true);
+    try {
+      final file = await drive.find(node.me!.id);
+      if (file != null) await drive.delete(file);
+      await removeBackupPlace(place.uri);
+    } finally {
+      drive.close();
+      backingUp = false;
+      notifyListeners();
+    }
+  }
 
   /// Adds a place through Android's "save to" screen. The place is null if
   /// they backed out or chose somewhere on this phone ([onPhone]): Skibo
@@ -637,7 +710,8 @@ class AppState extends ChangeNotifier {
   Future<void> removeBackupPlace(String uri) async {
     prefs.backupPlaces.removeWhere((p) => p.uri == uri);
     _retryAfter.remove(uri);
-    await native.backupForget(uri);
+    _planBackups();
+    if (!uri.startsWith(BackupPlace._drivePrefix)) await native.backupForget(uri);
     final old = await node.vault.read(_backupKeyName);
     if (old != null && old.isNotEmpty) {
       final keys = jsonDecode(old) as Map;
@@ -691,16 +765,20 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setMediaBackup(MediaBackup value) async {
+    final waitedForWifi = _wifiRequired;
     prefs.mediaBackup = value;
     notifyListeners();
     await _savePrefs();
+    _planBackups();
+    if (waitedForWifi && !_wifiRequired) unawaited(autoBackup(reconnected: true));
   }
 
   Future<void> setBackupWifiOnly(bool on) async {
     prefs.backupWifiOnly = on;
     notifyListeners();
     await _savePrefs();
-    if (!on) unawaited(autoBackup());
+    _planBackups();
+    if (!on) unawaited(autoBackup(reconnected: true));
   }
 
   /// How often: [Prefs.daily], [Prefs.weekly], [Prefs.monthly] or [Prefs.manual].
@@ -708,7 +786,17 @@ class AppState extends ChangeNotifier {
     prefs.backupEvery = days;
     notifyListeners();
     await _savePrefs();
+    _planBackups();
     unawaited(autoBackup());
+  }
+
+  String _backupError(Object e) {
+    if (e is PlatformException && e.code == Prefs.gone) return Prefs.gone;
+    if (e is DriveBackupError) {
+      if (e.reason == 'missing-file') return Prefs.gone;
+      if (e.reason == 'ask' || e.reason == 'denied') return 'auth';
+    }
+    return Prefs.failed;
   }
 
   /// Manual and scheduled backups use the same two-way merge.
@@ -719,6 +807,7 @@ class AppState extends ChangeNotifier {
 
   Future<bool> _backUpTo(
     List<BackupPlace> places, {
+    bool automatic = false,
     Future<BackupKey?> Function(BackupPlace, BackupSource)? unlock,
   }) async {
     if (backingUp || places.isEmpty) return false;
@@ -727,6 +816,8 @@ class AppState extends ChangeNotifier {
     final staged = <File>[];
     final ready = <BackupPlace>[];
     final archives = <SyncArchive>[];
+    final clients = <BackupPlace, DriveBackup>{};
+    final versions = <BackupPlace, DriveSnapshot?>{};
     var ok = true;
     try {
       final kj = await node.vault.read(_backupKeyName) ?? '';
@@ -735,17 +826,36 @@ class AppState extends ChangeNotifier {
       final key = BackupKey.fromJson(saved);
       final previous = Map<String, dynamic>.from(saved['previous'] as Map? ?? const {});
       final policy = prefs.mediaBackup;
-      final wifiOnly = policy == MediaBackup.wifi;
+      // A long merge may outlive the connection it started on. Check the
+      // active transport again before sending the encrypted archive.
+      Future<bool> allowed(BackupPlace p) async {
+        if (!prefs.backupPlaces.contains(p) || prefs.mediaBackup != policy) return false;
+        if (automatic && prefs.backupEvery == Prefs.manual) return false;
+        if (p.card || (!automatic && policy != MediaBackup.wifi)) return true;
+        final network = await native.phoneState();
+        return automatic ? _canAutoSync(network) : network.wifi;
+      }
+
       for (final p in places) {
-        if (!p.card && wifiOnly && (!onWifi || !(await native.phoneState()).wifi)) {
+        if (!await allowed(p)) {
           ok = false;
           continue;
         }
         try {
           // Never interpret a failed read, an unreadable backup or a
           // truncated existing file as permission to overwrite it.
-          final input = File(await native.backupRead(p.uri));
-          staged.add(input);
+          final File input;
+          if (p.driveAccount case final email?) {
+            final drive = clients[p] = backupDrive(account: email);
+            final snapshot = versions[p] = await drive.find(node.me!.id);
+            if (snapshot == null && p.last != 0) throw const DriveBackupError('missing-file');
+            input = File(await native.backupStage());
+            staged.add(input);
+            if (snapshot != null) await drive.download(snapshot, input);
+          } else {
+            input = File(await native.backupRead(p.uri));
+            staged.add(input);
+          }
           if (p.existing || p.last != 0 || await input.length() > 0) {
             final source = await BackupSource.read(input);
             Map<String, dynamic> archive;
@@ -766,7 +876,7 @@ class AppState extends ChangeNotifier {
           }
           ready.add(p);
         } catch (e) {
-          p.error = e is PlatformException && e.code == Prefs.gone ? Prefs.gone : Prefs.failed;
+          p.error = _backupError(e);
           ok = false;
         }
       }
@@ -783,27 +893,44 @@ class AppState extends ChangeNotifier {
       File? stage;
       if (policy == MediaBackup.off) {
         file = await sealBackup(await node.exportArchive(), key);
+        if (ready.any((p) => p.driveAccount != null)) {
+          stage = File(await native.backupStage());
+          staged.add(stage);
+          await stage.writeAsBytes(file, flush: true);
+        }
       } else {
         stage = File(await native.backupStage());
         staged.add(stage);
         await writeMediaBackup(node, key, stage);
       }
       for (final p in ready) {
-        if (!p.card && wifiOnly && !(await native.phoneState()).wifi) {
+        if (!await allowed(p) || revision != node.historyRevision || await node.vault.read(_backupKeyName) != kj) {
           ok = false;
           continue;
         }
-        if (!prefs.backupPlaces.contains(p) ||
-            revision != node.historyRevision ||
-            prefs.mediaBackup != policy ||
-            await node.vault.read(_backupKeyName) != kj) {
-          ok = false;
-          continue;
+        String? error;
+        try {
+          if (clients[p] case final drive?) {
+            await drive.save(
+              node.me!.id,
+              versions[p],
+              stage!,
+              canUpload: () async => await allowed(p) && revision == node.historyRevision,
+            );
+          } else {
+            error = await native.backupWrite(p.uri, file, path: file == null ? stage?.path : null);
+          }
+        } catch (e) {
+          if (e is DriveBackupError && e.reason == 'paused') {
+            ok = false;
+            continue;
+          }
+          error = _backupError(e);
         }
-        final error = await native.backupWrite(p.uri, file, path: stage?.path);
-        p.error = error == null ? '' : (error == Prefs.gone ? Prefs.gone : Prefs.failed);
+        p.error = error ?? '';
         if (error == null && revision == node.historyRevision) {
           p.last = DateTime.now().millisecondsSinceEpoch;
+          _retryAfter.remove(p.uri);
           previous.remove(p.uri);
         } else {
           ok = false;
@@ -819,6 +946,9 @@ class AppState extends ChangeNotifier {
       }
       ok = false;
     } finally {
+      for (final drive in clients.values) {
+        drive.close();
+      }
       for (final f in staged) {
         try {
           if (await f.exists()) await f.delete();
@@ -829,31 +959,80 @@ class AppState extends ChangeNotifier {
       backingUp = false;
       notifyListeners();
       await _savePrefs();
+      if (!automatic) _planBackups();
     }
     return ok;
   }
 
-  /// Backs up to each place that is due, every [Prefs.backupEvery] days, on
-  /// Wi-Fi only if so set (a memory card needs no network). A place that
-  /// failed waits an hour.
-  Future<void> autoBackup() async {
+  int _dueAt(BackupPlace p) {
+    final due = p.last == 0
+        ? 0
+        : nextBackupTime(DateTime.fromMillisecondsSinceEpoch(p.last), prefs.backupEvery).millisecondsSinceEpoch;
+    return max(due, _retryAfter[p.uri] ?? 0);
+  }
+
+  // The wall-clock timer covers a running app. Android also persists one
+  // job per network policy so a missed run can start a stopped process.
+  void _planBackups() {
+    if (!_scheduleLive) return;
+    _backupTimer?.cancel();
+    int? local, cloud;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (backupOn && prefs.backupEvery != Prefs.manual) {
+      for (final p in prefs.backupPlaces) {
+        final at = _dueAt(p);
+        if (p.card) {
+          local = min(local ?? at, at);
+        } else {
+          cloud = min(cloud ?? at, at);
+        }
+      }
+    }
+    final targets = [local, cloud].nonNulls;
+    if (targets.isNotEmpty) {
+      // If the network is unsuitable, its callback retries immediately.
+      final next = targets.map((t) => t <= now ? now + const Duration(minutes: 15).inMilliseconds : t).reduce(min);
+      _backupTimer = Timer(Duration(milliseconds: next - now), () => unawaited(autoBackup()));
+    }
+    unawaited(native.backupPlan(card: local, cloud: cloud, wifi: _wifiRequired));
+  }
+
+  Future<void> autoBackup({bool reconnected = false}) {
+    if (reconnected) {
+      _checkAgain = _automatic != null;
+      for (final p in prefs.backupPlaces.where((p) => !p.card)) {
+        _retryAfter.remove(p.uri);
+      }
+    }
+    return _automatic ??= _checkDueBackups().whenComplete(() {
+      _automatic = null;
+      _planBackups();
+    });
+  }
+
+  Future<void> _checkDueBackups() async {
+    do {
+      _checkAgain = false;
+      await _runAutomatic();
+    } while (_checkAgain);
+  }
+
+  bool _canAutoSync(PhoneState net) => net.connected && (!_wifiRequired || net.wifi);
+
+  Future<void> _runAutomatic() async {
     if (!backupOn || prefs.backupEvery == Prefs.manual || backingUp) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final every = Duration(days: prefs.backupEvery).inMilliseconds;
-    var due = [
-      for (final p in prefs.backupPlaces)
-        if (now - p.last >= every && now >= (_retryAfter[p.uri] ?? 0)) p,
-    ];
-    if (due.any((p) => !p.card) && prefs.backupWifiOnly && !await native.unmetered()) {
-      due = [
-        for (final p in due)
-          if (p.card) p,
-      ];
+    final due = prefs.backupPlaces.where((p) => now >= _dueAt(p)).toList();
+    if (due.any((p) => !p.card)) {
+      final net = await native.phoneState();
+      if (!_canAutoSync(net)) due.removeWhere((p) => !p.card);
     }
-    if (due.isEmpty) return;
-    await _backUpTo(due);
+    if (due.isEmpty || backingUp || prefs.backupEvery == Prefs.manual) return;
+    await _backUpTo(due, automatic: true);
     for (final p in due) {
-      if (p.error.isNotEmpty) _retryAfter[p.uri] = now + const Duration(hours: 1).inMilliseconds;
+      if (p.last < now && p.error.isNotEmpty && (!_checkAgain || p.card)) {
+        _retryAfter[p.uri] = DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch;
+      }
     }
   }
 
@@ -861,13 +1040,14 @@ class AppState extends ChangeNotifier {
   /// The files already in those places stay.
   Future<void> turnOffBackup() async {
     for (final p in prefs.backupPlaces) {
-      await native.backupForget(p.uri);
+      if (p.driveAccount == null) await native.backupForget(p.uri);
     }
     prefs.backupPlaces.clear();
     prefs.mediaBackup = MediaBackup.off;
     _retryAfter.clear();
     await node.vault.write(_backupKeyName, '');
     backupPasswordSet = false;
+    _planBackups();
     notifyListeners();
     await _savePrefs();
   }
@@ -880,9 +1060,14 @@ class AppState extends ChangeNotifier {
 
   /// Setting up from a backup instead of a new identity. Throws [BackupError]
   /// for a wrong password or a file that is not a Skibo backup.
-  Future<void> restore(BackupSource file, String password) async {
+  Future<void> restore(BackupSource file, String password, {BackupPlace? drivePlace, String? driveName}) async {
     final key = await backupKeyForFile(file.metadata, password);
     final archive = await openBackupWithKeys(file.metadata, [key]);
+    if (drivePlace != null) {
+      final owner = Identity.fromJson(jsonDecode(archive['identity'] as String)).id;
+      if (driveName != DriveBackup.nameFor(owner)) throw const BackupError(BackupError.notBackup);
+      drivePlace.last = archive['made'] as int;
+    }
     final restored = await file.extract(node, archive);
     await node.importArchive(archive, restored: restored);
     // The old phone's settings, but not where its backups went: Android's
@@ -893,8 +1078,8 @@ class AppState extends ChangeNotifier {
       ..mailboxAccount = ''
       ..mailboxLeft = false
       ..askedBackground = false
-      ..backupPlaces = []
-      ..backupAsked = false;
+      ..backupPlaces = [?drivePlace]
+      ..backupAsked = drivePlace != null;
     await _savePrefs();
     // The same password for the backups this phone will make.
     await _saveBackupKeys(key, {});
@@ -1049,7 +1234,10 @@ class AppState extends ChangeNotifier {
   /// On screen, Skibo looks for contacts more often, and keeps more links open.
   Future<void> _inFront(bool on) async {
     if (rtc == null) return;
-    if (on) await refreshPhone();
+    if (on) {
+      await refreshPhone();
+      unawaited(autoBackup());
+    }
     await node.link.setForeground(on);
   }
 
@@ -1125,6 +1313,7 @@ class AppState extends ChangeNotifier {
       _pendingChange = null;
       if (route) node.log?.call('network changed');
       await refreshPhone(moved: route);
+      if (route) unawaited(autoBackup(reconnected: true));
     });
   }
 

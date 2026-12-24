@@ -15,7 +15,7 @@ class PhoneState {
   final String v6;
 
   /// On Wi-Fi or Ethernet, not mobile data.
-  final bool wifi;
+  final bool wifi, connected;
 
   /// The network interface in use ('wlan0'), and its IPv6 addresses that
   /// stay the same for days.
@@ -29,6 +29,7 @@ class PhoneState {
   const PhoneState({
     this.v6 = 'unknown',
     this.wifi = false,
+    this.connected = false,
     this.interface,
     this.stable = const [],
     this.battery = 100,
@@ -46,6 +47,11 @@ class Native {
   final _calls = StreamController<String>.broadcast();
   final _replies = StreamController<(String, String)>.broadcast();
   final _reads = StreamController<String>.broadcast();
+  final _backupWakes = StreamController<int>.broadcast();
+  Stream<int> get backupWakes => _backupWakes.stream;
+  Future<void> backupPlan({int? card, int? cloud, required bool wifi}) =>
+      _invoke('backupPlan', {'card': card, 'cloud': cloud, 'wifi': wifi});
+  Future<void> backupFinished(int id) => _invoke('backupFinished', id);
   final _wakes = StreamController<void>.broadcast();
 
   Native() {
@@ -66,6 +72,8 @@ class Native {
           _replies.add((a['cid'] as String, a['text'] as String));
         case 'read' when a is String:
           _reads.add(a);
+        case 'backupDue' when a is int:
+          _backupWakes.add(a);
         case 'wake':
           _wakes.add(null);
       }
@@ -116,6 +124,7 @@ class Native {
     return PhoneState(
       v6: r['v6'] as String? ?? 'unknown',
       wifi: r['wifi'] == true,
+      connected: r['connected'] == true,
       interface: r['interface'] as String?,
       stable: [...(r['stable'] as List? ?? const []).whereType<String>()],
       battery: r['battery'] as int? ?? 100,
@@ -316,14 +325,7 @@ class Native {
   /// Deletes a file just made by [backupCreate] and lets it go.
   Future<void> backupDiscard(String uri) => _invoke('backupDiscard', uri);
 
-  /// What this phone offers for backups: Google Drive installed, a memory card in it.
-  Future<({bool drive, bool card})> backupOptions() async {
-    final r = await _invoke<Map>('backupOptions');
-    return (drive: r?['drive'] != false, card: r?['card'] == true);
-  }
-
-  /// An app's page in the Play Store. False if nothing could open it.
-  Future<bool> openStore(String package) async => await _invoke<bool>('openStore', package) ?? false;
+  Future<bool> hasMemoryCard() async => await _invoke<bool>('hasMemoryCard') ?? false;
 
   /// Android's "open" screen, for restoring: the file chosen, or null.
   Future<String?> backupOpen() => _invoke<String>('backupOpen');
@@ -346,9 +348,6 @@ class Native {
 
   Future<void> backupForget(String uri) => _invoke('backupForget', uri);
 
-  /// On Wi-Fi (or another network that does not count data).
-  Future<bool> unmetered() async => await _invoke<bool>('unmetered') ?? false;
-
   Future<void> openFullScreenSettings() => _invoke('openFullScreenSettings');
 
   /// Google's permission to keep files in the user's own Drive: a token that
@@ -362,8 +361,14 @@ class Native {
     String? account,
     String? bad,
     bool ask = false,
+    bool backup = false,
   }) async {
-    final r = await _invoke<Map>('driveToken', {'account': account, 'bad': bad, 'ask': ask});
+    final r = await _invoke<Map>('driveToken', {
+      'account': account,
+      'bad': bad,
+      'ask': ask,
+      if (backup) 'backup': true,
+    });
     return (
       token: r?['token'] as String?,
       error: r?['error'] as String? ?? (r == null ? 'missing' : ''),

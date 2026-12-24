@@ -44,6 +44,10 @@ class NotificationReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
+            Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> {
+                BackupJob.clockChanged(context)
+                SkiboApplication.of(context).platform.invoke("backupDue", 0)
+            }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 // Creating the application already started the engine; keep the process.
                 SkiboService.refresh(context)

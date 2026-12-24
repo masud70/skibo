@@ -369,23 +369,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                     main.post { result.success(null) }
                 }.start()
             }
-            "backupOptions" -> result.success(mapOf("drive" to driveInstalled(), "card" to hasMemoryCard()))
-            "openStore" -> {
-                // An app's page in the Play Store, or on the web without it.
-                val pkg = call.arguments as String
-                val opened = listOf("market://details?id=$pkg", "https://play.google.com/store/apps/details?id=$pkg")
-                    .any { link ->
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
-                            activity?.startActivity(intent)
-                                ?: context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
-                    }
-                result.success(opened)
-            }
+            "hasMemoryCard" -> result.success(hasMemoryCard())
             "backupConnect" -> pickDocument(REQUEST_BACKUP_CONNECT, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -395,6 +379,15 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*"))
             "backupRead" -> backupRead(Uri.parse(call.arguments as String), result)
+            "backupPlan" -> {
+                BackupJob.plan(context, (args["card"] as? Number)?.toLong(),
+                    (args["cloud"] as? Number)?.toLong(), args["wifi"] == true)
+                result.success(null)
+            }
+            "backupFinished" -> {
+                BackupJob.finish(call.arguments as Int)
+                result.success(null)
+            }
             "backupStage" -> result.success(File.createTempFile("send-", ".skibo", backupCache).path)
             "backupWrite" -> backupWrite(Uri.parse(args["uri"] as String), args["data"] as? ByteArray,
                 args["path"] as? String, result)
@@ -402,9 +395,8 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 forget(Uri.parse(call.arguments as String))
                 result.success(null)
             }
-            "unmetered" -> result.success(unmetered())
             "driveToken" -> drive.token(activity, args["account"] as? String, args["bad"] as? String,
-                args["ask"] == true) { result.success(it) }
+                args["ask"] == true, args["backup"] == true) { result.success(it) }
             "driveRevoke" -> drive.revoke(call.arguments as String) { result.success(null) }
             "requestNotifications" -> requestNotifications(result)
             "requestBattery" -> requestBattery(result)
@@ -686,12 +678,6 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         else -> "other"
     }
 
-    private fun driveInstalled(): Boolean = try {
-        context.packageManager.getApplicationInfo("com.google.android.apps.docs", 0).enabled
-    } catch (_: PackageManager.NameNotFoundException) {
-        false
-    }
-
     /** A memory card is in the phone, ready to use. */
     private fun hasMemoryCard(): Boolean = try {
         context.getSystemService(android.os.storage.StorageManager::class.java).storageVolumes
@@ -714,13 +700,6 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         } catch (_: Exception) {
             "Another app"
         }
-    }
-
-    /** On Wi-Fi or another network that does not count data. */
-    private fun unmetered(): Boolean {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     private fun openSettings(intent: Intent, fallback: Intent? = null) {
@@ -756,6 +735,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         val state = mutableMapOf<String, Any?>(
             "v6" to "unknown",
             "wifi" to false,
+            "connected" to false,
             "battery" to (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } ?: 100),
             "charging" to battery.isCharging,
         )
@@ -775,6 +755,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             global.isNotEmpty() -> "lost"
             else -> "none"
         }
+        state["connected"] = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         state["wifi"] = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         // A VPN's own addresses are of no use to anyone else.
@@ -824,6 +805,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 override fun onAvailable(network: Network) {
                     if (network == current) return
                     current = network
+                    usable = false
                     route = null
                     blocked = false
                     invoke("network")
@@ -834,6 +816,14 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                     val next = routeOf(linkProperties)
                     if (next != route) invoke("network")
                     route = next
+                }
+
+                private var usable = false
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (network != current) return
+                    val connected = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (connected && !usable) invoke("backupDue", 0)
+                    usable = connected
                 }
 
                 override fun onBlockedStatusChanged(network: Network, isBlocked: Boolean) {

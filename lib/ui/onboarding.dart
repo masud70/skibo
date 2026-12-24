@@ -14,12 +14,23 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   final _name = TextEditingController();
-  bool _busy = false;
+  bool _starting = false, _restoring = false;
+  bool get _busy => _starting || _restoring;
 
   Future<void> _create() async {
     if (_name.text.trim().isEmpty || _busy) return;
-    setState(() => _busy = true);
+    setState(() => _starting = true);
     await widget.app.createIdentity(_name.text);
+  }
+
+  Future<void> _restore() async {
+    if (_busy) return;
+    setState(() => _restoring = true);
+    try {
+      await restoreFromBackup(context, widget.app);
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
   }
 
   @override
@@ -78,6 +89,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   const SizedBox(height: 40),
                   TextField(
                     controller: _name,
+                    enabled: !_busy,
                     textAlign: TextAlign.center,
                     textCapitalization: TextCapitalization.words,
                     textInputAction: TextInputAction.done,
@@ -90,14 +102,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     width: double.infinity,
                     child: FilledButton(
                       onPressed: _name.text.trim().isEmpty || _busy ? null : _create,
-                      child: Text(_busy ? 'Starting…' : 'Start'),
+                      child: Text(_starting ? 'Starting…' : 'Start'),
                     ),
                   ),
                   const SizedBox(height: 8),
                   TextButton.icon(
-                    icon: const Icon(Icons.settings_backup_restore, size: 20),
-                    label: const Text('Restore a backup'),
-                    onPressed: _busy ? null : () => restoreFromBackup(context, widget.app),
+                    icon: _restoring
+                        ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.settings_backup_restore, size: 20),
+                    label: Text(_restoring ? 'Opening backup…' : 'Restore a backup'),
+                    onPressed: _busy ? null : _restore,
                   ),
                 ],
               ),

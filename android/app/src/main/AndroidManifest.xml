@@ -32,10 +32,6 @@
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.front" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
-    <!-- To tell whether Google Drive is installed, for the backup choices. -->
-    <queries>
-        <package android:name="com.google.android.apps.docs"/>
-    </queries>
     <application
         android:label="${skiboLabel}"
         android:name=".SkiboApplication"
@@ -105,11 +101,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Skibo has no servers and no push service. This service keeps a direct peer-to-peer connection open so that messages and calls from the user's contacts can arrive."/>
         </service>
+        <service android:name=".BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <receiver android:name=".NotificationReceiver" android:exported="false"/>
         <!-- A look every quarter of an hour whether someone rang while the phone slept. -->
         <receiver android:name=".WakeReceiver" android:exported="false"/>
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>

@@ -26,6 +26,7 @@ import 'package:material_ui/material_ui.dart'
         Theme;
 import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
+import 'package:skibo/core/drive_backup.dart';
 import 'package:skibo/core/invite.dart';
 import 'package:skibo/core/node.dart';
 import 'package:skibo/core/store.dart';
@@ -1454,6 +1455,7 @@ void main() {
         await tester.tap(find.text('Delete'));
         await tester.pumpAndSettle();
         expect(find.text('Delete for me'), findsOneWidget);
+        expect(find.textContaining('next sync'), findsNothing);
         expect(find.text('Delete for everyone'), text == 'my message' ? findsOneWidget : findsNothing);
         expect(find.textContaining('isn’t guaranteed'), text == 'my message' ? findsOneWidget : findsNothing);
         await tester.tap(find.text('Cancel'));
@@ -1794,6 +1796,20 @@ void main() {
       expect(find.text('Start'), findsOneWidget);
     });
 
+    testWidgets('restore offers both hidden Google Drive backups and existing backup files', (tester) async {
+      app.prefs.terms = kTermsVersion;
+      await show(tester, OnboardingScreen(app: app));
+      await tester.tap(find.text('Restore a backup'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Google Drive'), findsOneWidget);
+      expect(find.text('Choose a backup file'), findsOneWidget);
+      expect(find.text('Opening backup…'), findsOneWidget);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('Restore a backup'), findsOneWidget);
+    });
+
     testWidgets('the call screen: name on top and nothing moves as the call connects', (tester) async {
       await tester.runAsync(() => node.createIdentity('Me'));
       final s = CallSession(rosa, 'c1', false, true, 'calling');
@@ -2088,7 +2104,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.2');
+      expect(kVersion, '1.3.3');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -2252,6 +2268,30 @@ void main() {
       expect(find.textContaining('Android OAuth client'), findsOneWidget);
     });
 
+    test('backup requests its own scope and a cancelled choice leaves the mailbox alone', () async {
+      await app.turnOnMailbox();
+      answer = {'error': 'cancelled'};
+      await expectLater(app.connectDriveBackup(), throwsA(isA<DriveBackupError>()));
+      expect(asked(1), {'account': null, 'bad': null, 'ask': true, 'backup': true});
+      expect(app.prefs.backupPlaces, isEmpty);
+      expect(await app.mailboxToken(), 't1');
+      expect(node.links.driveOn, isTrue);
+    });
+
+    test('mailbox cleanup keeps Google authorization for a connected backup on the same account', () async {
+      await app.turnOnMailbox();
+      final place = BackupPlace.drive(app.prefs.mailboxAccount);
+      app.prefs.backupPlaces.add(place);
+      drive.done.clear();
+      await app.turnOffMailbox();
+      expect(drive.done, ['clear']);
+      expect(named('driveRevoke'), isEmpty);
+      expect(app.prefs.mailboxAccount, isEmpty);
+      expect(Prefs.fromJson(app.prefs.toJson()).backupPlaces.single.driveAccount, 'me@example.com');
+      await app.removeBackupPlace(place.uri);
+      expect(named('backupForget'), isEmpty);
+    });
+
     test('turned off: the files go and the permission is given back, later if there is no network now', () async {
       await app.turnOnMailbox();
       drive.done.clear();
@@ -2320,9 +2360,19 @@ void main() {
   });
 
   group('backup', () {
+    test('the next sync targets 03:00 local time across day, year and short month boundaries', () {
+      expect(nextBackupTime(DateTime(2026, 12, 31, 2, 59), Prefs.daily), DateTime(2026, 12, 31, 3));
+      expect(nextBackupTime(DateTime(2026, 12, 31, 3), Prefs.daily), DateTime(2027, 1, 1, 3));
+      expect(nextBackupTime(DateTime(2026, 12, 31, 23), Prefs.weekly), DateTime(2027, 1, 7, 3));
+      expect(nextBackupTime(DateTime(2026, 1, 31, 19), Prefs.monthly), DateTime(2026, 2, 28, 3));
+      expect(nextBackupTime(DateTime(2028, 1, 31, 3), Prefs.monthly), DateTime(2028, 2, 29, 3));
+      expect(nextBackupTime(DateTime(2026, 3, 7, 23), Prefs.daily), DateTime(2026, 3, 8, 3));
+    });
+
     // Android's side: the place chosen on the "save to" screen, what was
     // written where, whether the phone is on Wi-Fi.
-    var wifi = false;
+    var wifi = false, connected = true;
+    void Function()? afterRead;
     final writeErrors = <String, String>{};
     var pick = <String, Object?>{};
     final written = <String, List<Uint8List>>{};
@@ -2338,6 +2388,8 @@ void main() {
     setUp(() async {
       await node.createIdentity('Me');
       wifi = false;
+      connected = true;
+      afterRead = null;
       writeErrors.clear();
       written.clear();
       pick = drive();
@@ -2349,13 +2401,12 @@ void main() {
           case 'backupConnect':
           case 'backupCreate':
             return pick;
-          case 'unmetered':
-            return wifi;
           case 'phoneState':
-            return {'wifi': wifi};
+            return {'wifi': wifi, 'connected': connected};
           case 'backupRead':
             final copy = File('${node.store.dir.path}/read.stage');
             await copy.writeAsBytes(written[c.arguments]?.last ?? const <int>[]);
+            afterRead?.call();
             return copy.path;
           case 'backupStage':
             return (await File('${node.store.dir.path}/backup.stage').create()).path;
@@ -2523,6 +2574,53 @@ void main() {
       await expectLater(openBackup(written['content://drive/a']!.single, 'wrong guess'), throwsA(isA<BackupError>()));
     });
 
+    test('a missed 3 AM backup runs once after the first allowed connection', () async {
+      await app.setBackupPassword('long enough');
+      final place = (await app.addBackupPlace()).place!;
+      expect(await app.backupNow(), isTrue);
+      place.last = DateTime.now().subtract(const Duration(days: 2)).millisecondsSinceEpoch;
+      wifi = true;
+      connected = false;
+      await app.autoBackup();
+      expect(count(place.uri), 1);
+      wifi = false;
+      connected = true;
+      await app.autoBackup(reconnected: true);
+      expect(count(place.uri), 1);
+      wifi = true;
+      await Future.wait([app.autoBackup(), app.autoBackup(reconnected: true), app.autoBackup()]);
+      await app.autoBackup(reconnected: true);
+      expect(count(place.uri), 2);
+    });
+
+    test('a scheduled backup that loses Wi-Fi while reading waits for Wi-Fi to return', () async {
+      await app.setBackupPassword('long enough');
+      final place = (await app.addBackupPlace()).place!;
+      wifi = true;
+      afterRead = () => wifi = false;
+      await app.autoBackup();
+      expect(count(place.uri), 0);
+      expect(place.last, 0);
+      afterRead = null;
+      wifi = true;
+      await app.autoBackup(reconnected: true);
+      expect(count(place.uri), 1);
+    });
+
+    test('reconnecting retries a failed automatic backup even before the hourly retry', () async {
+      await app.setBackupPassword('long enough');
+      final place = (await app.addBackupPlace()).place!;
+      app.prefs.backupWifiOnly = false;
+      writeErrors[place.uri] = 'failed';
+      await app.autoBackup();
+      expect(place.error, 'failed');
+      writeErrors.clear();
+      await app.autoBackup();
+      expect(count(place.uri), 0);
+      await app.autoBackup(reconnected: true);
+      expect(count(place.uri), 1);
+    });
+
     test('several places, each when due; Wi-Fi only holds back all but a memory card', () async {
       await app.setBackupPassword('long enough');
       await app.addBackupPlace();
@@ -2655,6 +2753,7 @@ void main() {
       expect(find.text('Sync now'), findsNothing);
       expect(find.text('How often'), findsOneWidget);
       expect(find.text('Daily'), findsOneWidget);
+      expect(find.textContaining('3 AM local time'), findsOneWidget);
       expect(find.text('Wi-Fi only'), findsOneWidget);
 
       await tester.runAsync(() => app.addBackupPlace());
@@ -2664,9 +2763,10 @@ void main() {
       expect(find.text('Add another place'), findsOneWidget);
       expect(find.text('Sync now'), findsOneWidget);
 
-      // Adding: Drive's hint about the menu on Android's "save to" screen.
       await tester.tap(find.text('Add another place'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('hidden in Drive'), findsOneWidget);
+      expect(find.text('Connect existing backup file'), findsOneWidget);
       expect(find.textContaining('tap ☰'), findsOneWidget);
       expect(find.text('No memory card in this phone.'), findsOneWidget);
     });

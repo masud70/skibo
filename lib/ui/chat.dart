@@ -865,9 +865,11 @@ class _Bubble extends StatelessWidget {
         content: Text(
           [
             if (m.media != null && m.complete) 'Skibo will try to remove its saved file.',
-            'Your backups update on the next sync.',
             if (m.canUnsend) 'Delete for me lets the transfer continue.',
-            if (m.out) 'Deletion for everyone isn’t guaranteed. Saved, moved or forwarded copies may remain.',
+            if (m.out)
+              'Deletion for everyone isn’t guaranteed. Saved, moved or forwarded copies may remain.'
+            else if (m.media == null || !m.complete)
+              'This removes your copy only.',
           ].join(' '),
         ),
         actions: [

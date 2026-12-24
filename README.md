@@ -35,7 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone unless you back it up.
 
-**This guide describes Skibo 1.3.2.** Both contacts need a compatible build.
+**This guide describes Skibo 1.3.3.** Both contacts need a compatible build.
 
 <table>
   <tr>
@@ -219,25 +219,33 @@ it up under **You → Storage and backup**.
 
 1. **Set a backup password** and type it twice. You'll need it to restore, and
    nobody can reset it for you, so keep it somewhere safe.
-2. **Add a place.** Choose **Google Drive**, **another app** that keeps files
-   (OneDrive, Dropbox and so on) or a **memory card**. On Android's "save to"
-   screen, Google Drive and other apps are under **☰** at the top left. As
-   soon as a place is added, Skibo saves a backup there.
-   Add as many places as you like; each gets its own copy.
-3. **Choose how often:** daily (the default), weekly, monthly, or only when you
-   tap **Sync now**.
+2. **Add a place.** For **Google Drive**, choose your Google account and allow
+   access to Skibo’s private app data. Your encrypted backup stays hidden in
+   Drive. You can also use **Another app** or a **Memory card** through
+   Android’s file picker. Each place gets its own copy when you add it.
+3. **Choose how often.** Skibo targets **3 AM on the phone’s local clock**
+   daily (the default), weekly or monthly. If the phone was offline, Skibo
+   checks again as soon as an allowed connection returns. Android may delay
+   background work. Choose manual to sync only when you tap **Sync now**.
 4. **Choose the network:** **Wi-Fi only** (the default) or **Wi-Fi or mobile
    data**. A memory card doesn't need either.
 5. After adding a place, choose **Back up attachments**. The choices are
    **Off** (default), **Wi-Fi only**, and **Wi-Fi and cellular**. The schedule
    still follows the overall network setting. A Wi-Fi-only media archive
    waits for Wi-Fi before replacing a cloud copy. A local card works offline.
-   Skibo stages an encrypted copy before handing it to Android. Storage
-   providers control subsequent cloud sync.
+   Skibo uploads the encrypted archive directly to hidden Drive storage.
+   For files chosen through Android, the storage provider handles uploads.
 
 You can also **change the password** (every place gets a new backup sealed
 with it), **remove a place**, or **turn off backup**, which forgets the places
 and the password. Backup files already made stay where they are.
+To permanently erase the hidden archive for this identity, open the menu
+beside its Google account and choose **Delete Drive backup**.
+
+**Moving from an older version?** A visible Drive file remains connected
+until you remove it. Add Google Drive, verify the hidden backup’s last sync
+time, then remove the old place if you want only the hidden copy updated.
+You can delete the old visible file yourself in Drive.
 
 - A folder on the phone itself isn't offered: your chats are already there,
   so a copy beside them wouldn't help if the phone is lost.
@@ -256,18 +264,16 @@ and the password. Backup files already made stay where they are.
   is skipped so you can check the file and its permissions.
 - A backup is sealed with your password. Without it, nobody can open it: not
   Google, not the storage app, and not the makers of Skibo.
-- **Google Drive not listed?** It has to be installed on the phone (on
-  Xiaomi phones with a second space, in the space you use Skibo in). Skibo
-  offers to open its Play Store page.
+- Hidden backups use Google Play services. The mailbox has separate
+  permissions. See [Google Drive setup](docs/google-drive.md).
 
 **Restoring on a new phone:** install Skibo, accept the terms, then tap
-**Restore a backup** on the first screen. Choose the backup file and enter your
-password. You're the same person to your contacts, with your chats, and
-undelivered text messages are sent again. Your password carries
-over. In **Storage and backup**, add a place and choose **Connect existing
-backup** to grant this phone access to the file you restored from. You can
-also create a new backup file. Scheduled sync needs Skibo to be able to
-run and the storage location to be available.
+**Restore a backup** on the first screen. Choose **Google Drive** and the same
+Google account, or **Choose a backup file** for a visible file. Enter your
+backup password. Your identity and chats carry over, and undelivered text
+messages are sent again. A restored hidden backup stays connected. For a
+visible file, go to **Storage and backup**, add a place and choose
+**Connect existing backup file** to give this phone ongoing access.
 
 <br clear="right">
 
