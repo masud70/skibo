@@ -35,8 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone unless you back it up.
 
-**This source tree targets Skibo 1.3.0.** Both contacts need a compatible build.
-The download button points to the latest published release, which may still be 1.0.x.
+**This guide describes Skibo 1.3.1.** Both contacts need a compatible build.
 
 <table>
   <tr>
@@ -103,7 +102,7 @@ a video, audio recording or file. Tap the microphone to record a voice note.
 **Stop and review** puts it in the composer. Tap the preview to play it, **×**
 to discard it, or **Send** to share it with an optional caption.
 
-Use **1.3.0** on both phones. Skibo streams large files without an app size
+Use **1.3.0 or newer** on both phones. Skibo streams large files without an app size
 cap. You need enough free space for the transfer and the gallery copy.
 Sharing as a photo removes camera metadata and resizes the image to at most
 2048 pixels on its longer side. **Choose a file** sends the original bytes,
@@ -308,7 +307,7 @@ can wait 15 minutes. A network change may trigger an earlier attempt.
 
 - Open the chat on both phones and tap **Try now**. If possible, try a
   different network on one of the phones.
-- A mutual contact can turn on **Help my contacts connect** under **You →
+- Check that a mutual contact has **Help my contacts connect** on under **You →
   Connections**. Both phones need a working path to that contact for a call.
 - If discovery is blocked or the saved addresses are stale, open the chat’s
   **⋮ → Share connection link**. Send it privately. The other person can
