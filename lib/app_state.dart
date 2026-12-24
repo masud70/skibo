@@ -81,9 +81,6 @@ class BackupPlace {
 
 /// What the user chose in Settings. Stored encrypted with everything else.
 class Prefs {
-  /// Keep running in the background (Android shows a small notification).
-  bool reachable;
-
   /// Show message text in notifications, not just "New message".
   bool previews;
 
@@ -151,7 +148,6 @@ class Prefs {
   bool mailboxLeft;
 
   Prefs({
-    this.reachable = true,
     this.previews = true,
     this.notificationBanner = true,
     this.messagesFrom = everyone,
@@ -177,7 +173,6 @@ class Prefs {
        googleLeft = googleLeft ?? [];
 
   Map<String, dynamic> toJson() => {
-    'reachable': reachable,
     'previews': previews,
     'banner': notificationBanner, //
     'msgFrom': messagesFrom, 'callFrom': callsFrom, 'theme': theme, //
@@ -191,7 +186,6 @@ class Prefs {
 
   static Prefs fromJson(Object? j) => j is Map
       ? Prefs(
-          reachable: j['reachable'] != false,
           previews: j['previews'] != false,
           notificationBanner: j['banner'] != false,
           messagesFrom: j['msgFrom'] == known ? known : everyone,
@@ -463,7 +457,7 @@ class AppState extends ChangeNotifier {
     await node.link.setForeground(foreground);
     // How full the battery is: a phone running low helps nobody else.
     _phoneTimer ??= Timer.periodic(const Duration(minutes: 2), (_) => unawaited(refreshPhone()));
-    await native.reachable(prefs.reachable);
+    await native.reachable();
     await native.setRingtone(prefs.ringtone);
     _mailboxTimer ??= Timer.periodic(const Duration(minutes: 30), (_) => unawaited(alignGoogle()));
     unawaited(alignGoogle());
@@ -843,8 +837,9 @@ class AppState extends ChangeNotifier {
   /// After a failed try, a place waits an hour for the next one.
   final _retryAfter = <String, int>{};
 
-  /// A backup is being written now.
-  bool backingUp = false;
+  /// The places being worked on now.
+  List<BackupPlace> syncing = const [];
+  bool get backingUp => syncing.isNotEmpty;
 
   /// The backup password is set. Every place but Google Drive needs it.
   bool backupPasswordSet = false;
@@ -873,7 +868,7 @@ class AppState extends ChangeNotifier {
   Future<void> deleteDriveBackup() async {
     final place = drivePlace;
     if (place == null || backingUp) throw const DriveBackupError('busy');
-    backingUp = true;
+    syncing = [place];
     notifyListeners();
     try {
       await _withDrive((d) async {
@@ -888,7 +883,7 @@ class AppState extends ChangeNotifier {
       _planBackups();
       await _savePrefs();
     } finally {
-      backingUp = false;
+      syncing = const [];
       notifyListeners();
     }
   }
@@ -1029,7 +1024,7 @@ class AppState extends ChangeNotifier {
     Future<BackupKey?> Function(BackupPlace, BackupSource)? unlock,
   }) async {
     if (backingUp || places.isEmpty) return false;
-    backingUp = true;
+    syncing = places;
     notifyListeners();
     final staged = <File>[];
     final ready = <BackupPlace>[];
@@ -1181,7 +1176,7 @@ class AppState extends ChangeNotifier {
           // Android also clears the encrypted staging directory on startup.
         }
       }
-      backingUp = false;
+      syncing = const [];
       notifyListeners();
       await _savePrefs();
       if (!automatic) _planBackups();
@@ -1303,13 +1298,6 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------- settings
-
-  Future<void> setReachable(bool on) async {
-    prefs.reachable = on;
-    notifyListeners();
-    await _savePrefs();
-    await native.reachable(on);
-  }
 
   /// See [Prefs.helpContacts].
   Future<void> setHelpContacts(bool on) async {

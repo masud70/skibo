@@ -35,7 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone and in a backup in your own Google Drive.
 
-**This guide describes Skibo 1.3.4.** Both contacts need a compatible build.
+**This guide describes Skibo 1.3.5.** Both contacts need a compatible build.
 
 <table>
   <tr>
@@ -302,12 +302,12 @@ phone ongoing access.
 - **Appearance:** **Midnight** (dark navy, the default) or **Clear sky**
   (light).
 - **Notifications:** check they're on, and choose whether message text shows
-  in them. If **Lock-screen calls** appears here, turn it on so calls can ring
-  over the lock screen.
+  in them. If **Background** or **Lock-screen calls** appears here, Android
+  doesn't allow it yet. Tap **Allow**, so that calls ring while Skibo is closed
+  and over the lock screen.
 - **Ringtone:** Skibo's own or your phone's. Tap play to hear each.
 - **Message tone:** hear Skibo's, or tap **Choose another** to pick any sound
   from your phone.
-- **Background:** keep Skibo reachable when it's closed.
 - **Storage and backup:** what is saved on the phone, where backups go, how often, and over which network.
 - **Connections:**
   - **Network:** which contacts are connected right now, and in what way. Tap
@@ -332,8 +332,8 @@ Because there's no server to wake your phone up, Skibo runs quietly in the
 background. It doesn't show a notification while it does this.
 
 - During setup, Android asks whether Skibo may **always run in the background**.
-  If you said no, Skibo can only receive while it's open, and **You → Background**
-  shows "Needs permission". Turn the switch on to be asked again.
+  If you said no, messages and calls can stay away once Skibo is closed. Tap
+  **Allow** beside **You → Background** to be asked again.
 - **Xiaomi, Redmi and POCO phones (MIUI):** in the phone's Settings, also turn
   on **Autostart** for Skibo and set its battery saver to **No restrictions**.
 - **During a call,** Android requires a notification, so you'll see one until

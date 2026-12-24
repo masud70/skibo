@@ -272,8 +272,8 @@ class Native {
 
   Future<void> ringback(bool on) => _invoke('ringback', on);
 
-  /// Keeps Skibo running in the background (a foreground service).
-  Future<void> reachable(bool on) => _invoke('reachable', on);
+  /// From now on Skibo keeps running in the background, also after a restart.
+  Future<void> reachable() => _invoke('reachable', true);
 
   /// Holds the microphone (and camera) for a call outside the app, with an
   /// ongoing-call notification.

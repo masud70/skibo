@@ -11,7 +11,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.3.4';
+const kVersion = '1.3.5';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -248,6 +248,17 @@ class SettingsScreen extends StatelessWidget {
               action: 'Turn on',
               onAction: app.askNotifications,
             ),
+            // Skibo keeps running so calls ring while it is closed, with no
+            // notification for it: Android allows that once it may skip
+            // battery optimization.
+            if (p['battery'] == false)
+              _Check(
+                icon: Icons.wifi_tethering,
+                title: 'Background',
+                ok: false,
+                action: 'Allow',
+                onAction: app.askBackground,
+              ),
             if (p['fullScreen'] == false)
               _Check(
                 icon: Icons.phone_locked_outlined,
@@ -261,24 +272,6 @@ class SettingsScreen extends StatelessWidget {
               title: const Text('Message text'),
               value: app.prefs.previews,
               onChanged: app.setPreviews,
-            ),
-            // Skibo keeps running so calls ring while it is closed, with no
-            // notification for it: Android allows that once it may skip
-            // battery optimization.
-            SwitchListTile(
-              secondary: Icon(
-                Icons.wifi_tethering,
-                color: app.prefs.reachable && p['battery'] == false ? cs.error : null,
-              ),
-              title: const Text('Background'),
-              subtitle: app.prefs.reachable && p['battery'] == false
-                  ? Text('Needs permission', style: TextStyle(color: cs.error))
-                  : null,
-              value: app.prefs.reachable && p['battery'] != false,
-              onChanged: (on) async {
-                await app.setReachable(on);
-                if (on && p['battery'] == false) await app.askBackground();
-              },
             ),
             _Row(
               icon: Icons.ring_volume_outlined,

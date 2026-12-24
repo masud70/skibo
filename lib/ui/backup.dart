@@ -24,7 +24,13 @@ class BackupScreen extends StatefulWidget {
 }
 
 class _BackupScreenState extends State<BackupScreen> {
-  String? _busy;
+  /// What is going on, and in which row: a place, or one of these.
+  ({Object at, String what})? _busy;
+  static const _google = 'google', _add = 'add', _password = 'password', _all = 'all';
+
+  /// What the row [at] says while Skibo works on it. Null: nothing is going on
+  /// there.
+  String? _doing(Object at) => _busy?.at == at ? _busy!.what : null;
   int? _bytes;
 
   AppState get app => widget.app;
@@ -41,9 +47,9 @@ class _BackupScreenState extends State<BackupScreen> {
     });
   }
 
-  Future<void> _run(String what, Future<void> Function() job) async {
+  Future<void> _run(Object at, String what, Future<void> Function() job) async {
     if (_busy != null) return;
-    setState(() => _busy = what);
+    setState(() => _busy = (at: at, what: what));
     try {
       await job();
     } finally {
@@ -58,7 +64,7 @@ class _BackupScreenState extends State<BackupScreen> {
   Future<void> _changePassword() async {
     final pw = await askNewBackupPassword(context);
     if (pw == null || !mounted) return;
-    await _run('Getting ready…', () async {
+    await _run(_password, 'Getting ready…', () async {
       await app.setBackupPassword(pw);
       // The copies already made open with the old password: replace them.
       if (app.prefs.backupPlaces.isNotEmpty) await _backUp();
@@ -82,16 +88,16 @@ class _BackupScreenState extends State<BackupScreen> {
     if (!app.backupPasswordSet || !app.prefs.backupPlaces.any((p) => p.driveAccount == null)) {
       final pw = await askNewBackupPassword(context);
       if (pw == null || !mounted) return;
-      await _run('Getting ready…', () => app.setBackupPassword(pw));
+      await _run(_add, 'Getting ready…', () => app.setBackupPassword(pw));
       if (!mounted) return;
     }
-    await _run('Connecting…', () async {
+    await _run(_add, 'Connecting…', () async {
       final r = await app.addBackupPlace(existing: kind == 'existing');
       if (!mounted) return;
       if (r.onPhone) {
         _say('That’s on this phone, where your chats already are. Choose a place somewhere else.');
       } else if (r.place != null) {
-        setState(() => _busy = 'Syncing with ${r.place!.name}…');
+        setState(() => _busy = (at: r.place!, what: 'Syncing…'));
         await _backUp(only: r.place!.uri);
       }
     });
@@ -120,7 +126,7 @@ class _BackupScreenState extends State<BackupScreen> {
     await _askGoogle();
   }
 
-  Future<void> _askGoogle({bool renew = false}) => _run('Connecting to Google…', () async {
+  Future<void> _askGoogle({bool renew = false}) => _run(_google, 'Connecting to Google…', () async {
     try {
       final done = await app.changeGoogle((account, others) async {
         if (!mounted) return false;
@@ -151,7 +157,7 @@ class _BackupScreenState extends State<BackupScreen> {
       ),
     );
     if (!mounted || yes != true) return;
-    await _run('Deleting the backup…', () async {
+    await _run(_google, 'Deleting the backup…', () async {
       try {
         await app.deleteDriveBackup();
         if (mounted) _say('Google Drive backup deleted');
@@ -286,7 +292,8 @@ class _BackupScreenState extends State<BackupScreen> {
     builder: (context, _) {
       final cs = Theme.of(context).colorScheme;
       final p = app.prefs;
-      final busy = _busy ?? (app.backingUp ? 'Syncing…' : null);
+      final busy = _busy != null || app.backingUp;
+      String? syncing(BackupPlace place) => app.syncing.contains(place) ? 'Syncing…' : null;
       final drive = app.drivePlace;
       final files = [
         for (final place in p.backupPlaces)
@@ -309,37 +316,25 @@ class _BackupScreenState extends State<BackupScreen> {
                 style: TextStyle(color: cs.onSurfaceVariant),
               ),
             ),
-            if (busy != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
-                child: Row(
-                  children: [
-                    const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2.4)),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(busy, style: TextStyle(color: cs.onSurfaceVariant)),
-                    ),
-                  ],
-                ),
-              ),
             if (drive != null)
               _PlaceTile(
                 place: drive,
-                enabled: busy == null,
-                onBackUp: () => _run('Syncing with Google Drive…', () => _backUp(only: drive.uri)),
+                doing: _doing(_google) ?? _doing(drive) ?? syncing(drive),
+                enabled: !busy,
+                onBackUp: () => _run(drive, 'Syncing…', () => _backUp(only: drive.uri)),
                 onDelete: _deleteDrive,
                 onGoogle: _changeGoogle,
                 onAllow: () => _askGoogle(renew: true),
               )
             else
               ListTile(
-                leading: Icon(Icons.add_to_drive, color: cs.primary),
+                leading: _RowIcon(Icons.add_to_drive, color: cs.primary, doing: _doing(_google)),
                 title: Text(
                   'Connect your Google account',
                   style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
                 ),
                 subtitle: const Text('So your account and chats can come back on another phone.'),
-                onTap: busy != null ? null : _changeGoogle,
+                onTap: busy ? null : _changeGoogle,
               ),
             if (app.backupOn)
               Padding(
@@ -349,7 +344,7 @@ class _BackupScreenState extends State<BackupScreen> {
                   child: FilledButton.icon(
                     icon: const Icon(Icons.sync),
                     label: const Text('Sync now'),
-                    onPressed: busy != null ? null : () => _run('Syncing…', _backUp),
+                    onPressed: busy ? null : () => _run(_all, 'Syncing…', _backUp),
                   ),
                 ),
               ),
@@ -375,32 +370,33 @@ class _BackupScreenState extends State<BackupScreen> {
                 title: const Text('Back up attachments'),
                 subtitle: Text(_mediaOptions.firstWhere((e) => e.$1 == p.mediaBackup).$2),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: busy == null ? _media : null,
+                onTap: busy ? null : _media,
               ),
             ],
             const _Header('Other copies'),
             for (final place in files)
               _PlaceTile(
                 place: place,
-                enabled: busy == null,
-                onBackUp: () => _run('Syncing with ${place.name}…', () => _backUp(only: place.uri)),
+                doing: _doing(place) ?? syncing(place),
+                enabled: !busy,
+                onBackUp: () => _run(place, 'Syncing…', () => _backUp(only: place.uri)),
                 onRemove: () => _remove(place),
               ),
             ListTile(
-              leading: Icon(Icons.add, color: cs.primary),
+              leading: _RowIcon(Icons.add, color: cs.primary, doing: _doing(_add)),
               title: Text(
                 files.isEmpty ? 'Add a backup file' : 'Add another file',
                 style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
               ),
               subtitle: files.isEmpty ? const Text('In another app or on a memory card, with a password.') : null,
-              onTap: busy != null ? null : _addPlace,
+              onTap: busy ? null : _addPlace,
             ),
             if (files.isNotEmpty)
               ListTile(
-                leading: const Icon(Icons.key_outlined),
+                leading: _RowIcon(Icons.key_outlined, doing: _doing(_password)),
                 title: const Text('Password'),
                 trailing: const _Value('Change'),
-                onTap: busy != null ? null : _changePassword,
+                onTap: busy ? null : _changePassword,
               ),
             const SizedBox(height: 16),
             const _Facts(),
@@ -481,14 +477,38 @@ class _Header extends StatelessWidget {
   );
 }
 
+/// The icon of a row. While Skibo works on that row ([doing]), a spinner takes
+/// its place, so nothing on the page moves.
+class _RowIcon extends StatelessWidget {
+  final IconData icon;
+  final Color? color;
+  final String? doing;
+  const _RowIcon(this.icon, {this.color, this.doing});
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: 24,
+    child: doing == null
+        ? Icon(icon, color: color)
+        : Padding(
+            padding: const EdgeInsets.all(2),
+            child: CircularProgressIndicator(strokeWidth: 2.4, semanticsLabel: doing),
+          ),
+  );
+}
+
 /// A connected place: when it was last backed up to, or what went wrong.
 class _PlaceTile extends StatelessWidget {
   final BackupPlace place;
+
+  /// What Skibo is doing there now.
+  final String? doing;
   final bool enabled;
   final VoidCallback onBackUp;
   final VoidCallback? onRemove, onDelete, onGoogle, onAllow;
   const _PlaceTile({
     required this.place,
+    required this.doing,
     required this.enabled,
     required this.onBackUp,
     this.onRemove,
@@ -502,19 +522,32 @@ class _PlaceTile extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final problem = place.error.isNotEmpty;
     return ListTile(
-      leading: Icon(problem ? Icons.sync_problem : placeIcon(place), color: problem ? cs.error : cs.primary),
+      leading: _RowIcon(
+        problem ? Icons.sync_problem : placeIcon(place),
+        color: problem ? cs.error : cs.primary,
+        doing: doing,
+      ),
       title: Text(place.title),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (place.driveAccount != null) Text(place.driveAccount!, maxLines: 1, overflow: TextOverflow.ellipsis),
-          Text(
-            problem
-                ? _BackupScreenState._problem(place.error)
-                : place.last == 0
-                ? 'No backup yet'
-                : 'Last sync ${whenText(place.last)}',
-            style: TextStyle(color: problem ? cs.error : null),
+          // The row stays as tall as it was, whatever it says meanwhile.
+          Stack(
+            children: [
+              Visibility.maintain(
+                visible: doing == null,
+                child: Text(
+                  problem
+                      ? _BackupScreenState._problem(place.error)
+                      : place.last == 0
+                      ? 'No backup yet'
+                      : 'Last sync ${whenText(place.last)}',
+                  style: TextStyle(color: problem ? cs.error : null),
+                ),
+              ),
+              if (doing != null) Text(doing!),
+            ],
           ),
         ],
       ),

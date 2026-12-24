@@ -12,6 +12,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart'
     show
         BottomSheet,
+        CircularProgressIndicator,
         Icon,
         IconButton,
         Icons,
@@ -23,8 +24,8 @@ import 'package:material_ui/material_ui.dart'
         Slider,
         SnackBar,
         SwitchListTile,
-        Theme,
-        TextField;
+        TextField,
+        Theme;
 import 'package:skibo/app_state.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/drive_backup.dart';
@@ -132,6 +133,9 @@ class _Google {
   final files = <String, List<(Map<String, Object?>, Uint8List)>>{};
   String picks = 'me@example.com';
   String? error;
+
+  /// Google takes its time: a backup is saved once this is complete.
+  Completer<void>? hold;
   int asked = 0, _n = 0;
 
   List<(Map<String, Object?>, Uint8List)> of(String account) => files[account] ??= [];
@@ -190,6 +194,7 @@ class _Hidden implements DriveBackup {
     Map<String, String> about = const {},
     Future<bool> Function()? canUpload,
   }) async {
+    await google.hold?.future;
     _files.removeWhere((f) => f.$1['id'] == before?.id);
     google.put(at!, DriveBackup.nameFor(identity), await encrypted.readAsBytes(), about, before?.id);
   }
@@ -708,6 +713,38 @@ void main() {
         return false;
       });
       expect(saved, isTrue);
+    });
+
+    testWidgets('Skibo always stays reachable: only a missing permission shows under You', (tester) async {
+      tester.view.physicalSize = const Size(1000, 2150);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      var battery = false;
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        if (c.method == 'requestBattery') return battery = true;
+        return c.method == 'status' ? {'notifications': true, 'battery': battery, 'fullScreen': true} : null;
+      });
+      // Someone who had switched it off in 1.3.4 or before.
+      app.prefs = Prefs.fromJson({'reachable': false, 'google': ''});
+      await tester.runAsync(() async {
+        await app.createIdentity('Me');
+        await app.refreshPermissions();
+      });
+      expect(named('reachable').single.arguments, isTrue);
+      await tester.pumpWidget(MaterialApp(home: SettingsScreen(app: app)));
+      final row = find.widgetWithText(ListTile, 'Background');
+      await tester.scrollUntilVisible(row, 200, scrollable: find.byType(Scrollable).last);
+      expect(find.widgetWithText(SwitchListTile, 'Background'), findsNothing);
+      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.descendant(of: row, matching: find.text('Allow')));
+        await settle(50);
+      });
+      await tester.pumpAndSettle();
+      expect(named('requestBattery'), hasLength(1));
+      expect(row, findsNothing);
     });
 
     test('a new account is not asked again once it is set up', () async {
@@ -2242,7 +2279,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.4');
+      expect(kVersion, '1.3.5');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -3262,6 +3299,46 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Continue with Google'), findsOneWidget);
       expect(Prefs.fromJson(app.prefs.toJson()).askedPermissions, isTrue);
+    });
+
+    testWidgets('during a sync, a spinner takes the place of the icon and nothing moves', (tester) async {
+      tester.view.physicalSize = const Size(1000, 2150);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(() async {
+        app.prefs.google = mine;
+        await app.createIdentity('Masud');
+        await started();
+      });
+      await tester.pumpWidget(MaterialApp(home: BackupScreen(app: app)));
+      await tester.runAsync(() => settle(50));
+      await tester.pumpAndSettle();
+      final row = find.widgetWithText(ListTile, 'Google Drive'), button = find.text('Sync now');
+      Finder inRow(Finder f) => find.descendant(of: row, matching: f);
+      final spinner = find.byType(CircularProgressIndicator);
+      final before = (tester.getRect(row), tester.getRect(button));
+      expect(spinner, findsNothing);
+
+      google.hold = Completer();
+      await tester.runAsync(() async {
+        await tester.tap(button);
+        await settle(100);
+      });
+      await tester.pump();
+      expect(app.syncing, [app.drivePlace]);
+      expect(spinner, findsOneWidget);
+      expect(inRow(spinner), findsOneWidget);
+      expect(inRow(find.text('Syncing…')), findsOneWidget);
+      expect(inRow(find.byIcon(Icons.add_to_drive)), findsNothing);
+      expect((tester.getRect(row), tester.getRect(button)), before);
+
+      google.hold!.complete();
+      await until(tester, () => !app.backingUp);
+      await tester.pumpAndSettle();
+      expect(spinner, findsNothing);
+      expect(inRow(find.byIcon(Icons.add_to_drive)), findsOneWidget);
+      expect(inRow(find.textContaining('Last sync today')), findsOneWidget);
+      expect(find.text('Syncing…'), findsNothing);
     });
 
     testWidgets('no longer allowed by Google: the chats page says so', (tester) async {
