@@ -210,6 +210,10 @@ class GoogleDrive implements LinkDrive {
 
   Future<String>? _folder;
 
+  /// A new account must resolve its own folder. Existing contents stay
+  /// intact until the user explicitly turns off their connected mailbox.
+  void forgetFolder() => _folder = null;
+
   /// Only I can see this mark, and only my own files carry it.
   late final _mark = b64(Crypto.sha256(utf8.encode('skibo drive $owner')).sublist(0, 12));
 
@@ -220,7 +224,10 @@ class GoogleDrive implements LinkDrive {
     });
     final files = found?['files'];
     if (status != 200 || files is! List) throw DriveException(DriveTrouble.unreachable, 'no list ($status)');
-    return [for (final f in files) if (f is Map && f['id'] is String) f['id'] as String];
+    return [
+      for (final f in files)
+        if (f is Map && f['id'] is String) f['id'] as String,
+    ];
   }
 
   Future<String> _findFolder() async {
@@ -283,7 +290,10 @@ class GoogleDrive implements LinkDrive {
       final r = await _send(
         method,
         url,
-        headers: {'authorization': 'Bearer $t', 'content-type': ?(json == null ? type : 'application/json; charset=UTF-8')},
+        headers: {
+          'authorization': 'Bearer $t',
+          'content-type': ?(json == null ? type : 'application/json; charset=UTF-8'),
+        },
         body: json == null ? body : utf8.encode(jsonEncode(json)),
       );
       final answer = _json(r.body);

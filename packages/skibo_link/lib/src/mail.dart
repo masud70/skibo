@@ -97,7 +97,25 @@ class Mail {
 
   /// Puts a page in my Google Drive. False if that is off, or they do not
   /// know my file there yet.
-  Future<bool> Function(String to, Uint8List page)? toDrive;
+  Future<bool> Function(String to, Uint8List page, Set<String> ids)? toDrive;
+  void Function(String to)? driveChanged;
+
+  bool pending(String to, String id) => _boxes[to]?.out.containsKey(id) ?? false;
+
+  /// Rebuild a page after partial delivery. A receipt-only page has a
+  /// separate lifetime so a peer that cannot connect can still see its ACK.
+  Future<(Uint8List, Set<String>)> drivePage(String to, {Set<String>? only}) async {
+    final b = _boxes[to];
+    if (b == null || b.out.isEmpty) return (Uint8List(0), <String>{});
+    final me = host.identity.ed, proof = b.trusted ? null : b64(await pairs.proof);
+    final (text, items) = _page(b, maxBlob, proof, only: only);
+    if (items.isEmpty) return (Uint8List(0), <String>{});
+    final blob = concat([
+      b.pair.mark(Pairs.page, Pairs.day(), me),
+      await Crypto.seal(b.pair.pageKey, text, ad: _ad('page', me)),
+    ]);
+    return (blob, {for (final item in items) item.id});
+  }
 
   /// Adds a line to their note: mail for you.
   Future<bool> Function(String to)? ring;
@@ -140,13 +158,19 @@ class Mail {
     if (b.open) _later(to, b, item.quiet ? 2 : 0.3);
   }
 
-  void remove(String to, String id) => _boxes[to]?.out.remove(id);
+  void remove(String to, String id) {
+    _boxes[to]?.out.remove(id);
+    driveChanged?.call(to);
+  }
 
   void forget(String id) => _boxes.remove(id)?.soon?.cancel();
 
   /// Messages wait for this contact (not only quiet things).
   bool waiting(String to) => _boxes[to]?.waiting ?? false;
-  Iterable<String> get waitingFor => [for (final e in _boxes.entries) if (e.value.waiting) e.key];
+  Iterable<String> get waitingFor => [
+    for (final e in _boxes.entries)
+      if (e.value.waiting) e.key,
+  ];
 
   /// Mail went another way lately and more may come.
   bool talking(String id) => t.within(_boxes[id]?.talked, 300);
@@ -176,6 +200,7 @@ class Mail {
     b!.trusted = true;
     if (!b.waiting) b.since = null;
     onDelivered?.call(to, i);
+    driveChanged?.call(to);
   }
 
   /// A link is up: everything goes over it. What was left elsewhere may
@@ -239,13 +264,14 @@ class Mail {
   static const _small = 688 - 8, _large = 955 - 8, _maxNotes = 8;
 
   /// As much as fits, the oldest first.
-  (Uint8List, List<MailItem>) _page(_Box b, int limit, String? proof) {
+  (Uint8List, List<MailItem>) _page(_Box b, int limit, String? proof, {Set<String>? only}) {
     final now = DateTime.now();
     b.acks.removeWhere((_, at) => now.difference(at) > const Duration(hours: 24));
     final acks = b.acks.keys.toList().reversed.take(40).toList();
     final items = <MailItem>[], packed = <List<Object>>[];
     var size = 20 + acks.length * 14 + (proof == null ? 0 : 70);
     for (final i in b.out.values) {
+      if (only != null && !only.contains(i.id)) continue;
       final one = [i.id, i.kind, i.body];
       final n = pack(one).length;
       if (size + n > limit) {
@@ -315,7 +341,10 @@ class Mail {
           _sent(to, i);
         }
         b.left = DateTime.now();
-        final fresh = [for (final i in some) if (!i.quiet && b.rungFor.add(i.id)) i];
+        final fresh = [
+          for (final i in some)
+            if (!i.quiet && b.rungFor.add(i.id)) i,
+        ];
         // Members forget a line as they forget a page: renew both.
         if (fresh.isNotEmpty || (some.any((i) => !i.quiet) && !t.within(b.rang, 3000))) {
           b.rang = DateTime.now();
@@ -327,7 +356,7 @@ class Mail {
     // has been waiting for a while.
     final late = b.waiting && !t.within(b.since, 120);
     if (toDrive != null && !linked(to) && (book.works == false || late || b.drive)) {
-      if (await toDrive!(to, blob)) {
+      if (await toDrive!(to, blob, {for (final i in items) i.id})) {
         for (final i in items) {
           _sent(to, i);
         }
@@ -405,7 +434,10 @@ class Mail {
   }
 
   Future<(int, int, int, Uint8List)?> _newest(_Box b, Uint8List from, Spot s, List<BookReply> got) async {
-    final by = [for (final r in got) if (r.value != null && r.seq != null) r]..sort((a, b) => b.seq! - a.seq!);
+    final by = [
+      for (final r in got)
+        if (r.value != null && r.seq != null) r,
+    ]..sort((a, b) => b.seq! - a.seq!);
     for (final r in by) {
       final p = await _open(b, from, r);
       if (p == null) continue;
@@ -490,7 +522,9 @@ class Mail {
   /// A page that came by a contact's phone or from Drive.
   Future<bool> onBlob(Uint8List blob, {String? from}) async {
     if (blob.length < 8 + 40 || blob.length > maxBlob + 200 || _stopped) return false;
-    final pair = from == null ? pairs.who(Pairs.page, Uint8List.sublistView(blob, 0, 8), Pairs.day()) : pairs.ready(from);
+    final pair = from == null
+        ? pairs.who(Pairs.page, Uint8List.sublistView(blob, 0, 8), Pairs.day())
+        : pairs.ready(from);
     if (pair == null) return false;
     final b = await _box(pair.id);
     if (b == null) return false;

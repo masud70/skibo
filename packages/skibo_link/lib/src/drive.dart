@@ -29,15 +29,19 @@ class _File {
   /// They said that they know it.
   bool known;
   DateTime? written;
+  String? page;
+  Set<String> ids = {};
+  bool writing = false;
+  bool legacy = false;
   _File(this.id, {this.known = false});
 }
 
 /// Mail by Google Drive: at once on a network where the phone book does not
 /// work, and otherwise once something has been waiting for two minutes.
 ///
-/// Every contact gets a file of their own in my Drive. It holds the same
-/// sealed page that could lie in the phone book, so nobody but them can open
-/// it. They hear of the file while we are linked, and read it without signing
+/// Each contact has one stable address file pointing to a disposable
+/// encrypted page. Only the pointer is updated in place, so old message
+/// bodies do not accumulate as revisions of the shared address file. They hear of the file while we are linked, and read it without signing
 /// in. So they need no Google account to get my mail, only to answer the
 /// same way.
 class DriveBox {
@@ -58,6 +62,8 @@ class DriveBox {
   final _read = <String, DateTime>{};
   final _last = <String, String>{}; // what lay there
   final _making = <String>{};
+  final _obsolete = <String>{};
+  bool _deleting = false;
   final _missing = <String, int>{};
   DateTime? _round, _troubled;
   num _pause = 0;
@@ -65,6 +71,7 @@ class DriveBox {
 
   DriveBox({required this.host, required this.mail, required this.t}) {
     mail.toDrive = write;
+    mail.driveChanged = _changed;
   }
 
   void stop() => _stopped = true;
@@ -73,17 +80,32 @@ class DriveBox {
     final saved = await host.loadDoc('drive');
     if (saved is! Map) return;
     (saved['mine'] as Map? ?? const {}).forEach((id, f) {
-      if (f is List && f.length == 2 && f[0] is String) _mine['$id'] = _File(f[0] as String, known: f[1] == true);
+      if (f is! List || f.length < 2 || f[0] is! String) return;
+      final entry = _mine['$id'] = _File(f[0] as String, known: f[1] == true);
+      if (f.length >= 5) {
+        entry.page = f[2] as String?;
+        entry.ids = Set<String>.from(f[3] as List);
+        entry.written = DateTime.fromMillisecondsSinceEpoch(f[4] as int);
+      } else {
+        entry.legacy = true;
+      }
     });
+    if (_on) _obsolete.addAll((saved['obsolete'] as List? ?? []).whereType<String>());
     if (!_on) _mine.clear(); // turned off: those files are gone
     (saved['theirs'] as Map? ?? const {}).forEach((id, f) => f is String ? _theirs['$id'] = f : null);
   }
 
   Future<void> _save() => host.saveDoc('drive', {
     'mine': {
-      for (final e in _mine.entries) e.key: [e.value.id, e.value.known],
+      for (final e in _mine.entries)
+        e.key: [
+          e.value.id,
+          e.value.known,
+          if (!e.value.legacy) ...[e.value.page, e.value.ids.toList(), e.value.written?.millisecondsSinceEpoch ?? 0],
+        ],
     },
     'theirs': _theirs,
+    'obsolete': _obsolete.toList(),
   });
 
   /// [on]: my mail may lie in my Drive. Without it, contacts' files are
@@ -106,6 +128,7 @@ class DriveBox {
     // The app removes the files. Contacts who do not hear of it now notice
     // that there is nothing to read any more.
     _mine.clear();
+    _obsolete.clear();
     unawaited(_save());
   }
 
@@ -122,7 +145,11 @@ class DriveBox {
     _hot.remove(id);
     _read.remove(id);
     final f = _mine.remove(id), gone = host.peer(id) == null && _theirs.remove(id) != null;
-    if (f != null) unawaited(drive?.remove(f.id).catchError((_) {}) ?? Future.value());
+    if (f != null) {
+      _obsolete.add(f.id);
+      if (f.page != null) _obsolete.add(f.page!);
+      unawaited(_purge());
+    }
     if (f != null || gone) unawaited(_save());
   }
 
@@ -148,6 +175,7 @@ class DriveBox {
     final f = _mine[id];
     if (f != null) {
       send(id, {'k': 'drive', 'f': f.id});
+      _changed(id);
     } else if (drive != null && !_resting && _making.add(id)) {
       // Many links can come up at once: one file after another.
       _line = _line.then((_) => _make(id));
@@ -201,32 +229,100 @@ class DriveBox {
 
   static final _fits = RegExp(r'^[A-Za-z0-9_-]{10,80}$');
 
-  /// Puts a page in their file. False if it does not lie there now.
-  Future<bool> write(String to, Uint8List page) async {
+  static const _prefix = 'skibo-page/2/';
+
+  // Only delete IDs returned by create() on this account. A peer-supplied
+  // pointer can cause a public read, never a deletion.
+  Future<void> _purge() async {
+    final d = drive;
+    if (!_on || d == null || _deleting || _resting || _obsolete.isEmpty) return;
+    _deleting = true;
+    try {
+      for (final id in _obsolete.toList()) {
+        if (!_on || _stopped || drive != d) break;
+        await d.remove(id);
+        _obsolete.remove(id);
+        await _save();
+      }
+    } catch (_) {
+      _trouble('Drive: will retry mailbox cleanup');
+    } finally {
+      _deleting = false;
+    }
+  }
+
+  bool _stale(String to, _File f) =>
+      f.legacy ||
+      (f.page != null &&
+          (f.ids.isEmpty ? linked(to) || !t.within(f.written, 86400) : f.ids.any((id) => !mail.pending(to, id))));
+
+  void _changed(String to) {
+    final f = _mine[to];
+    if (f == null || !ready(to) || f.writing || _resting || !_stale(to, f)) return;
+    unawaited(_replace(to, f, refresh: true));
+  }
+
+  Future<bool> write(String to, Uint8List page, [Set<String> ids = const {}]) async {
     final d = drive, f = _mine[to];
     if (d == null || f == null || !ready(to) || _resting) return false;
-    // Several messages within seconds go in one page.
     if (f.written case final at? when t.within(at, 5)) {
       await Future<void>.delayed(t.s(5) - DateTime.now().difference(at));
       if (!ready(to) || _mine[to] != f || d != drive || linked(to)) return false;
     }
-    f.written = DateTime.now();
+    if (f.writing) return false;
+    return _replace(to, f, next: (page, ids));
+  }
+
+  Future<bool> _replace(String to, _File f, {bool refresh = false, (Uint8List, Set<String>)? next}) async {
+    final d = drive!;
+    bool active() => ready(to) && _mine[to] == f && d == drive;
+    f.writing = true;
+    String? made;
     try {
-      final updated = await d.update(f.id, page);
-      if (!ready(to) || _mine[to] != f || d != drive) return false;
-      if (updated) {
-        _pause = 0;
-        _hot[to] = DateTime.now();
-        log?.call('left mail for ${host.peer(to)?.name} in Drive');
-        return true;
+      final (page, ids) = refresh || next!.$2.any((id) => !mail.pending(to, id))
+          ? await mail.drivePage(to, only: refresh ? (f.legacy ? null : f.ids) : next!.$2)
+          : next;
+      if (!active()) return false;
+      if (page.isNotEmpty) {
+        made = await d.create('skibo-page-${newId(6)}', page);
+        if (!active()) return false;
       }
-      // Someone tidied up in Drive. A new file, once we are linked again.
-      _mine.remove(to);
+      final pointer = made == null ? Uint8List(0) : utf8b('$_prefix$made');
+      final updated = await d.update(f.id, pointer);
+      if (!active()) return false;
+      if (f.page != null) _obsolete.add(f.page!);
+      if (!updated) {
+        _mine.remove(to);
+        await _save();
+        return false;
+      }
+      f
+        ..written = DateTime.now()
+        ..legacy = false
+        ..page = made
+        ..ids = ids;
+      made = null;
+      _pause = 0;
       await _save();
-    } catch (e) {
-      _trouble('Drive: nothing written: $e');
+      _hot[to] = DateTime.now();
+      return page.isNotEmpty;
+    } catch (_) {
+      _trouble('Drive: will retry mailbox update');
+      return false;
+    } finally {
+      f.writing = false;
+      if (made != null) {
+        if (active()) {
+          _obsolete.add(made);
+          await _save();
+        } else {
+          await d.remove(made).catchError((_) {});
+        }
+      }
+      unawaited(_purge());
+      // A receipt can arrive while create/update is in flight.
+      _changed(to);
     }
-    return false;
   }
 
   /// Looks into contacts' files, a few at a time: the ones I wrote with
@@ -236,6 +332,10 @@ class DriveBox {
     if (d == null || _stopped) return;
     // Files that could not be made when the link came up.
     if (_on && !_resting) {
+      unawaited(_purge());
+      for (final id in _mine.keys.toList()) {
+        _changed(id);
+      }
       for (final p in host.peers) {
         if (!_mine.containsKey(p.id) && linked(p.id)) up(p.id);
       }
@@ -269,7 +369,7 @@ class DriveBox {
     if (d == null || f == null || !_trusted(id)) return false;
     _read[id] = DateTime.now();
     try {
-      final page = await d.read(f);
+      var page = await d.read(f);
       if (!_trusted(id) || _theirs[id] != f || d != drive) return false;
       if (page == null && (_missing[id] = (_missing[id] ?? 0) + 1) >= 5) {
         // They turned it off, or removed the file.
@@ -280,6 +380,12 @@ class DriveBox {
       if (page == null || _stopped) return false;
       _missing.remove(id);
       if (page.isEmpty) return false;
+      if (page.length <= _prefix.length + 80 && String.fromCharCodes(page).startsWith(_prefix)) {
+        final idOfPage = String.fromCharCodes(page).substring(_prefix.length);
+        if (!_fits.hasMatch(idOfPage)) return false;
+        page = await d.read(idOfPage);
+        if (page == null || !_trusted(id) || _theirs[id] != f || d != drive) return false;
+      }
       final name = b64(Crypto.sha256(page).sublist(0, 9));
       if (_last[id] == name) return false;
       if (!await mail.onBlob(page, from: id)) return false;

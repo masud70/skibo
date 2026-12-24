@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/services.dart';
 
@@ -127,6 +128,72 @@ class Native {
 
   Future<void> share(String text) => _invoke('share', text);
 
+  Future<Object?> pickMedia(String kind) => _ch.invokeMethod<Object>('pickMedia', kind);
+  Future<void> discardDraft(String handle) => _invoke('discardDraft', handle);
+  Future<bool> voiceAccess() async => await _invoke<bool>('voiceAccess') ?? false;
+  Future<bool> voiceStart() async => await _invoke<bool>('voiceStart') ?? false;
+  Future<Map?> voiceStop(bool keep) => _invoke<Map>('voiceStop', keep);
+  Future<bool> galleryAccess() async => await _invoke<bool>('galleryAccess') ?? false;
+  Future<Uint8List> galleryPhoto(String location) async =>
+      (await _ch.invokeMethod<Uint8List>('galleryPhoto', location))!;
+  Future<bool> galleryValid(String location, int size) async =>
+      await _invoke<bool>('galleryValid', {'location': location, 'size': size}) ?? false;
+
+  Stream<Uint8List> mediaReader({String? handle, String? location}) async* {
+    final id = (await _ch.invokeMethod<String>('mediaReader', {'handle': ?handle, 'location': ?location}))!;
+    try {
+      while (true) {
+        final bytes = await _ch.invokeMethod<Uint8List>('mediaRead', id);
+        if (bytes == null) return;
+        yield bytes;
+      }
+    } finally {
+      await _invoke('mediaClose', id);
+    }
+  }
+
+  Future<String?> _copy(String id, Stream<Uint8List> source) async {
+    var ok = false;
+    try {
+      final buffer = BytesBuilder(copy: false);
+      await for (final part in source) {
+        buffer.add(part);
+        if (buffer.length >= 256 * 1024) {
+          await _ch.invokeMethod<void>('mediaWrite', {'id': id, 'data': buffer.takeBytes()});
+        }
+      }
+      if (buffer.isNotEmpty) await _ch.invokeMethod<void>('mediaWrite', {'id': id, 'data': buffer.takeBytes()});
+      ok = true;
+    } finally {
+      if (!ok) await _invoke('mediaFinish', {'id': id, 'ok': false});
+    }
+    return _ch.invokeMethod<String>('mediaFinish', {'id': id, 'ok': true});
+  }
+
+  Future<String> publish(String kind, String mime, Stream<Uint8List> source) async {
+    final id = (await _ch.invokeMethod<String>('galleryStart', {'kind': kind, 'mime': mime}))!;
+    return (await _copy(id, source))!;
+  }
+
+  Future<bool> exportFile(String name, Stream<Uint8List> source) async {
+    final id = await _ch.invokeMethod<String>('exportFile', name);
+    if (id == null) return false;
+    await _copy(id, source);
+    return true;
+  }
+
+  Future<Map?> prepareMedia(int session, Uint8List? bytes, {required bool video, String? handle, String? location}) =>
+      _invoke<Map>('prepareMedia', {
+        'session': session,
+        'bytes': ?bytes,
+        'video': video,
+        'handle': ?handle,
+        'location': ?location,
+      });
+
+  Future<Map?> controlMedia(int session, String action, [int? position]) =>
+      _invoke<Map>('controlMedia', {'session': session, 'action': action, 'position': ?position});
+
   /// [photo]: the contact's profile photo, for the notification's avatar.
   Future<void> notifyMessage({
     required String cid,
@@ -236,15 +303,16 @@ class Native {
   Future<bool> openStore(String package) async => await _invoke<bool>('openStore', package) ?? false;
 
   /// Android's "open" screen, for restoring: the file chosen, or null.
-  Future<Uint8List?> backupOpen() => _invoke<Uint8List>('backupOpen');
+  Future<String?> backupOpen() => _invoke<String>('backupOpen');
+  Future<String> backupStage() async => (await _ch.invokeMethod<String>('backupStage'))!;
 
   /// Replaces the backup file. Null when written, else "gone" or "failed".
-  Future<String?> backupWrite(String uri, Uint8List data) async {
+  Future<String?> backupWrite(String uri, Uint8List? data, {String? path}) async {
     // Null is the platform's success reply. A missing or failed channel
     // must never count as a completed backup.
-    if (data.length > 256 * 1024 * 1024) return 'failed';
+    if (data != null && data.length > 256 * 1024 * 1024) return 'failed';
     try {
-      return await _ch.invokeMethod<String>('backupWrite', {'uri': uri, 'data': data});
+      return await _ch.invokeMethod<String>('backupWrite', {'uri': uri, 'data': ?data, 'path': ?path});
     } on MissingPluginException {
       return 'failed';
     } on PlatformException {
@@ -262,11 +330,11 @@ class Native {
   /// Google's permission to keep files in the user's own Drive: a token that
   /// lasts an hour, or why there is none. That is 'ask' (the user has to say
   /// yes first), 'cancelled', 'unregistered' (Google does not know this app),
-  /// 'missing' (no Google on this phone), 'offline' or 'failed'.
+  /// 'denied' (Drive scope unchecked), 'missing', 'offline' or 'failed'.
   ///
   /// [bad]: a token Google no longer takes. With [ask], the user is asked if
   /// need be, and chooses the account unless [account] says which.
-  Future<({String? token, String error, String code})> driveToken({
+  Future<({String? token, String error, String code, String package, String sha1})> driveToken({
     String? account,
     String? bad,
     bool ask = false,
@@ -276,6 +344,8 @@ class Native {
       token: r?['token'] as String?,
       error: r?['error'] as String? ?? (r == null ? 'missing' : ''),
       code: r?['code'] as String? ?? '',
+      package: r?['package'] as String? ?? '',
+      sha1: r?['sha1'] as String? ?? '',
     );
   }
 

@@ -52,6 +52,43 @@ void main() {
     expect(a.drive.writes, 1);
   });
 
+  test('partial receipts replace only the delivered page and retry cleanup after restart', () async {
+    final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());
+    w.friends([a, b]);
+    final box = DriveBox(host: a.host, mail: a.link.mail, t: const LinkTimes(.01))..use(a.drive, on: true);
+    box.linked = (_) => true;
+    box.send = (id, m) {
+      if (m['k'] == 'drive') box.onLink(id, {'k': 'drive-ok', 'f': m['f']});
+      return true;
+    };
+    box.up(b.id);
+    await until(() => box.ready(b.id));
+    box.linked = (_) => false;
+    await a.link.sendMessage(b.id, 'first', {'k': 'test'});
+    await a.link.sendMessage(b.id, 'second', {'k': 'test'});
+    final (page, ids) = await a.link.mail.drivePage(b.id);
+    expect(ids, {'first', 'second'});
+    expect(await box.write(b.id, page, ids), isTrue);
+    List saved() => (a.host.docs['drive'] as Map)['mine'][b.id] as List;
+    final first = saved()[2] as String;
+    await a.link.mail.onLink(b.id, {'k': 'ack', 'id': 'first'});
+    await until(() => !FakeDrive.files.containsKey(first));
+    expect(saved()[3], ['second']);
+    final remaining = saved()[2] as String;
+    expect(FakeDrive.files[remaining], isNotEmpty);
+    a.drive.down = true;
+    await a.link.mail.onLink(b.id, {'k': 'ack', 'id': 'second'});
+    await ms(20);
+    box.stop();
+    a.drive.down = false;
+    final retry = DriveBox(host: a.host, mail: a.link.mail, t: const LinkTimes(.01))..use(a.drive, on: true);
+    addTearDown(retry.stop);
+    await retry.start();
+    await retry.tick(foreground: true, wifi: true);
+    await until(() => !FakeDrive.files.containsKey(remaining));
+    expect(FakeDrive.files[saved()[0]], isEmpty);
+  });
+
   test('on a network where nothing else gets out, mail goes by Drive at once, and word of it comes back', () async {
     final a = await w.phone('Anna', Net.home()), b = await w.phone('Ben', Net.home());
     w.friends([a, b]);
@@ -66,10 +103,17 @@ void main() {
     await a.move(Net.blocked());
     final m = await a.send(b, 'the Wi-Fi here lets nothing through');
     await until(() => a.drive.writes > 0, what: 'the message to lie in Drive', ms: 3000);
+    final address = ((a.host.docs['drive'] as Map)['mine'][b.id] as List)[0] as String;
+    final pointer = String.fromCharCodes(FakeDrive.files[address]!);
+    expect(pointer, startsWith('skibo-page/2/'));
+    final body = pointer.split('/').last;
+    expect(FakeDrive.files[body], isNotEmpty);
     expect(a.sent, contains(m));
     expect(a.status(b).phase, isNot(LinkPhase.active));
     await until(() => b.got.any((g) => g.$2 == m), what: 'the message', ms: 13000);
     await until(() => a.delivered.contains(m), what: 'word that it arrived', ms: 5000);
+    await until(() => !FakeDrive.files.containsKey(body), what: 'temporary page deleted');
+    expect(FakeDrive.files[address], isEmpty, reason: 'the address remains usable for the next message');
     expect(a.status(b).phase, LinkPhase.messagesOnly);
     // An answer is quicker: both look more often now.
     final since = Stopwatch()..start();

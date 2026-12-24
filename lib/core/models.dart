@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:skibo_link/skibo_link.dart';
 
 import 'invite.dart';
+import 'media.dart';
+
+export 'media.dart' show Attachment, MediaKind, ReceiveRule, MediaBackup;
 
 export 'package:skibo_link/skibo_link.dart' show CallResult;
 
@@ -54,11 +57,20 @@ class Identity {
   Map<String, dynamic> toJson() => {
     'n': name, 'es': b64(edSeed), 'xs': b64(xSeed), 'e': b64(ed), //
     'x': b64(x), 'd': b64(doorbell), 't': token, 'da': bellAt,
-    if (oldBells.isNotEmpty) 'od': [for (final o in oldBells) [b64(o.secret), o.at, o.until]],
+    if (oldBells.isNotEmpty)
+      'od': [
+        for (final o in oldBells) [b64(o.secret), o.at, o.until],
+      ],
   };
 
   static Identity fromJson(Map j) => Identity(
-    j['n'], unb64(j['es']), unb64(j['xs']), unb64(j['e']), unb64(j['x']), unb64(j['d']), j['t'], //
+    j['n'],
+    unb64(j['es']),
+    unb64(j['xs']),
+    unb64(j['e']),
+    unb64(j['x']),
+    unb64(j['d']),
+    j['t'], //
     bellAt: j['da'] ?? 1,
     oldBells: [for (final o in j['od'] as List? ?? const []) OldBell(unb64(o[0]), o[1], o[2])],
   );
@@ -73,6 +85,9 @@ class Contact implements LinkPeer {
   String? lastText;
   int lastTs;
   int unread;
+
+  /// Only scan chat logs with a pending download when a link comes up.
+  bool waitingMedia;
 
   /// The invite token we used to add them, kept until they answer. While it is
   /// set, every ring to them carries it, so an invite still lands if their
@@ -121,6 +136,7 @@ class Contact implements LinkPeer {
     this.lastText,
     this.lastTs = 0,
     this.unread = 0,
+    this.waitingMedia = false,
     this.tok,
     this.tokAt = 0,
     this.askedAt = 0,
@@ -152,6 +168,7 @@ class Contact implements LinkPeer {
   Map<String, dynamic> toJson() => {
     'c': card.toJson(), 'a': addrs, 'ad': added, 'v': verified, //
     'lt': lastText, 'ls': lastTs, 'u': unread,
+    if (waitingMedia) 'wm': true,
     if (tok != null) ...{'tk': tok, 'ta': tokAt},
     if (askedAt > 0) 'aa': askedAt,
     'k': known, 'b': blocked, 'pv': photoV, 'pr': proven, 'mb': bellAt,
@@ -160,11 +177,23 @@ class Contact implements LinkPeer {
   };
 
   static Contact fromJson(Map j) => Contact(
-    PeerCard.fromJson(j['c']), List<String>.from(j['a'] ?? const []), //
-    added: j['ad'], verified: j['v'] ?? false, lastText: j['lt'],
-    lastTs: j['ls'] ?? 0, unread: j['u'] ?? 0, tok: j['tk'], tokAt: j['ta'] ?? 0, askedAt: j['aa'] ?? 0,
-    known: j['k'] ?? true, blocked: j['b'] ?? false, photoV: j['pv'] ?? '',
-    blockedAt: j['ba'] ?? 0, unblockedAt: j['ua'] ?? 0, epoch: j['ep'] ?? 0,
+    PeerCard.fromJson(j['c']),
+    List<String>.from(j['a'] ?? const []), //
+    added: j['ad'],
+    verified: j['v'] ?? false,
+    lastText: j['lt'],
+    lastTs: j['ls'] ?? 0,
+    unread: j['u'] ?? 0,
+    tok: j['tk'],
+    tokAt: j['ta'] ?? 0,
+    askedAt: j['aa'] ?? 0,
+    waitingMedia: j['wm'] == true,
+    known: j['k'] ?? true,
+    blocked: j['b'] ?? false,
+    photoV: j['pv'] ?? '',
+    blockedAt: j['ba'] ?? 0,
+    unblockedAt: j['ua'] ?? 0,
+    epoch: j['ep'] ?? 0,
     // From 1.0.1, which did not keep these two: whoever answered knew my
     // doorbell, and could open what was sealed to the keys in their card.
     proven: j['pr'] ?? j['tk'] == null,
@@ -179,10 +208,29 @@ class Msg {
   final bool out;
   final int ts;
   final String text;
-  final String kind; // text | call
+  final String kind; // text | media | call
+  final Attachment? media;
+  // Local fields only. Never send a receiver's approval or a phone's path.
+  String location;
+  bool approved;
+  double prepared = 0;
+  int permissionRevision;
+  bool awaitingPermission;
+  bool get canUnsend => out && media != null && (st == 'pending' || st == 'sent');
+  bool get complete => out ? st == 'delivered' || st == 'seen' : st == 'received' || st == 'opened';
+  String get preview {
+    if (st == 'cancelled') return 'Attachment unsent';
+    final label = media?.label;
+    return label == null
+        ? text
+        : text.isEmpty
+        ? label
+        : '$label · $text';
+  }
 
   /// Mine: pending (still on this phone), sent (on its way), delivered (their
-  /// phone has it), seen (they opened it). Theirs: received.
+  /// phone has it), seen (they opened it). Theirs: received. Media can
+  /// also be offered, waiting, failed, opened or unavailable after a restore.
   String st;
 
   /// Calls only: a video call, how it ended ([CallResult]) and for how long.
@@ -197,6 +245,11 @@ class Msg {
     this.text,
     this.kind,
     this.st, {
+    this.media,
+    this.location = '',
+    this.approved = false,
+    this.permissionRevision = 0,
+    this.awaitingPermission = false,
     this.video = false,
     this.result = CallResult.ok,
     this.secs = 0,
@@ -236,6 +289,11 @@ class Msg {
 
   Map<String, dynamic> toJson() => {
     'id': id, 'o': out, 'ts': ts, 'x': text, 'k': kind, 'st': st, //
+    if (media != null) 'media': media!.toJson(),
+    if (location.isNotEmpty) 'loc': location,
+    if (approved) 'allow': true,
+    if (permissionRevision > 0) 'revision': permissionRevision,
+    if (awaitingPermission) 'ask': true,
     if (kind == 'call') ...{'v': video, 'r': result, 'd': secs},
   };
 
@@ -247,8 +305,20 @@ class Msg {
       return Msg(j['id'], out, j['ts'], text, kind, j['st'], video: video, result: result, secs: secs);
     }
     return Msg(
-      j['id'], j['o'], j['ts'], text, kind, j['st'], //
-      video: j['v'] == true, result: j['r'] as String? ?? CallResult.ok, secs: j['d'] as int? ?? 0,
+      j['id'],
+      j['o'],
+      j['ts'],
+      text,
+      kind,
+      j['st'], //
+      permissionRevision: j['revision'] as int? ?? 0,
+      awaitingPermission: j['ask'] == true,
+      location: j['loc'] as String? ?? '',
+      approved: j['allow'] == true,
+      media: kind == 'media' ? Attachment.tryParse(j['media']) : null,
+      video: j['v'] == true,
+      result: j['r'] as String? ?? CallResult.ok,
+      secs: j['d'] as int? ?? 0,
     );
   }
 

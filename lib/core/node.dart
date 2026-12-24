@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show FileSystemException;
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:skibo_link/skibo_link.dart';
 
 import 'invite.dart';
+import 'media.dart';
 import 'models.dart';
 import 'ratchet.dart';
 import 'store.dart';
@@ -18,7 +20,17 @@ export 'models.dart';
 /// public directory and an optional Drive mailbox.
 class SkiboNode implements LinkHost {
   final Store store;
+  late final mediaFiles = MediaFiles(store.dir);
   final Vault vault;
+  ReceiveRule receiveRule = ReceiveRule.ask;
+  Future<String> Function(Attachment, Stream<Uint8List>)? publishGallery;
+  Future<bool> Function(String, int)? validGallery;
+  Stream<Uint8List> Function(String)? readGallery;
+  final _publishing = <Msg>{};
+  final _preparing = <String, List<Msg>>{};
+  List<Msg> preparing(String cid) => _preparing[cid] ?? const [];
+  final _withdrawn = <String, Set<String>>{};
+  bool mayReceive(Msg m) => m.st == 'waiting' && (m.approved || receiveRule.allows(m.media!.size));
 
   /// Links to my contacts' phones (packages/skibo_link).
   late final SkiboLink link;
@@ -178,7 +190,10 @@ class SkiboNode implements LinkHost {
   }
 
   Future<void> removeHome(String addr) async {
-    _homes = [for (final h in _homes) if (h != addr) h];
+    _homes = [
+      for (final h in _homes)
+        if (h != addr) h,
+    ];
     link.wire.removeHome(addr);
     await store.writeDoc('homes', _homes);
   }
@@ -228,11 +243,7 @@ class SkiboNode implements LinkHost {
   }
 
   /// JPEG, PNG or WebP, by their first bytes.
-  static bool isImage(Uint8List b) =>
-      b.length > 12 &&
-      ((b[0] == 0xFF && b[1] == 0xD8) ||
-          (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) ||
-          (b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 && b[8] == 0x57 && b[9] == 0x45));
+  static bool isImage(Uint8List b) => Attachment.isImage(b);
 
   // ---------------------------------------------------------------- strands
 
@@ -249,13 +260,14 @@ class SkiboNode implements LinkHost {
   }
 
   Future<void> _saveStrands() => store.writeDoc('strands', {
-        's': {for (final e in _strands.entries) e.key: [for (final s in e.value) s.toJson()]},
-        'v': {for (final e in _views.entries) e.key: e.value.toList()},
-        'seen': _seen.toList(),
-      });
+    's': {
+      for (final e in _strands.entries) e.key: [for (final s in e.value) s.toJson()],
+    },
+    'v': {for (final e in _views.entries) e.key: e.value.toList()},
+    'seen': _seen.toList(),
+  });
 
-  String _strandDoc(String owner, String id) =>
-      'st-${hex(Crypto.sha256(utf8b('$owner/$id')).sublist(0, 10))}';
+  String _strandDoc(String owner, String id) => 'st-${hex(Crypto.sha256(utf8b('$owner/$id')).sublist(0, 10))}';
 
   /// The live strands of a contact, or mine with ''. Oldest first.
   List<Strand> strandsOf(String owner) => [...?_strands[owner]?.where((s) => s.live)];
@@ -424,7 +436,8 @@ class SkiboNode implements LinkHost {
   /// the same Wi-Fi.
   static List<String> _merge(List<String> fresh, List<String> old) => {
     for (final a in fresh.take(12))
-      if (parseAddr(a) case (final ip, final port) when port > 0 && port < 65536 && !ip.isLoopback && Door.sendable(ip)) a,
+      if (parseAddr(a) case (final ip, final port) when port > 0 && port < 65536 && !ip.isLoopback && Door.sendable(ip))
+        a,
     ...old,
   }.take(12).toList();
 
@@ -512,6 +525,30 @@ class SkiboNode implements LinkHost {
         await _onNote(cid, m);
       case 'seen':
         await _onSeen(cid, m['ids']);
+      case 'media-permission' when m['id'] is String && m['rev'] is int && m['ask'] is bool:
+        await _inTurn(cid, () async {
+          final item = (await messages(cid)).where((x) => x.canUnsend && x.id == m['id']).firstOrNull;
+          final revision = m['rev'] as int;
+          if (item == null || revision <= item.permissionRevision) return;
+          item.permissionRevision = revision;
+          item.awaitingPermission = m['ask'] == true;
+          await store.append(_logName(cid), {'u': item.id, 'revision': revision, 'ask': item.awaitingPermission});
+          _emit('status', cid, item);
+        });
+      case 'media-cancel' when m['id'] is String:
+        final id = m['id'] as String;
+        if (!RegExp(r'^[A-Za-z0-9_-]{16}$').hasMatch(id)) return false;
+        await _inTurn(cid, () async {
+          final target = (await messages(cid)).where((x) => !x.out && x.id == id).firstOrNull;
+          if (target == null) {
+            // A cancellation can arrive by a faster path than the offer.
+            if ((_withdrawn[cid] ??= {}).add(id)) await store.append(_logName(cid), {'cancel': id});
+          } else if (target.media != null && !target.complete) {
+            await _cancel(c, target);
+          }
+        });
+      case 'media-ok' when m['id'] is String:
+        await _setStatus(cid, m['id'] as String, 'delivered', mediaOnly: true);
       case 'strand-seen' when m['id'] is String:
         await onStrandSeen(cid, m['id'] as String);
     }
@@ -549,8 +586,12 @@ class SkiboNode implements LinkHost {
     await _ring(cid, 'welcome', {'card': _card().toJson()}, id: 'welcome:${me!.bellAt}', quiet: quiet);
   }
 
-  Future<String> inviteLink() async =>
-      (await Invite.make(me!.edSeed, _card(await link.addresses()), me!.token, members: link.membersForInvite())).toLink();
+  Future<String> inviteLink() async => (await Invite.make(
+    me!.edSeed,
+    _card(await link.addresses()),
+    me!.token,
+    members: link.membersForInvite(),
+  )).toLink();
 
   /// Adds the person behind an invite link and rings them with my card.
   Future<Contact> addFromInvite(String text) async {
@@ -623,14 +664,19 @@ class SkiboNode implements LinkHost {
       _deleted.remove(_deleted.keys.first);
     }
     link.forget(cid);
+    for (final m in preparing(cid)) {
+      m.st = 'cancelled';
+    }
     // After whatever of theirs is just being read.
     await _inTurn(cid, () async {
       if (contacts.containsKey(cid)) return; // added again already
       _sessions.remove(cid);
       _outbox.remove(cid);
       _logs.remove(cid);
+      _withdrawn.remove(cid);
       photos.remove(cid);
       await store.deleteLog(_logName(cid));
+      await mediaFiles.deleteChat(cid);
       if (c.photoV.isNotEmpty) await store.deleteDoc(_photoDoc(cid));
       (await calls()).removeWhere((e) => e.$1 == cid);
       await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox(), _saveCalls()]);
@@ -674,6 +720,11 @@ class SkiboNode implements LinkHost {
     c.known = true;
     await _saveContacts();
     _emit('accepted', cid);
+    if (c.waitingMedia) {
+      for (final m in await messages(cid)) {
+        if (!m.out && m.st == 'offered') await _permission(c, m);
+      }
+    }
     if (c.unread == 0) await _tellSeen(c, _maxSeen);
     if (link.running) unawaited(link.contactsChanged(cid));
   }
@@ -710,7 +761,10 @@ class SkiboNode implements LinkHost {
     final me = this.me;
     if (me == null || me.oldBells.isEmpty || !link.running) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final behind = [for (final c in contacts.values) if (!c.blocked && c.bellAt < me.bellAt) c];
+    final behind = [
+      for (final c in contacts.values)
+        if (!c.blocked && c.bellAt < me.bellAt) c,
+    ];
     final keep = [
       for (final o in me.oldBells)
         if (now < o.until || (now < o.until + 23 * _day && behind.any((c) => c.bellAt <= o.at))) o,
@@ -738,8 +792,7 @@ class SkiboNode implements LinkHost {
     return r;
   }
 
-  Future<Ratchet> _session(String cid) async =>
-      _sessions[cid] ??= await _newSession(cid, contacts[cid]!.epoch);
+  Future<Ratchet> _session(String cid) async => _sessions[cid] ??= await _newSession(cid, contacts[cid]!.epoch);
 
   /// A session as it starts, in [epoch]: from our two identities alone, so
   /// both phones arrive at the same one.
@@ -748,8 +801,12 @@ class SkiboNode implements LinkHost {
     var sk = Ratchet.sharedSecret(await Crypto.dh(me!.xSeed, c.card.x), me!.ed, c.card.ed);
     if (epoch > 0) sk = Crypto.hkdf(sk, u64be(epoch), 'skibo/epoch/v1');
     return Ratchet.start(
-        initiator: compareBytes(me!.ed, c.card.ed) < 0,
-        sk: sk, myStaticSeed: me!.xSeed, myStaticPub: me!.x, theirStaticPub: c.card.x);
+      initiator: compareBytes(me!.ed, c.card.ed) < 0,
+      sk: sk,
+      myStaticSeed: me!.xSeed,
+      myStaticPub: me!.x,
+      theirStaticPub: c.card.x,
+    );
   }
 
   /// Encrypts [payload] for [cid] in our current session.
@@ -773,10 +830,15 @@ class SkiboNode implements LinkHost {
   Future<void> _sealAgain(String cid, {required bool sync, bool quiet = false}) async {
     final out = <Map<String, dynamic>>[];
     for (final m in await messages(cid)) {
-      if (!m.out || m.kind != 'text' || (m.st != 'pending' && m.st != 'sent')) continue;
-      out.add(await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': m.text}));
+      if (!m.out || (m.kind != 'text' && m.media == null) || (m.st != 'pending' && m.st != 'sent')) continue;
+      out.add(await _seal(cid, m.id, _payload(m)));
     }
-    if (out.isEmpty && sync) out.add({...await _seal(cid, newId(), {'k': 'sync'}), if (quiet) 'q': true});
+    if (out.isEmpty && sync) {
+      out.add({
+        ...await _seal(cid, newId(), {'k': 'sync'}),
+        if (quiet) 'q': true,
+      });
+    }
     for (final e in _outbox[cid] ?? const <Map<String, dynamic>>[]) {
       e['r'] is String ? out.add(e) : link.cancelMessage(cid, e['id'] as String);
     }
@@ -791,21 +853,231 @@ class SkiboNode implements LinkHost {
     await _requeue(cid, sync: true);
   }
 
-  Future<Msg> sendText(String cid, String text) async {
-    // Writing to someone who added me is choosing them.
-    if (contacts[cid]?.known == false) await accept(cid);
-    final m = Msg(newId(), true, DateTime.now().millisecondsSinceEpoch, text, 'text', 'pending');
-    await _addMsg(cid, m);
-    await _inTurn(cid, () async {
-      if (_outbox[cid]?.any((e) => e['id'] == m.id) ?? false) return; // by [_requeue]
-      final env = await _seal(cid, m.id, {'id': m.id, 'ts': m.ts, 'k': 'text', 'x': text});
+  Map<String, Object?> _payload(Msg m) => {
+    'id': m.id,
+    'ts': m.ts,
+    'k': m.kind,
+    if (m.media == null)
+      'x': m.text
+    else ...{
+      'a': m.media!.toJson(), 'caption': m.text,
+      // A 1.1 phone understands only the text field.
+      'x': '${m.media!.kind.label} · Update Skibo and ask for this attachment again.',
+    },
+  };
+
+  Future<Msg> sendText(String cid, String text) => _send(cid, text);
+
+  Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = ''}) {
+    if (caption.length > Attachment.maxCaption) throw const FormatException('Caption too long');
+    return _send(cid, caption.trim(), media: Attachment.create(kind, bytes), bytes: bytes);
+  }
+
+  Future<Msg> sendFile(String cid, Attachment media, Stream<Uint8List> input, {String caption = ''}) {
+    if (caption.length > Attachment.maxCaption) throw const FormatException('Caption too long');
+    return _send(cid, caption.trim(), media: media, input: input);
+  }
+
+  Future<Msg> _send(String cid, String text, {Attachment? media, Uint8List? bytes, Stream<Uint8List>? input}) async {
+    final c = contacts[cid];
+    if (c == null || c.blocked) throw StateError('Contact unavailable');
+    if (!c.known) await accept(cid);
+    // Preparing a big local file must never hold the contact's message lock.
+    final id = newId();
+    final m = Msg(
+      id,
+      true,
+      DateTime.now().millisecondsSinceEpoch,
+      text,
+      media == null ? 'text' : 'media',
+      media == null ? 'pending' : 'preparing',
+      media: media,
+      location: media == null ? '' : privateLocation(cid, id, true),
+    );
+    if (media != null) {
+      final queue = _preparing[cid] ??= [];
+      queue.add(m);
+      _emit('preparing', cid);
+      var read = 0;
+      try {
+        final source = (input ?? Stream.value(bytes!)).map((part) {
+          if (m.st == 'cancelled' || c.blocked || contacts[cid] != c) throw StateError('Cancelled');
+          read += part.length;
+          if (read / media.size - m.prepared >= .01) {
+            m.prepared = min(1.0, read / media.size);
+            _emit('preparing', cid);
+          }
+          return part;
+        });
+        await mediaFiles.saveStream(cid, id, media, source);
+      } catch (_) {
+        if (m.st == 'cancelled') return m;
+        rethrow;
+      } finally {
+        queue.remove(m);
+        if (queue.isEmpty) _preparing.remove(cid);
+        _emit('preparing', cid);
+      }
+    }
+    return _inTurn(cid, () async {
+      if (contacts[cid] != c || c.blocked || m.st == 'cancelled') {
+        if (media != null) await mediaFiles.remove(cid, id, true);
+        if (m.st == 'cancelled') return m;
+        throw StateError('Contact unavailable');
+      }
+      m.st = 'pending';
+      final env = await _seal(cid, m.id, _payload(m));
+      await _addMsg(cid, m);
       await _saveSessions();
       (_outbox[cid] ??= []).add(env);
       await _saveOutbox();
-      await _offer(cid, env);
+      if (contacts[cid]?.blocked == false) await _offer(cid, env);
+      return m;
     });
-    return m;
   }
+
+  String privateLocation(String cid, String id, bool out) {
+    final path = mediaFiles.sealedFile(cid, id, out).path;
+    return 'private:${path.substring(store.dir.path.length + 1)}';
+  }
+
+  bool inGallery(Msg m) => m.location.isNotEmpty && !m.location.startsWith('private:');
+
+  Future<bool> available(String cid, Msg m) async {
+    if (m.st == 'cancelled' || m.media == null) return false;
+    if (inGallery(m)) return await validGallery?.call(m.location, m.media!.size) ?? false;
+    final f = mediaFiles.sealedFile(cid, m.id, m.out);
+    try {
+      return await f.exists() && await f.length() == m.media!.sealedSize;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  Stream<Uint8List> mediaStream(String cid, Msg m) =>
+      inGallery(m) ? readGallery!(m.location) : mediaFiles.clearStream(cid, m.id, m.out, m.media!);
+
+  Future<Uint8List> mediaBytes(String cid, Msg m) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final part in mediaStream(cid, m)) {
+      bytes.add(part);
+    }
+    return bytes.takeBytes();
+  }
+
+  /// Publish only complete transfers. A failed write leaves the encrypted
+  /// original intact, so a storage error can be retried without a download.
+  Future<void> publish(String cid, Msg m) async {
+    final put = publishGallery;
+    if (put == null || !m.complete || !m.media!.kind.gallery || inGallery(m) || !_publishing.add(m)) return;
+    try {
+      final location = await put(m.media!, mediaStream(cid, m));
+      if (location.isEmpty || !contacts.containsKey(cid)) return;
+      await store.append(_logName(cid), {'u': m.id, 'loc': location});
+      m.location = location;
+      _emit('status', cid, m);
+      await mediaFiles.remove(cid, m.id, m.out);
+    } catch (_) {
+      log?.call('Could not save attachment to gallery');
+    } finally {
+      _publishing.remove(m);
+    }
+  }
+
+  Future<void> unsend(String cid, Msg m) => _inTurn(cid, () async {
+    final c = contacts[cid];
+    if (m.st == 'preparing' && preparing(cid).contains(m)) {
+      m.st = 'cancelled';
+      _emit('preparing', cid);
+      return;
+    }
+    if (c == null || !m.canUnsend || !(await messages(cid)).contains(m)) return;
+    _outbox[cid]?.removeWhere((e) => e['id'] == m.id);
+    link.cancelMessage(cid, m.id);
+    await _cancel(c, m);
+    await _ring(cid, 'media-cancel', {'id': m.id}, id: 'cancel:${m.id}');
+  });
+
+  Future<void> _cancel(Contact c, Msg m) async {
+    if (m.st == 'cancelled' || m.complete) return;
+    m.st = 'cancelled';
+    if (c.lastTs == m.ts) c.lastText = m.preview;
+    await _downloadState(c, m, 'cancelled');
+    await mediaFiles.remove(c.id, m.id, m.out);
+  }
+
+  /// Re-check unapproved transfers when the receiver's network changes.
+  /// A single explicit Allow applies to that file across reconnections.
+  Future<void> applyRule(ReceiveRule rule, {bool initial = false}) async {
+    if (!initial && receiveRule == rule) return;
+    receiveRule = rule;
+    for (final c in contacts.values.toList()) {
+      if (!c.waitingMedia && !initial) continue;
+      await _inTurn(c.id, () async {
+        if (contacts[c.id] != c) return;
+        for (final m in await messages(c.id)) {
+          if (m.out || m.media == null || m.approved || !{'waiting', 'offered'}.contains(m.st)) continue;
+          final next = receiveRule.allows(m.media!.size) ? 'waiting' : 'offered';
+          if (next != m.st) await _downloadState(c, m, next);
+        }
+      });
+    }
+  }
+
+  Future<void> requestMedia(String cid, Msg m) => _inTurn(cid, () async {
+    final c = contacts[cid];
+    if (c == null || !c.known || c.blocked || m.out || m.media == null || !{'offered', 'failed'}.contains(m.st)) return;
+    m.approved = true;
+    await _downloadState(c, m, 'waiting');
+    if (link.running && !link.links.isOnline(cid)) link.retry(cid);
+  });
+
+  // Changes of policy and manual approval may take different paths to the
+  // sender. Ignore older decisions that arrive after a more recent one.
+  Future<void> _permission(Contact c, Msg m) async {
+    if (!c.known || c.blocked) return;
+    final revision = ++m.permissionRevision;
+    await store.append(_logName(c.id), {'u': m.id, 'revision': revision});
+    await _ring(
+      c.id,
+      'media-permission',
+      {'id': m.id, 'rev': revision, 'ask': m.st == 'offered'},
+      id: 'permit:${m.id}:$revision',
+      quiet: true,
+    );
+  }
+
+  Future<void> _downloadState(Contact c, Msg m, String state) async {
+    await store.append(_logName(c.id), {
+      'u': m.id,
+      'st': state,
+      if (m.approved) 'allow': true,
+      if (m.location.isNotEmpty) 'loc': m.location,
+    });
+    m.st = state;
+    c.waitingMedia = (await messages(c.id)).any((x) => !x.out && (x.st == 'waiting' || x.st == 'offered'));
+    await _saveContacts();
+    _emit(state == 'received' ? 'media-ready' : 'status', c.id, m);
+    if (state == 'offered' || state == 'waiting') await _permission(c, m);
+  }
+
+  /// Only a fully authenticated, durably stored file earns a delivery receipt.
+  Future<void> finishMedia(String cid, Msg m, {bool failed = false}) => _inTurn(cid, () async {
+    final c = contacts[cid];
+    if (c == null || c.blocked || !c.known || m.out || m.media == null || !mayReceive(m)) return;
+    if (failed) return _downloadState(c, m, 'failed');
+    if (await mediaFiles.next(cid, m.id, m.media!) != m.media!.count) return;
+    m.location = privateLocation(cid, m.id, false);
+    await _downloadState(c, m, 'received');
+    await _ring(cid, 'media-ok', {'id': m.id}, id: 'media:${m.id}', quiet: true);
+    unawaited(publish(cid, m));
+  });
+
+  Future<void> appendMedia(String cid, Msg m, int index, Uint8List part) => _inTurn(cid, () async {
+    final c = contacts[cid];
+    if (c == null || c.blocked || !c.known || m.out || !mayReceive(m)) return;
+    await mediaFiles.append(cid, m.id, m.media!, index, part);
+  });
 
   /// Handles an envelope from a contact. Returns the id to acknowledge,
   /// or null if it could not be read.
@@ -841,9 +1113,30 @@ class SkiboNode implements LinkHost {
     if (p['k'] == 'sync') return id;
     final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
     if (_whileBlocked(c, ts)) return id;
+    if (contacts[cid] != c || c.blocked) return null;
+    final Msg message;
+    if (p['k'] == 'media') {
+      final a = Attachment.tryParse(p['a']), caption = p['caption'];
+      if (a == null ||
+          caption is! String ||
+          caption.length > Attachment.maxCaption ||
+          p['id'] != id ||
+          !RegExp(r'^[A-Za-z0-9_-]{16}$').hasMatch(id) ||
+          (await messages(cid)).any((m) => m.id == id)) {
+        return null;
+      }
+      if (_withdrawn[cid]?.contains(id) == true) return id;
+      final auto = receiveRule.allows(a.size);
+      c.waitingMedia = true;
+      message = Msg(id, false, ts, caption, 'media', auto ? 'waiting' : 'offered', media: a);
+    } else {
+      if (p['k'] != 'text' || p['x'] is! String) return null;
+      message = Msg(id, false, ts, p['x'] as String, 'text', 'received');
+    }
     // Count it before announcing it: listeners of 'message' read [Contact.unread].
     c.unread++;
-    await _addMsg(cid, Msg(id, false, ts, p['x'] as String? ?? '', p['k'] as String? ?? 'text', 'received'));
+    await _addMsg(cid, message);
+    if (message.st == 'offered') await _permission(c, message);
     return id;
   }
 
@@ -872,15 +1165,18 @@ class SkiboNode implements LinkHost {
 
   /// Messages on their way to this contact, sealed.
   List<Map<String, dynamic>> pending(String cid) => [
-    for (final e in _outbox[cid] ?? const <Map<String, dynamic>>[]) if (e['r'] is! String) e,
+    for (final e in _outbox[cid] ?? const <Map<String, dynamic>>[])
+      if (e['r'] is! String) e,
   ];
 
   Future<void> markRead(String cid) async {
     final c = contacts[cid];
-    if (c == null || c.unread == 0) return;
+    if (c == null) return;
     final n = c.unread;
-    c.unread = 0;
-    await _saveContacts();
+    if (n > 0) {
+      c.unread = 0;
+      await _saveContacts();
+    }
     await _tellSeen(c, n);
   }
 
@@ -894,12 +1190,23 @@ class SkiboNode implements LinkHost {
     for (var i = all.length - 1; i >= 0 && ids.length < min(n, _maxSeen); i--) {
       if (!all[i].out && all[i].kind == 'text') ids.add(all[i].id);
     }
+    // A file can finish after its caption has already been read.
+    final opened = <String>[];
+    for (final m in all.reversed) {
+      if (ids.length >= _maxSeen) break;
+      if (!m.out && m.media != null && m.st == 'received') {
+        ids.add(m.id);
+        opened.add(m.id);
+        m.st = 'opened';
+      }
+    }
     if (ids.isEmpty) return;
     // Together with what they have not heard of yet.
     for (final e in _withdraw(c.id, 'seen')) {
       ids.addAll(((e['b'] as Map)['ids'] as List).cast<String>());
     }
     await _ring(c.id, 'seen', {'ids': ids.take(_maxSeen).toList()}, quiet: true);
+    if (opened.isNotEmpty) await store.append(_logName(c.id), {'u': opened, 'st': 'opened'});
   }
 
   /// A contact read these messages of mine.
@@ -908,8 +1215,16 @@ class SkiboNode implements LinkHost {
     final left = ids.whereType<String>().toSet(), now = <String>[];
     for (final m in (await messages(cid)).reversed) {
       if (left.isEmpty) break;
-      if (!left.remove(m.id) || !m.out || m.kind != 'text' || !m.advances('seen')) continue;
+      if (!left.remove(m.id) ||
+          !m.out ||
+          m.st == 'unavailable' ||
+          m.st == 'cancelled' ||
+          (m.kind != 'text' && m.media == null) ||
+          !m.advances('seen')) {
+        continue;
+      }
       m.st = 'seen';
+      if (m.media != null) unawaited(publish(cid, m));
       now.add(m.id);
     }
     if (now.isEmpty) return;
@@ -928,11 +1243,22 @@ class SkiboNode implements LinkHost {
 
   /// Each side logs its own calls; nothing about a call is sent anywhere.
   /// [out]: this phone made the call.
-  Future<void> logCall(String cid,
-      {required bool out, required bool video, required String result, int secs = 0}) {
+  Future<void> logCall(String cid, {required bool out, required bool video, required String result, int secs = 0}) {
     final text = Msg.callText(out: out, video: video, result: result, secs: secs);
-    return _addMsg(cid, Msg(newId(), out, DateTime.now().millisecondsSinceEpoch, text, 'call',
-        out ? 'delivered' : 'received', video: video, result: result, secs: secs));
+    return _addMsg(
+      cid,
+      Msg(
+        newId(),
+        out,
+        DateTime.now().millisecondsSinceEpoch,
+        text,
+        'call',
+        out ? 'delivered' : 'received',
+        video: video,
+        result: result,
+        secs: secs,
+      ),
+    );
   }
 
   /// "I tried to call you", when the call itself could not get through. It
@@ -945,9 +1271,19 @@ class SkiboNode implements LinkHost {
     if (id is! String || at is! int || _whileBlocked(c, at)) return;
     if ((await messages(cid)).any((x) => x.id == id)) return; // it came twice
     c.unread++;
-    await _addMsg(cid, Msg(id, false, at,
-        Msg.callText(out: false, video: video, result: CallResult.missed), 'call', 'received',
-        video: video, result: CallResult.missed));
+    await _addMsg(
+      cid,
+      Msg(
+        id,
+        false,
+        at,
+        Msg.callText(out: false, video: video, result: CallResult.missed),
+        'call',
+        'received',
+        video: video,
+        result: CallResult.missed,
+      ),
+    );
   }
 
   static const _maxCalls = 500;
@@ -968,7 +1304,12 @@ class SkiboNode implements LinkHost {
 
   Future<void> _saveCalls() async {
     final all = await calls();
-    await store.writeDoc('calls', () => [for (final (cid, m) in all) [cid, m.toJson()]]);
+    await store.writeDoc(
+      'calls',
+      () => [
+        for (final (cid, m) in all) [cid, m.toJson()],
+      ],
+    );
   }
 
   // ----------------------------------------------------------------- backup
@@ -977,16 +1318,21 @@ class SkiboNode implements LinkHost {
   /// sealed again, strands only last a day, and the way to other phones is
   /// found anew.
   static bool _inBackup(String doc) =>
-      !const {'sessions', 'outbox', 'strands', 'net-link', 'net-helping'}.contains(doc) && !doc.startsWith('st-');
+      !const {'sessions', 'outbox', 'strands', 'net-link', 'net-helping', 'net-drive'}.contains(doc) &&
+      !doc.startsWith('st-');
 
-  /// What a backup keeps: who I am, contacts, messages, calls, photos and settings.
+  /// Always retain captions and local references. An optional media backup
+  /// adds the encrypted files outside this in-memory archive.
   Future<Map<String, dynamic>> exportArchive() async {
     final (docs, logs) = await store.names();
     return {
       'v': 1,
       'made': DateTime.now().millisecondsSinceEpoch,
       'identity': await vault.read('identity'),
-      'docs': {for (final d in docs) if (_inBackup(d)) d: await store.readDoc(d)},
+      'docs': {
+        for (final d in docs)
+          if (_inBackup(d)) d: await store.readDoc(d),
+      },
       'logs': {for (final l in logs) l: await store.readLog(l)},
     };
   }
@@ -994,7 +1340,7 @@ class SkiboNode implements LinkHost {
   /// Puts a backup on this phone (before it has an identity) and loads it.
   /// Every conversation starts over in a new session: contacts follow as soon
   /// as they hear from this phone, and what was not delivered goes again.
-  Future<void> importArchive(Map<String, dynamic> a) async {
+  Future<void> importArchive(Map<String, dynamic> a, {Set<(String, String)> restored = const {}}) async {
     final identity = a['identity'];
     if (a['v'] != 1 || identity is! String || a['docs'] is! Map || a['logs'] is! Map) {
       throw const FormatException('not a Skibo backup');
@@ -1011,6 +1357,7 @@ class SkiboNode implements LinkHost {
     _sessions.clear();
     _outbox.clear();
     _logs.clear();
+    _withdrawn.clear();
     _calls = null;
     photos.clear();
     await load();
@@ -1018,28 +1365,69 @@ class SkiboNode implements LinkHost {
     await _newBell();
     final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     for (final c in contacts.values) {
+      c.waitingMedia = false;
       c.epoch = epoch;
     }
-    await _saveContacts();
     for (final cid in contacts.keys.toList()) {
+      for (final m in await messages(cid)) {
+        if (m.media == null || m.st == 'cancelled') continue;
+        final local = inGallery(m) && await available(cid, m);
+        if (restored.contains((cid, m.id))) {
+          if (!local) {
+            m.location = privateLocation(cid, m.id, m.out);
+            await store.append(_logName(cid), {'u': m.id, 'loc': m.location});
+            if (m.complete) await publish(cid, m);
+          } else {
+            await mediaFiles.remove(cid, m.id, m.out);
+          }
+        } else if (!local) {
+          // A locations-only backup may still refer to an existing gallery
+          // item on this phone. Do not re-send missing or cancelled files.
+          if (!m.out && {'offered', 'waiting', 'failed'}.contains(m.st)) {
+            m.st = 'offered';
+            m.approved = false;
+            contacts[cid]!.waitingMedia = true;
+          } else {
+            m.st = inGallery(m) || m.out ? 'unavailable' : 'offered';
+          }
+          await store.append(_logName(cid), {'u': m.id, 'st': m.st, 'allow': false});
+        }
+      }
       await _sealAgain(cid, sync: true, quiet: true);
       _logs.remove(cid); // read again when it is opened
     }
-    await Future.wait([_saveSessions(), _saveOutbox()]);
+    await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox()]);
   }
 
   String _logName(String cid) => 'm-${hex(Crypto.sha256(utf8b(cid)).sublist(0, 8))}';
 
   Future<List<Msg>> messages(String cid) => _logs[cid] ??= _readMessages(cid);
 
-  Future<List<Msg>> _readMessages(String cid) async {
+  Future<List<Msg>> _readMessages(String cid) async =>
+      _decodeMessages(await store.readLog(_logName(cid)), cancelled: _withdrawn[cid] ??= {});
+
+  // Backups enumerate the immutable log snapshot, never a later live list.
+  List<Msg> archivedMessages(Map<String, dynamic> archive, String cid) =>
+      _decodeMessages((archive['logs'] as Map)[_logName(cid)] as List? ?? const []);
+
+  List<Msg> _decodeMessages(List records, {Set<String>? cancelled}) {
     final list = <Msg>[];
     final byId = <String, Msg>{};
-    for (final r in await store.readLog(_logName(cid))) {
+    for (final r in records) {
+      if (r['cancel'] is String) {
+        cancelled?.add(r['cancel'] as String);
+        continue;
+      }
       final u = r['u'];
       if (u != null) {
         for (final id in u is List ? u : [u]) {
-          byId[id]?.st = r['st'] as String;
+          final m = byId[id];
+          if (m == null) continue;
+          if (r['st'] is String) m.st = r['st'] as String;
+          if (r['revision'] is int) m.permissionRevision = r['revision'] as int;
+          if (r['ask'] is bool) m.awaitingPermission = r['ask'] == true;
+          if (r['loc'] is String) m.location = r['loc'] as String;
+          if (r['allow'] is bool) m.approved = r['allow'] == true;
         }
       } else {
         final m = Msg.fromJson(r);
@@ -1064,19 +1452,23 @@ class SkiboNode implements LinkHost {
     }
     final c = contacts[cid];
     if (c != null) {
-      c.lastText = m.text;
+      c.lastText = m.preview;
       c.lastTs = m.ts;
       await _saveContacts();
     }
     _emit('message', cid, m);
   }
 
-  Future<void> _setStatus(String cid, String id, String st) async {
-    final m = (await messages(cid)).where((m) => m.id == id).lastOrNull;
-    if (m == null || !m.advances(st)) return;
+  Future<void> _setStatus(String cid, String id, String st, {bool mediaOnly = false}) async {
+    final m = (await messages(cid)).where((m) => m.out && m.id == id).lastOrNull;
+    if (m == null || m.st == 'unavailable' || m.st == 'cancelled' || (mediaOnly && m.media == null)) return;
+    // Mail acknowledges the small description. The file gets its own receipt.
+    if (m.media != null && !mediaOnly && st == 'delivered') st = 'sent';
+    if (!m.advances(st)) return;
     m.st = st;
     await store.append(_logName(cid), {'u': id, 'st': st});
     _emit('status', cid, m);
+    if (m.media != null && m.complete) unawaited(publish(cid, m));
   }
 
   Future<void> _saveContacts() async {

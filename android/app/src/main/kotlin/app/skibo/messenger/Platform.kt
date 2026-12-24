@@ -29,6 +29,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.Inet6Address
 
 /**
@@ -49,6 +50,16 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     private var permissionReply: MethodChannel.Result? = null
     private var batteryReply: MethodChannel.Result? = null
     private val drive = Drive(context)
+    private val files = Attachments(context)
+    private var visible = false
+    private var pickedPhoto = false
+    private var voiceReply: MethodChannel.Result? = null
+    private var galleryReply: MethodChannel.Result? = null
+    private val backupCache = File(context.cacheDir, "skibo-backups").apply {
+        mkdirs()
+        listFiles()?.forEach { it.delete() }
+    }
+    private val media = ChatMedia(context, engine.renderer)
     /** A call brought Skibo over a locked screen. */
     private var overLock = false
     val notes = Notes(context)
@@ -68,6 +79,17 @@ class Platform(private val context: Context, engine: FlutterEngine) {
 
     fun attach(a: Activity) {
         activity = a
+    }
+
+    fun foreground(a: Activity) {
+        if (activity === a) visible = true
+    }
+
+    fun background(a: Activity) {
+        if (activity === a) {
+            visible = false
+            files.stopVoice(false)
+        }
     }
 
     fun detach(a: Activity) {
@@ -220,7 +242,74 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "status" -> result.success(status())
-            "jpeg" -> result.success(jpeg(call.argument<ByteArray>("png"), call.argument<Int>("quality") ?: 82))
+            "jpeg" -> {
+                val png = call.argument<ByteArray>("png")
+                val quality = call.argument<Int>("quality") ?: 82
+                Thread {
+                    val bytes = try { jpeg(png, quality) } catch (_: Exception) { null }
+                    main.post { result.success(bytes) }
+                }.start()
+            }
+            "pickMedia" -> {
+                if (documentReply != null) return result.success(null)
+                pickedPhoto = call.arguments == "photo"
+                pickDocument(REQUEST_MEDIA, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(when (call.arguments) {
+                        "photo" -> "image/*"
+                        "video" -> "video/*"
+                        "audio" -> "audio/*"
+                        else -> "*/*"
+                    }))
+            }
+            "exportFile" -> pickDocument(REQUEST_EXPORT, result, Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, call.arguments as String))
+            "discardDraft" -> {
+                files.discard(call.arguments as String)
+                result.success(null)
+            }
+            "galleryPhoto" -> files.photo(call.arguments as String, result)
+            "galleryValid" -> files.valid(args["location"] as String, (args["size"] as Number).toLong(), result)
+            "mediaReader" -> files.reader(args["handle"] as? String, args["location"] as? String, result)
+            "mediaRead" -> files.read(call.arguments as String, result)
+            "mediaClose" -> files.close(call.arguments as String, result)
+            "galleryStart" -> files.gallery(args["kind"] as String, args["mime"] as String, result)
+            "mediaWrite" -> files.write(args["id"] as String, args["data"] as ByteArray, result)
+            "mediaFinish" -> files.finish(args["id"] as String, args["ok"] == true, result)
+            "voiceAccess" -> {
+                val a = activity ?: return result.success(false)
+                if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    result.success(true)
+                } else {
+                    voiceReply?.success(false)
+                    voiceReply = result
+                    a.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), PERMISSION_VOICE)
+                }
+            }
+            "galleryAccess" -> {
+                val a = activity ?: return result.success(false)
+                if (Build.VERSION.SDK_INT >= 29 ||
+                    a.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+                    result.success(true)
+                } else {
+                    galleryReply?.success(false)
+                    galleryReply = result
+                    a.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), PERMISSION_GALLERY)
+                }
+            }
+            "voiceStart" -> result.success(visible && activity != null && files.startVoice())
+            "voiceStop" -> result.success(files.stopVoice(call.arguments == true))
+            "prepareMedia" -> {
+                val bytes = args["bytes"] as? ByteArray
+                val uri = if (bytes != null) null else try {
+                    files.source(args["handle"] as? String, args["location"] as? String)
+                } catch (_: Exception) { return result.success(null) }
+                media.prepare(args["session"] as Int, bytes, uri, args["video"] == true, result)
+            }
+            "controlMedia" -> result.success(media.control(args["session"] as Int, args["action"] as String,
+                args["position"] as? Int))
             "backupCreate" -> pickDocument(REQUEST_BACKUP_CREATE, result, Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/octet-stream")
@@ -258,7 +347,9 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             "backupOpen" -> pickDocument(REQUEST_BACKUP_OPEN, result, Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*"))
-            "backupWrite" -> backupWrite(Uri.parse(args["uri"] as String), args["data"] as ByteArray, result)
+            "backupStage" -> result.success(File.createTempFile("send-", ".skibo", backupCache).path)
+            "backupWrite" -> backupWrite(Uri.parse(args["uri"] as String), args["data"] as? ByteArray,
+                args["path"] as? String, result)
             "backupForget" -> {
                 forget(Uri.parse(call.arguments as String))
                 result.success(null)
@@ -313,6 +404,17 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     }
 
     fun onPermissionResult(code: Int, results: IntArray) {
+        val ok = results.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (code == PERMISSION_VOICE) {
+            voiceReply?.success(ok)
+            voiceReply = null
+            return
+        }
+        if (code == PERMISSION_GALLERY) {
+            galleryReply?.success(ok)
+            galleryReply = null
+            return
+        }
         if (code != PERMISSION_NOTIFICATIONS) return
         permissionReply?.success(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         permissionReply = null
@@ -365,6 +467,18 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 batteryReply?.success(pm.isIgnoringBatteryOptimizations(context.packageName))
                 batteryReply = null
             }
+            REQUEST_MEDIA -> {
+                val reply = documentReply.also { documentReply = null } ?: return
+                val uri = data?.data
+                if (!ok || uri == null) return reply.success(null)
+                files.chosen(uri, pickedPhoto, reply)
+            }
+            REQUEST_EXPORT -> {
+                val reply = documentReply.also { documentReply = null } ?: return
+                val uri = data?.data
+                if (!ok || uri == null) return reply.success(null)
+                files.export(uri, reply)
+            }
             REQUEST_BACKUP_CREATE -> {
                 val reply = documentReply.also { documentReply = null } ?: return
                 val uri = data?.data
@@ -382,22 +496,19 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 val uri = data?.data
                 if (!ok || uri == null) return reply.success(null)
                 Thread {
-                    val bytes = try {
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            val bytes = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                if (bytes.size() + n > MAX_BACKUP) return@use null
-                                bytes.write(buffer, 0, n)
+                    val path = runCatching {
+                        val target = File.createTempFile("restore-", ".skibo", backupCache)
+                        try {
+                            requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                                target.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
                             }
-                            bytes.toByteArray()
+                            target.path
+                        } catch (e: Exception) {
+                            target.delete()
+                            throw e
                         }
-                    } catch (_: Exception) {
-                        null
-                    }
-                    main.post { reply.success(bytes) }
+                    }.getOrNull()
+                    main.post { reply.success(path) }
                 }.start()
             }
         }
@@ -408,7 +519,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     /** Android's own "save to" or "open" screen: any app that keeps files can be chosen. */
     private fun pickDocument(code: Int, result: MethodChannel.Result, intent: Intent) {
         val a = activity ?: return result.success(null)
-        documentReply?.success(null)
+        if (documentReply != null) return result.success(null)
         documentReply = result
         try {
             @Suppress("DEPRECATION")
@@ -420,9 +531,9 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     }
 
     /** Replaces the backup file. Null when written, else why not: "gone" (no longer allowed, or deleted) or "failed". */
-    private fun backupWrite(uri: Uri, data: ByteArray, result: MethodChannel.Result) {
+    private fun backupWrite(uri: Uri, data: ByteArray?, path: String?, result: MethodChannel.Result) {
         Thread {
-            val error = writeDocument(uri, data)
+            val error = writeDocument(uri, data, path)
             main.post { result.success(error) }
         }.start()
     }
@@ -435,12 +546,17 @@ class Platform(private val context: Context, engine: FlutterEngine) {
      * the whole file. So each is tried in turn, and only when both fail does
      * Skibo look whether the file is still there, to tell "gone" from "failed".
      */
-    private fun writeDocument(uri: Uri, data: ByteArray): String? {
-        if (data.size > MAX_BACKUP) return "failed"
+    private fun writeDocument(uri: Uri, data: ByteArray?, path: String?): String? {
+        val file = path?.let { File(it) }
+        if (file == null && (data == null || data.size > MAX_BACKUP)) return "failed"
+        if (file != null && (file.canonicalFile.parentFile != backupCache.canonicalFile || !file.isFile)) return "failed"
         for (mode in arrayOf("wt", "w")) {
             try {
                 val out = context.contentResolver.openOutputStream(uri, mode) ?: continue
-                out.use { it.write(data) }
+                out.use { output ->
+                    if (file == null) output.write(requireNotNull(data))
+                    else file.inputStream().use { it.copyTo(output, 256 * 1024) }
+                }
                 return null
             } catch (e: SecurityException) {
                 Log.w(TAG, "Backup: no longer allowed to write (${e.javaClass.simpleName})")
@@ -676,6 +792,11 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         private const val REQUEST_BATTERY = 7302
         private const val REQUEST_BACKUP_CREATE = 7303
         private const val REQUEST_BACKUP_OPEN = 7304
+        // Drive.REQUEST owns 7305. Never route a picker result to OAuth.
+        private const val REQUEST_MEDIA = 7306
+        private const val PERMISSION_VOICE = 7307
+        private const val REQUEST_EXPORT = 7308
+        private const val PERMISSION_GALLERY = 7309
         private const val MAX_BACKUP = 256 * 1024 * 1024
         private const val TAG = "Skibo"
     }

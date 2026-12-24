@@ -1,6 +1,6 @@
 # skibo_link
 
-This Flutter package connects Skibo 1.1 contacts. It manages discovery, WebRTC data channels, voice and video calls, encrypted mail and reconnection. The application owns identities, trust decisions, conversation encryption, storage and the UI. Both endpoints need compatible protocol versions.
+This Flutter package connects compatible Skibo contacts. It manages discovery, WebRTC data channels, voice and video calls, encrypted mail and reconnection. The application owns identities, trust decisions, conversation encryption, storage and the UI. Both endpoints need compatible protocol versions.
 
 ## Use it
 
@@ -40,7 +40,7 @@ Start networking only after the user accepts the applicable terms. The first sta
 
 - Skibo uses one UDP socket for authenticated path checks, signaling, directory work and packets carried by the local WebRTC adapter. Its preferred port is 47801. LAN multicast uses 47777. WebRTC can also choose independent direct candidates.
 - The public BitTorrent DHT uses IPv4. Missing or stale cache entries trigger DNS bootstrap using documented [libtorrent bootstrap hosts](https://www.libtorrent.org/reference-Settings.html#dht-bootstrap-nodes). The module verifies [BEP 44](https://www.bittorrent.org/beps/bep_0044.html) mutable items and uses [BEP 43](https://www.bittorrent.org/beps/bep_0043.html) client mode. It can publish encrypted records without serving other users.
-- `helpContacts` defaults to false. Enabling it allows a helper to introduce accepted contacts and forward encrypted packets or hold encrypted pages under suitable Wi-Fi and power conditions. A helper can see that two contacts communicate.
+- `helpContacts` defaults to false in the library. Skibo enables it by default after terms acceptance. Enabling it allows a helper to introduce accepted contacts and forward encrypted packets or hold encrypted pages under suitable Wi-Fi and power conditions. A helper can see that two contacts communicate.
 - `useDrive(adapter, on: true)` enables the user’s own mailbox after authorization. A recipient with a read adapter can fetch an accepted contact’s shared file without signing in. Exchange file IDs over a live connection first. See [Drive setup](../../docs/google-drive.md).
 - A directory write does not prove delivery. No route is guaranteed. Without a live path calls are unavailable. Without a reachable mailbox, directory or helper, messages stay queued.
 

@@ -30,12 +30,12 @@
   <img src="site/assets/screens/backup.png" width="200" alt="Backup settings">
 </p>
 
-Skibo tries a direct connection between phones first. A mutual contact who
-opts in can help carry encrypted traffic. When a live link is unavailable,
+Skibo tries a direct connection between phones first. A mutual contact with forwarding
+enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone unless you back it up.
 
-**This source tree targets Skibo 1.1.** Both contacts need a compatible build.
+**This source tree targets Skibo 1.3.0.** Both contacts need a compatible build.
 The download button points to the latest published release, which may still be 1.0.x.
 
 <table>
@@ -98,6 +98,31 @@ whether to **Accept**. Replying to them accepts them too.
 
 <img src="site/assets/icons/chat.svg" width="28" align="left" alt="">
 
+Tap **＋** in the message field to select a photo, take a picture, or attach
+a video, audio recording or file. Tap the microphone to record a voice note.
+**Stop and review** puts it in the composer. Tap the preview to play it, **×**
+to discard it, or **Send** to share it with an optional caption.
+
+Use **1.3.0** on both phones. Skibo streams large files without an app size
+cap. You need enough free space for the transfer and the gallery copy.
+Sharing as a photo removes camera metadata and resizes the image to at most
+2048 pixels on its longer side. **Choose a file** sends the original bytes,
+including any embedded metadata.
+
+Set **You → Receive attachments** independently for Wi-Fi and cellular.
+The default on both networks is **Ask every time**. Each network can also
+allow all sizes, only files under 5 MB, or only files of 5 MB and above.
+Skibo asks for any size outside the chosen range. The threshold is 5,000,000
+bytes. Only accepted contacts are eligible for automatic downloads.
+
+An attachment notice can travel as encrypted mail. Its contents include
+the type, size, caption and key, and the display name for general files.
+File bytes travel directly between the two phones. When asked, tap
+**Allow** in the chat to approve that file across reconnects. The sender
+can **Unsend** before delivery, leaving the original source untouched.
+Other messages, attachments and calls can continue. The second tick
+confirms receipt of the complete file.
+
 Under each message you send, you can see how far it got:
 
 | Status | Looks like | Meaning |
@@ -154,25 +179,43 @@ haven't seen yet. Open your own strand to see who has seen it.
 
 <img src="site/assets/screens/backup.png" width="200" align="right" alt="Storage and backup: Google Drive and a memory card">
 
-**Everything is stored on your phone.** Each message, contact and setting is
-saved there, encrypted, the moment it's sent, received or changed. That's
-where Skibo keeps your chats; there's nothing to turn on.
+Messages, contacts, settings, file references, general files and partial
+transfers are encrypted in Skibo’s private storage. Tap a general file to
+export a copy to a location you choose. Completed photos, videos and audio
+appear in the **Skibo** folders under **Pictures**, **Movies** and **Music**
+on the phone’s primary storage. Gallery and music apps can access them.
+They can remain after deleting a chat or uninstalling Skibo. Check your
+gallery app’s cloud sync settings if you want these files to stay local.
 
-**A backup is a copy somewhere else,** for when you lose or change phones. It's
-off until you turn it on, and once you have a contact, Skibo asks you once
-whether you'd like one. Under **You → Storage and backup**:
+Chat bubbles check the saved media location, name and size. If a file has
+moved, been renamed, been trashed or been deleted, the bubble indicates
+that it is unavailable.
+
+**Backup is optional.** Encrypted backups always include chat history,
+captions and local file locations. If an original gallery entry is still
+available on restore, Skibo can reuse it. To restore attachments on a new
+phone, include them in the backup before moving.
+
+Skibo asks about backup after you add your first contact. You can also set
+it up under **You → Storage and backup**.
 
 1. **Set a backup password** and type it twice. You'll need it to restore, and
    nobody can reset it for you, so keep it somewhere safe.
 2. **Add a place.** Choose **Google Drive**, **another app** that keeps files
    (OneDrive, Dropbox and so on) or a **memory card**. On Android's "save to"
    screen, Google Drive and other apps are under **☰** at the top left. As
-   soon as a place is added, everything on your phone is backed up there.
+   soon as a place is added, Skibo saves a backup there.
    Add as many places as you like; each gets its own copy.
 3. **Choose how often:** daily (the default), weekly, monthly, or only when you
    tap **Back up now**.
 4. **Choose the network:** **Wi-Fi only** (the default) or **Wi-Fi or mobile
    data**. A memory card doesn't need either.
+5. After adding a place, choose **Back up attachments**. The choices are
+   **Off** (default), **Wi-Fi only**, and **Wi-Fi and cellular**. The schedule
+   still follows the overall network setting. A Wi-Fi-only media archive
+   waits for Wi-Fi before replacing a cloud copy. A local card works offline.
+   Skibo stages an encrypted copy before handing it to Android. Storage
+   providers control subsequent cloud sync.
 
 You can also **change the password** (every place gets a new backup sealed
 with it), **remove a place**, or **turn off backup**, which forgets the places
@@ -190,7 +233,7 @@ and the password. Backup files already made stay where they are.
 **Restoring on a new phone:** install Skibo, accept the terms, then tap
 **Restore a backup** on the first screen. Choose the backup file and enter your
 password. You're the same person to your contacts, with your chats, and
-anything that hadn't been delivered is sent again. Your password carries
+undelivered text messages are sent again. Your password carries
 over; add a place again to keep backing up.
 
 <br clear="right">
@@ -224,15 +267,15 @@ over; add a place again to keep backing up.
 - **Connections:**
   - **Network:** which contacts are connected right now, and in what way. Tap
     one to open the chat.
-  - **Help my contacts connect** is off by default. If you opt in, your phone
+  - **Help my contacts connect** starts on. When enabled, your phone
     may introduce two accepted contacts, hold sealed messages and forward
     encrypted traffic between them. It can help on Wi-Fi with at least 30%
     battery or while charging. It forwards one call at a time.
-  - **Google Drive mailbox** is also off by default. After enabling it, connect
-    to each contact once so their phone learns the file link. Anyone with
-    the link can download the encrypted file. The recipient can read it without
-    signing into Google. To use Drive in both directions, enable it on both
-    phones. See [mailbox setup and privacy](docs/google-drive.md).
+  - **Google Drive mailbox** starts on and requires **Connect Google Drive**
+    before it can write. Connect with each contact once after setup to exchange
+    mailbox addresses. The sender removes temporary encrypted message pages
+    after delivery is confirmed. Attachments always wait for a direct path.
+    See [mailbox setup and privacy](docs/google-drive.md).
 
 <br clear="right">
 

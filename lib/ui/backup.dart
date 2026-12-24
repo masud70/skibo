@@ -1,9 +1,11 @@
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../core/backup.dart';
+import '../core/media_backup.dart';
+import '../core/media.dart' show MediaBackup;
 
 /// Where chats are kept, and where copies of them go.
 ///
@@ -126,7 +128,9 @@ class _BackupScreenState extends State<BackupScreen> {
       for (final p in app.prefs.backupPlaces)
         if (only == null || p.uri == only) p,
     ];
-    if (ok) {
+    if (!ok && app.waitingForBackupWifi && places.any((p) => !p.card)) {
+      _say('Connect to Wi-Fi to back up with media.');
+    } else if (ok) {
       _say(places.length == 1 ? 'Backed up to ${places.single.name}' : 'Backed up to ${places.length} places');
     } else {
       final bad = places.where((p) => p.error.isNotEmpty).firstOrNull;
@@ -167,6 +171,17 @@ class _BackupScreenState extends State<BackupScreen> {
       (false, 'Wi-Fi or mobile data'),
     ]);
     if (pick != null) await app.setBackupWifiOnly(pick);
+  }
+
+  static const _mediaOptions = [
+    (MediaBackup.off, 'Off'),
+    (MediaBackup.wifi, 'Wi-Fi only'),
+    (MediaBackup.any, 'Wi-Fi and cellular'),
+  ];
+
+  Future<void> _media() async {
+    final pick = await _choose<MediaBackup>('Back up attachments', app.prefs.mediaBackup, _mediaOptions);
+    if (pick != null) await app.setMediaBackup(pick);
   }
 
   /// One of [options], as a sheet with the current [value] marked.
@@ -337,6 +352,14 @@ class _BackupScreenState extends State<BackupScreen> {
                 trailing: _Value(p.backupWifiOnly ? 'Wi-Fi only' : 'Wi-Fi or mobile data'),
                 onTap: _network,
               ),
+              if (app.backupOn)
+                ListTile(
+                  leading: const Icon(Icons.perm_media_outlined),
+                  title: const Text('Back up attachments'),
+                  subtitle: Text(_mediaOptions.firstWhere((e) => e.$1 == p.mediaBackup).$2),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: busy == null ? _media : null,
+                ),
               ListTile(
                 leading: const Icon(Icons.key_outlined),
                 title: const Text('Password'),
@@ -542,7 +565,7 @@ class _AddPlace extends StatelessWidget {
   }
 }
 
-/// Three short facts, so nobody wonders who can read a backup.
+/// What a backup includes and who can open it.
 class _Facts extends StatelessWidget {
   const _Facts();
 
@@ -556,6 +579,10 @@ class _Facts extends StatelessWidget {
     );
     return Column(
       children: [
+        fact(
+          Icons.perm_media_outlined,
+          'Captions and local file locations are always included. Attachment backup is optional. Wi-Fi only delays the whole cloud backup until Wi-Fi is available.',
+        ),
         fact(Icons.lock_outline, 'Backups are encrypted with your password'),
         fact(Icons.visibility_off_outlined, 'Nobody else can open them'),
         fact(Icons.swap_horiz, 'Each backup replaces the last one in its place'),
@@ -687,23 +714,31 @@ class _NewPasswordState extends State<_NewPassword> {
 /// Setting up a new phone from a backup file: pick it, then its password.
 /// True once restored.
 Future<bool> restoreFromBackup(BuildContext context, AppState app) async {
-  final file = await app.native.backupOpen();
-  if (file == null || !context.mounted) return false;
-  if (!isBackup(file)) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('That file isn’t a Skibo backup')));
+  final path = await app.native.backupOpen();
+  if (path == null) return false;
+  final stage = File(path);
+  try {
+    final file = await BackupSource.read(stage);
+    if (!context.mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _Unlock(app: app, file: file),
+        ) ==
+        true;
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('That file isn’t a Skibo backup')));
+    }
     return false;
+  } finally {
+    if (await stage.exists()) await stage.delete();
   }
-  return await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => _Unlock(app: app, file: file),
-      ) ==
-      true;
 }
 
 class _Unlock extends StatefulWidget {
   final AppState app;
-  final Uint8List file;
+  final BackupSource file;
   const _Unlock({required this.app, required this.file});
   @override
   State<_Unlock> createState() => _UnlockState();

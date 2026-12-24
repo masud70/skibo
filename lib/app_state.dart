@@ -12,13 +12,14 @@ import 'package:skibo_link/skibo_link.dart' show LinkNetwork;
 
 import 'core/backup.dart';
 import 'core/invite.dart';
+import 'core/media_backup.dart';
 import 'core/node.dart';
 import 'core/store.dart';
 import 'native.dart';
 import 'rtc/rtc.dart';
 
 /// Networking starts only after this revision has been accepted.
-const kTermsVersion = '2026-12-23.2';
+const kTermsVersion = '2026-12-24.1';
 
 /// Secrets (identity keys, storage key) live in Android Keystore-backed storage.
 class SecureVault implements Vault {
@@ -93,6 +94,8 @@ class Prefs {
   /// card needs no network).
   List<BackupPlace> backupPlaces;
   bool backupWifiOnly;
+  MediaBackup mediaBackup;
+  ReceiveRule wifiMedia, cellularMedia;
   int backupEvery;
   static const daily = 1, weekly = 7, monthly = 30, manual = 0;
 
@@ -128,8 +131,11 @@ class Prefs {
     this.backupWifiOnly = true,
     this.backupEvery = daily,
     this.backupAsked = false,
-    this.helpContacts = false,
-    this.mailbox = false,
+    this.wifiMedia = ReceiveRule.ask,
+    this.cellularMedia = ReceiveRule.ask,
+    this.mediaBackup = MediaBackup.off,
+    this.helpContacts = true,
+    this.mailbox = true,
     this.mailboxAccount = '',
     this.mailboxLeft = false,
   }) : backupPlaces = backupPlaces ?? [];
@@ -140,6 +146,7 @@ class Prefs {
     'banner': notificationBanner, //
     'msgFrom': messagesFrom, 'callFrom': callsFrom, 'theme': theme, //
     'terms': terms, 'askedBg': askedBackground, 'ring': ringtone, //
+    'wifiMedia': wifiMedia.name, 'cellularMedia': cellularMedia.name, 'mediaBackup': mediaBackup.name,
     'bkPlaces': [for (final p in backupPlaces) p.toJson()],
     'bkWifi': backupWifiOnly, 'bkEvery': backupEvery, 'bkAsked': backupAsked, //
     'help': helpContacts, 'box': mailbox, 'boxAcct': mailboxAccount, 'boxLeft': mailboxLeft, //
@@ -160,8 +167,11 @@ class Prefs {
           backupWifiOnly: j['bkWifi'] != false,
           backupEvery: const [daily, weekly, monthly, manual].contains(j['bkEvery']) ? j['bkEvery'] as int : daily,
           backupAsked: j['bkAsked'] == true,
-          helpContacts: j['help'] == true && j['terms'] == kTermsVersion,
-          mailbox: j['box'] == true,
+          wifiMedia: ReceiveRule.parse(j['wifiMedia']),
+          cellularMedia: ReceiveRule.parse(j['cellularMedia']),
+          mediaBackup: MediaBackup.values.where((v) => v.name == j['mediaBackup']).firstOrNull ?? MediaBackup.off,
+          helpContacts: j['help'] != false,
+          mailbox: j['box'] != false,
           mailboxAccount: j['boxAcct'] is String ? j['boxAcct'] as String : '',
           mailboxLeft: j['boxLeft'] == true,
         )
@@ -241,6 +251,9 @@ class AppState extends ChangeNotifier {
     final node = SkiboNode(Store(dir), SecureVault())..log = kReleaseMode ? null : (m) => debugPrint('skibo: $m');
     await node.load();
     final app = AppState._(node);
+    node.publishGallery = (a, source) => app.native.publish(a.kind.name, a.mime, source);
+    node.validGallery = app.native.galleryValid;
+    node.readGallery = (location) => app.native.mediaReader(location: location);
     app.prefs = Prefs.fromJson(await node.store.readDoc('settings'));
     app.backupPasswordSet = await app.hasBackupPassword();
     if (node.hasIdentity && app.prefs.terms == kTermsVersion) await app._startNetwork();
@@ -361,12 +374,15 @@ class AppState extends ChangeNotifier {
     await native.multicastLock();
     node.link.helpContacts = prefs.helpContacts;
     await refreshPhone();
+    await node.applyRule(currentRule, initial: true);
+    // Load persisted Drive IDs and outstanding receipt cleanup with the
+    // account already configured, before starting the link.
+    _startMailbox(GoogleDrive(owner: node.me!.id, token: mailboxToken, onTrouble: mailboxTold));
     try {
       await node.start();
     } catch (e) {
       error = 'Skibo could not open its network port: $e';
     }
-    _startMailbox(GoogleDrive(owner: node.me!.id, token: mailboxToken, onTrouble: mailboxTold));
     final r = rtc = Rtc(node);
     _wireRtc(r);
     r.start();
@@ -392,11 +408,14 @@ class AppState extends ChangeNotifier {
 
   /// It is being turned on or off.
   bool mailboxBusy = false;
+  String? mailboxSetupError;
+  ({String package, String sha1})? mailboxRegistration;
+  String? _connectingAccount;
 
   /// Contacts' files are read in any case: that needs no Google account.
   void _startMailbox(GoogleDrive drive) {
     _drive = drive;
-    node.link.useDrive(drive, on: prefs.mailbox);
+    node.link.useDrive(drive, on: prefs.mailbox && prefs.mailboxAccount.isNotEmpty);
     unawaited(tidyMailbox());
   }
 
@@ -408,7 +427,7 @@ class AppState extends ChangeNotifier {
   Future<String?> mailboxToken({String? bad}) async {
     final had = _token;
     if (had != null && bad != had && DateTime.now().difference(_tokenAt) < const Duration(minutes: 50)) return had;
-    final account = prefs.mailboxAccount;
+    final account = _connectingAccount ?? prefs.mailboxAccount;
     final r = await native.driveToken(account: account.isEmpty ? null : account, bad: bad);
     _token = r.token;
     _tokenAt = DateTime.now();
@@ -436,37 +455,59 @@ class AppState extends ChangeNotifier {
     final d = _drive;
     if (d == null || mailboxBusy) return '';
     mailboxBusy = true;
+    mailboxSetupError = null;
+    mailboxRegistration = null;
     notifyListeners();
     final again = prefs.mailbox && prefs.mailboxAccount.isNotEmpty;
+    var connected = false;
     try {
       final r = await native.driveToken(ask: true, account: again ? prefs.mailboxAccount : null);
-      if (r.token == null) return _whyNoMailbox(r.error, r.code);
+      if (r.token == null) {
+        if (r.error == 'cancelled') return '';
+        if (r.package.isNotEmpty) mailboxRegistration = (package: r.package, sha1: r.sha1);
+        return mailboxSetupError = _whyNoMailbox(r.error, r.code);
+      }
       _token = r.token;
       _tokenAt = DateTime.now();
-      if (!again) {
-        prefs.mailboxAccount = await d.account() ?? '';
-        await d.clear(); // what an earlier installation may have left
+      // Do not save an unverified account or delete its existing mail while
+      // the permission, write and independent link-read checks are pending.
+      if (!again) d.forgetFolder();
+      final account = again ? prefs.mailboxAccount : (await d.account())?.trim() ?? '';
+      if (account.isEmpty) {
+        return mailboxSetupError = 'Google didn’t return an account. Choose your Google account again.';
       }
+      _connectingAccount = account;
       await d.check();
       prefs
+        ..mailboxAccount = account
         ..mailbox = true
         ..mailboxLeft = false;
+      await _savePrefs();
+      connected = true;
       mailboxTrouble = null;
       node.link.useDrive(d, on: true);
       return null;
     } on DriveException catch (e) {
       node.log?.call('$e');
-      return _whyNoMailbox(e.why.name);
+      return mailboxSetupError = _whyNoMailbox(e.why.name);
     } finally {
+      _connectingAccount = null;
+      if (!connected && !again) {
+        _token = null;
+        d.forgetFolder();
+      }
       mailboxBusy = false;
       notifyListeners();
-      await _savePrefs();
     }
   }
 
   static String _whyNoMailbox(String why, [String code = '']) => switch (why) {
     'cancelled' => '',
-    'unregistered' || 'setup' => 'Google doesn’t know this app yet. Its maker has to register it with Google first.',
+    'unregistered' => 'Google doesn’t recognize this Android app. Check the Android OAuth client for this build.',
+    'setup' => 'The Google Drive API is unavailable. Check that it is enabled in the app’s Google Cloud project.',
+    'denied' => 'Allow access to Skibo’s files when Google asks, then try again.',
+    'failed' when code == '8' || code == '8/8' =>
+      'Google couldn’t authorize this app (code 8). Try again. If it continues, check the Android OAuth client.',
     'missing' => 'This needs Google Play services, which this phone doesn’t have.',
     'offline' || 'unreachable' => 'Google can’t be reached just now. Try again later.',
     'full' => 'This Google Drive is full.',
@@ -479,10 +520,18 @@ class AppState extends ChangeNotifier {
   /// Skibo's permission.
   Future<void> turnOffMailbox() async {
     if (mailboxBusy) return;
+    mailboxSetupError = null;
+    mailboxRegistration = null;
+    mailboxTrouble = null;
+    if (prefs.mailboxAccount.isEmpty && !prefs.mailboxLeft) {
+      prefs.mailbox = false;
+      node.link.useDrive(_drive, on: false);
+      notifyListeners();
+      return _savePrefs();
+    }
     prefs
       ..mailbox = false
       ..mailboxLeft = true;
-    mailboxTrouble = null;
     node.link.useDrive(_drive, on: false);
     mailboxBusy = true;
     notifyListeners();
@@ -530,6 +579,7 @@ class AppState extends ChangeNotifier {
   bool backupPasswordSet = false;
 
   /// Backups are on: a password, and at least one place.
+  bool get waitingForBackupWifi => prefs.mediaBackup == MediaBackup.wifi && !onWifi;
   bool get backupOn => backupPasswordSet && prefs.backupPlaces.isNotEmpty;
 
   /// A place could not be written the last time it was tried.
@@ -584,6 +634,25 @@ class AppState extends ChangeNotifier {
 
   Future<bool> hasBackupPassword() async => (await node.vault.read(_backupKeyName) ?? '').isNotEmpty;
 
+  ReceiveRule get currentRule => onWifi ? prefs.wifiMedia : prefs.cellularMedia;
+
+  Future<void> setReceiveRule({required bool wifi, required ReceiveRule rule}) async {
+    if (wifi) {
+      prefs.wifiMedia = rule;
+    } else {
+      prefs.cellularMedia = rule;
+    }
+    notifyListeners();
+    await node.applyRule(currentRule);
+    await _savePrefs();
+  }
+
+  Future<void> setMediaBackup(MediaBackup value) async {
+    prefs.mediaBackup = value;
+    notifyListeners();
+    await _savePrefs();
+  }
+
   Future<void> setBackupWifiOnly(bool on) async {
     prefs.backupWifiOnly = on;
     notifyListeners();
@@ -612,11 +681,29 @@ class AppState extends ChangeNotifier {
     backingUp = true;
     notifyListeners();
     var ok = true;
+    File? stage;
     try {
-      // Sealed once, the same file goes to each place.
-      final file = await sealBackup(await node.exportArchive(), BackupKey.fromJson(jsonDecode(kj) as Map));
-      for (final p in places) {
-        final error = await native.backupWrite(p.uri, file);
+      // Do not replace a Wi-Fi-only media archive with a smaller cellular
+      // copy. A local memory card consumes no network data.
+      final policy = prefs.mediaBackup;
+      final wifiOnly = policy == MediaBackup.wifi;
+      final eligible = places.where((p) => p.card || !wifiOnly || onWifi).toList();
+      if (eligible.isEmpty) return false;
+      if (eligible.length != places.length) ok = false;
+      final key = BackupKey.fromJson(jsonDecode(kj) as Map);
+      Uint8List? file;
+      if (policy == MediaBackup.off) {
+        file = await sealBackup(await node.exportArchive(), key);
+      } else {
+        stage = File(await native.backupStage());
+        await writeMediaBackup(node, key, stage);
+      }
+      for (final p in eligible) {
+        if (!p.card && wifiOnly && !(await native.phoneState()).wifi) {
+          ok = false;
+          continue;
+        }
+        final error = await native.backupWrite(p.uri, file, path: stage?.path);
         p.error = error == null ? '' : (error == Prefs.gone ? Prefs.gone : Prefs.failed);
         if (error == null) {
           p.last = DateTime.now().millisecondsSinceEpoch;
@@ -631,6 +718,11 @@ class AppState extends ChangeNotifier {
       }
       ok = false;
     } finally {
+      try {
+        if (stage != null && await stage.exists()) await stage.delete();
+      } on FileSystemException {
+        // The encrypted staging directory is also cleared on startup.
+      }
       backingUp = false;
       notifyListeners();
       await _savePrefs();
@@ -669,6 +761,7 @@ class AppState extends ChangeNotifier {
       await native.backupForget(p.uri);
     }
     prefs.backupPlaces.clear();
+    prefs.mediaBackup = MediaBackup.off;
     _retryAfter.clear();
     await node.vault.write(_backupKeyName, '');
     backupPasswordSet = false;
@@ -684,16 +777,15 @@ class AppState extends ChangeNotifier {
 
   /// Setting up from a backup instead of a new identity. Throws [BackupError]
   /// for a wrong password or a file that is not a Skibo backup.
-  Future<void> restore(Uint8List file, String password) async {
-    final archive = await openBackup(file, password);
-    await node.importArchive(archive);
+  Future<void> restore(BackupSource file, String password) async {
+    final archive = await openBackup(file.metadata, password);
+    final restored = await file.extract(node, archive);
+    await node.importArchive(archive, restored: restored);
     // The old phone's settings, but not where its backups went: Android's
     // permission for that place stayed on the old phone.
     final docs = archive['docs'];
     prefs = Prefs.fromJson(docs is Map ? docs['settings'] : null)
       ..terms = prefs.terms
-      ..helpContacts = false
-      ..mailbox = false
       ..mailboxAccount = ''
       ..mailboxLeft = false
       ..askedBackground = false
@@ -895,7 +987,11 @@ class AppState extends ChangeNotifier {
       node.log?.call('this network: ${s.wifi ? 'Wi-Fi' : 'mobile data'}, IPv6 ${s.v6}');
       notifyListeners();
     }
-    await node.link.setNetwork(LinkNetwork(wifi: s.wifi, interface: s.interface, stable: s.stable, ipv6Route: s.v6 != 'lost' && s.v6 != 'none'), changed: moved);
+    await node.applyRule(currentRule);
+    await node.link.setNetwork(
+      LinkNetwork(wifi: s.wifi, interface: s.interface, stable: s.stable, ipv6Route: s.v6 != 'lost' && s.v6 != 'none'),
+      changed: moved,
+    );
   }
 
   /// Opens the Wi-Fi switch: turning Wi-Fi off and on brings IPv6 back.
@@ -908,7 +1004,11 @@ class AppState extends ChangeNotifier {
   /// A passive address update must never replace a pending full rejoin.
   void _onNetworkChange(NetworkChange change) {
     if (rtc == null) return;
-    if (change == NetworkChange.route) node.link.suspendHelping();
+    if (change == NetworkChange.route) {
+      node.link.suspendHelping();
+      // Do not request another automatic window under a stale Wi-Fi rule.
+      unawaited(node.applyRule(ReceiveRule.ask));
+    }
     if (_pendingChange == NetworkChange.route && change == NetworkChange.addresses) return;
     _pendingChange = change;
     _netSettle?.cancel();
@@ -948,6 +1048,7 @@ class AppState extends ChangeNotifier {
   void _onEvent(KEvent e) {
     changes.value++;
     final m = e.data, cid = e.cid;
+    if (e.type == 'media-ready' && cid != null) chatUpdated(cid);
     if (e.type == 'message' && m is Msg && !m.out && cid != null) {
       _messageArrived(cid);
     }
@@ -976,7 +1077,7 @@ class AppState extends ChangeNotifier {
     await native.notifyMessage(
       cid: cid,
       name: c.name,
-      texts: [for (final m in shown) m.text],
+      texts: [for (final m in shown) m.preview],
       times: [for (final m in shown) m.ts],
       private: !prefs.previews,
       photo: node.photos[cid],
@@ -988,7 +1089,7 @@ class AppState extends ChangeNotifier {
     if (rtc == null) return;
     final (cid, text) = r;
     final t = text.trim();
-    if (!node.contacts.containsKey(cid) || t.isEmpty) return;
+    if ((node.contacts[cid]?.blocked ?? true) || t.isEmpty) return;
     _notified.remove(cid);
     await node.sendText(cid, t);
     await node.markRead(cid);

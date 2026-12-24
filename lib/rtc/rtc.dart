@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:skibo_link/skibo_link.dart';
 
 import '../core/node.dart';
+import 'media_transfer.dart';
 
 export 'package:skibo_link/skibo_link.dart'
     show CallProblem, CallSession, LinkPhase, LinkStatus, PathKind;
@@ -13,6 +14,9 @@ export 'package:skibo_link/skibo_link.dart'
 /// calls. Making and keeping the links is the work of packages/skibo_link.
 class Rtc extends ChangeNotifier {
   final SkiboNode node;
+  late final media = MediaTransfer(node);
+  final _legacy = <String>{};
+  bool supportsMedia(String cid) => !_legacy.contains(cid);
 
   /// Whether this contact's calls may ring here (the privacy settings).
   /// A call that may not is logged as silenced and left unanswered.
@@ -51,10 +55,13 @@ class Rtc extends ChangeNotifier {
   void dispose() {
     _events.cancel();
     link.removeListener(_onChange);
+    media.dispose();
     super.dispose();
   }
 
   void _onChange() {
+    media.linksChanged();
+    _legacy.removeWhere((cid) => !link.links.isOnline(cid));
     for (final cid in _photosLater.toList()) {
       if (!_direct(cid)) continue;
       _photosLater.remove(cid);
@@ -75,9 +82,13 @@ class Rtc extends ChangeNotifier {
         link.links.online.forEach(_sendProfile);
       case 'strands-mine':
         link.links.online.forEach(_sendStrands);
+      case 'message' || 'status' || 'blocked' || 'media-ready' when cid != null:
+        media.statusChanged(cid);
       case 'accepted' when cid != null:
+        media.refresh(cid);
         _sendStrands(cid);
       case 'linked' when cid != null:
+        media.refresh(cid);
         _sendProfile(cid);
         _sendStrands(cid);
     }
@@ -89,7 +100,7 @@ class Rtc extends ChangeNotifier {
   /// holds another version asks for the photo.
   void _sendProfile(String cid) {
     final me = node.me;
-    if (me != null) link.sendData(cid, {'k': 'profile', 'n': me.name, 'pv': node.myPhotoV});
+    if (me != null) link.sendData(cid, {'k': 'profile', 'n': me.name, 'pv': node.myPhotoV, 'media': 1});
   }
 
   /// My live strands, to contacts I chose. The list is complete: a strand
@@ -139,7 +150,11 @@ class Rtc extends ChangeNotifier {
 
   Future<void> _onData(String cid, Map<String, dynamic> m) async {
     switch (m['k']) {
+      case 'media-get' || 'media-part' || 'media-missing':
+        await media.handle(cid, m);
       case 'profile':
+        final changed = m['media'] == 1 ? _legacy.remove(cid) : _legacy.add(cid);
+        if (changed) notifyListeners();
         final n = m['n'], pv = m['pv'];
         if (n is String && pv is String && await node.onProfile(cid, n, pv)) {
           link.sendData(cid, {'k': 'photo-get'});
@@ -147,7 +162,7 @@ class Rtc extends ChangeNotifier {
       case 'photo-get':
         final photo = node.myPhoto;
         if (photo != null && !(node.contacts[cid]?.blocked ?? true)) {
-          link.sendData(cid, {'k': 'photo', 'pv': node.myPhotoV, 'p': b64(photo)});
+          link.sendData(cid, {'k': 'photo', 'pv': node.myPhotoV, 'media': 1, 'p': b64(photo)});
         }
       case 'photo':
         final pv = m['pv'], p = m['p'];

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:skibo_link/google_drive.dart' show DriveTrouble;
 
 import '../app_state.dart';
+import '../core/node.dart' show ReceiveRule;
 import 'backup.dart';
 import 'contacts.dart';
 import 'network.dart';
@@ -10,7 +11,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.1.0';
+const kVersion = '1.3.1';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -20,6 +21,56 @@ class SettingsScreen extends StatelessWidget {
   /// Shown as a tab (no back button) rather than a page of its own.
   final bool tab;
   const SettingsScreen({super.key, required this.app, this.tab = false});
+
+  String _ruleText(ReceiveRule rule) => switch (rule) {
+    ReceiveRule.ask => 'Ask every time',
+    ReceiveRule.all => 'Allow any size',
+    ReceiveRule.small => 'Allow under 5 MB',
+    ReceiveRule.large => 'Allow 5 MB or more',
+  };
+
+  Future<void> _receiveMedia(BuildContext context, bool wifi) async {
+    final current = wifi ? app.prefs.wifiMedia : app.prefs.cellularMedia;
+    final choice = await showModalBottomSheet<ReceiveRule>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+              child: Text(
+                wifi ? 'Receive over Wi-Fi' : 'Receive over cellular',
+                style: Theme.of(ctx).textTheme.titleLarge,
+              ),
+            ),
+            for (final r in [ReceiveRule.ask, ReceiveRule.all, ReceiveRule.small, ReceiveRule.large])
+              ListTile(
+                leading: Icon(current == r ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                title: Text(_ruleText(r)),
+                selected: current == r,
+                subtitle: Text(switch (r) {
+                  ReceiveRule.ask => 'Ask before receiving any size',
+                  ReceiveRule.all => 'Receive all attachments automatically',
+                  ReceiveRule.small => 'Ask for 5 MB or more',
+                  ReceiveRule.large => 'Ask for less than 5 MB',
+                }),
+                onTap: () => Navigator.pop(ctx, r),
+              ),
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'Applies to photos, videos, audio, voice notes and files from accepted contacts. You can still allow an individual file in the chat.',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice != null) await app.setReceiveRule(wifi: wifi, rule: choice);
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -129,6 +180,14 @@ class SettingsScreen extends StatelessWidget {
             _Row(icon: Icons.link_off, title: 'Reset invite link', onTap: () => _resetInvite(context)),
 
             // -------------------------------------------------- connections
+            const _Header('Receive attachments'),
+            for (final wifi in [true, false])
+              _Row(
+                icon: wifi ? Icons.wifi : Icons.network_cell,
+                title: wifi ? 'Over Wi-Fi' : 'Over cellular',
+                value: _ruleText(wifi ? app.prefs.wifiMedia : app.prefs.cellularMedia),
+                onTap: () => _receiveMedia(context, wifi),
+              ),
             const _Header('Connections'),
             _Row(
               icon: Icons.hub_outlined,
@@ -154,7 +213,9 @@ class SettingsScreen extends StatelessWidget {
                     ? (app.prefs.mailbox || !app.prefs.mailboxLeft ? 'Setting it up…' : 'Removing the files…')
                     : _mailboxProblem ??
                           (app.prefs.mailbox
-                              ? 'Messages can wait in the Google Drive of ${app.prefs.mailboxAccount}'
+                              ? app.prefs.mailboxAccount.isEmpty
+                                    ? 'Connect Google Drive to activate. Only sealed messages and attachment notices can wait here.'
+                                    : 'Temporary messages in ${app.prefs.mailboxAccount}. Attachments transfer directly.'
                               : app.prefs.mailboxLeft
                               ? 'Off. Its files are removed as soon as Google can be reached.'
                               : 'When a contact can’t be reached, your message waits sealed in your own Google Drive. '
@@ -165,6 +226,17 @@ class SettingsScreen extends StatelessWidget {
               onChanged: app.mailboxBusy ? null : (on) => _mailbox(context, on),
             ),
 
+            if (app.prefs.mailbox && app.prefs.mailboxAccount.isEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 58),
+                  child: TextButton(
+                    onPressed: app.mailboxBusy ? null : () => _mailbox(context, true),
+                    child: const Text('Connect Google Drive'),
+                  ),
+                ),
+              ),
             // --------------------------------------------------- appearance
             const _Header('Appearance'),
             Padding(
@@ -263,22 +335,55 @@ class SettingsScreen extends StatelessWidget {
 
   /// What the user can do something about. That Google cannot be reached
   /// passes by itself.
-  String? get _mailboxProblem => !app.prefs.mailbox
-      ? null
-      : switch (app.mailboxTrouble) {
-          DriveTrouble.signIn => 'Needs your permission again',
-          DriveTrouble.full => 'Your Google Drive is full',
-          DriveTrouble.sharing => 'This Google account can’t share files by link',
-          DriveTrouble.setup => 'Google doesn’t know this app',
-          DriveTrouble.unreachable || null => null,
-        };
+  String? get _mailboxProblem =>
+      app.mailboxSetupError ??
+      (!app.prefs.mailbox
+          ? null
+          : switch (app.mailboxTrouble) {
+              DriveTrouble.signIn => 'Needs your permission again',
+              DriveTrouble.full => 'Your Google Drive is full',
+              DriveTrouble.sharing => 'This Google account can’t share files by link',
+              DriveTrouble.setup => 'Check the Android OAuth client and Drive API configuration',
+              DriveTrouble.unreachable || null => null,
+            });
 
   Future<void> _mailbox(BuildContext context, bool on) async {
     if (!on) return app.turnOffMailbox();
     final messenger = ScaffoldMessenger.of(context);
     final why = await app.turnOnMailbox();
-    if (why == '') return;
-    messenger.showSnackBar(SnackBar(content: Text(why ?? 'The mailbox is ready')));
+    if (!context.mounted || why == '') return;
+    if (why != null && app.mailboxRegistration != null) {
+      final client = app.mailboxRegistration!;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Google Drive setup'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(why),
+              const SizedBox(height: 16),
+              const Text('The project owner can check these values in Google Auth Platform → Clients.'),
+              const SizedBox(height: 16),
+              Text('Android package', style: Theme.of(ctx).textTheme.labelLarge),
+              SelectableText(client.package),
+              if (client.sha1.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text('Signing certificate SHA-1', style: Theme.of(ctx).textTheme.labelLarge),
+                SelectableText(client.sha1),
+              ],
+            ],
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+        ),
+      );
+    } else {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(why ?? 'The mailbox is ready')));
+    }
   }
 
   void _push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));

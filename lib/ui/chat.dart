@@ -7,6 +7,8 @@ import '../app_state.dart';
 import '../core/node.dart';
 import '../rtc/rtc.dart';
 import 'calls.dart';
+import 'chat_media.dart';
+import 'media_viewer.dart';
 import 'contacts.dart';
 import 'status.dart';
 import 'widgets.dart';
@@ -21,6 +23,8 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final _text = TextEditingController();
+  MediaDraft? _draft;
+  bool _busy = false;
   List<Msg> _msgs = const [];
   StreamSubscription<KEvent>? _sub;
   Timer? _clock;
@@ -40,7 +44,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _sub = node.events.listen((e) {
       if (e.cid != widget.cid || !mounted) return;
-      if (e.type == 'message' || e.type == 'status') {
+      if (e.type == 'message' || e.type == 'status' || e.type == 'media-ready' || e.type == 'preparing') {
         setState(() {});
         if (e.type == 'message') widget.app.chatUpdated(widget.cid);
       }
@@ -49,6 +53,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _draft?.discard(widget.app);
     widget.app.leaveChat(widget.cid);
     _clock?.cancel();
     _sub?.cancel();
@@ -56,11 +61,62 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  Future<void> _attach({bool voice = false}) async {
+    if (_busy) return;
+    if (!rtc.supportsMedia(widget.cid)) {
+      mediaNotice(context, 'Your contact needs to update Skibo to receive media.');
+      return;
+    }
+    try {
+      final app = widget.app;
+      if (voice) setState(() => _busy = true);
+      final pick = voice
+          ? await recordVoice(context, app)
+          : await chooseMedia(context, app, () => setState(() => _busy = true));
+      if (mounted && pick != null && node.contacts[widget.cid]?.blocked == false) {
+        _draft?.discard(app);
+        setState(() => _draft = pick);
+      } else {
+        pick?.discard(app);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _send() async {
-    final t = _text.text.trim();
-    if (t.isEmpty) return;
+    final t = _text.text.trim(), draft = _draft;
+    if (_busy || (t.isEmpty && draft == null)) return;
+    if (draft == null) {
+      _text.clear();
+      await node.sendText(widget.cid, t);
+      return;
+    }
+    if (t.length > Attachment.maxCaption) {
+      mediaNotice(context, 'Use up to ${Attachment.maxCaption} characters for the caption.');
+      return;
+    }
+    if (!rtc.supportsMedia(widget.cid)) {
+      mediaNotice(context, 'Your contact needs to update Skibo to receive media.');
+      return;
+    }
+    final app = widget.app, cid = widget.cid;
     _text.clear();
-    await node.sendText(widget.cid, t);
+    setState(() => _draft = null);
+    try {
+      if (draft.bytes != null) {
+        await app.node.sendMedia(cid, draft.kind, draft.bytes!, caption: t);
+      } else {
+        await app.node.sendFile(cid, draft.attachment, app.native.mediaReader(handle: draft.handle), caption: t);
+      }
+    } catch (_) {
+      if (mounted) {
+        if (_text.text.isEmpty && _draft == null) _text.text = t;
+        mediaNotice(context, 'Couldn’t prepare this attachment. Check free space and choose it again.');
+      }
+    } finally {
+      draft.discard(app);
+    }
   }
 
   Future<void> _call(bool video) async {
@@ -151,6 +207,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final preparing = node.preparing(widget.cid);
+    final messages = preparing.isEmpty ? _msgs : [..._msgs, ...preparing];
     if (node.contacts[widget.cid] == null) return const Scaffold();
     final cs = Theme.of(context).colorScheme;
     return ListenableBuilder(
@@ -206,8 +264,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 onSelected: (v) => _menu(v, c.name),
                 itemBuilder: (_) => [
                   const PopupMenuItem(value: 'view', child: Text('View contact')),
-                  if (!online && !c.blocked)
-                    const PopupMenuItem(value: 'link', child: Text('Share connection link')),
+                  if (!online && !c.blocked) const PopupMenuItem(value: 'link', child: Text('Share connection link')),
                   PopupMenuItem(value: c.blocked ? 'unblock' : 'block', child: Text(c.blocked ? 'Unblock' : 'Block')),
                   const PopupMenuItem(value: 'delete', child: Text('Delete contact')),
                 ],
@@ -240,12 +297,12 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: ListView.builder(
                       reverse: true,
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                      itemCount: _msgs.length + 1,
+                      itemCount: messages.length + 1,
                       itemBuilder: (_, i) {
-                        if (i == _msgs.length) return _Privacy(name: c.name);
-                        final k = _msgs.length - 1 - i;
-                        final m = _msgs[k];
-                        final prev = k > 0 ? _msgs[k - 1] : null;
+                        if (i == messages.length) return _Privacy(name: c.name);
+                        final k = messages.length - 1 - i;
+                        final m = messages[k];
+                        final prev = k > 0 ? messages[k - 1] : null;
                         final newDay = prev == null || !sameDay(prev.ts, m.ts);
                         // Bubbles from the same side within a few minutes form one group.
                         bool joins(Msg? o) =>
@@ -261,7 +318,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             if (newDay) _Day(ts: m.ts),
                             m.kind == 'call'
                                 ? CallBubble(m: m, onCall: st.canCall && !c.blocked ? () => _call(m.video) : null)
-                                : _Bubble(m: m, first: newDay || !joins(prev)),
+                                : _Bubble(app: widget.app, cid: widget.cid, m: m, first: newDay || !joins(prev)),
                           ],
                         );
                       },
@@ -293,22 +350,72 @@ class _ChatScreenState extends State<ChatScreen> {
                       top: false,
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(12, 4, 8, 10),
-                        child: Row(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _text,
-                                minLines: 1,
-                                maxLines: 5,
-                                textCapitalization: TextCapitalization.sentences,
-                                decoration: const InputDecoration(
-                                  hintText: 'Message',
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                            if (_draft case final draft?)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6, right: 4),
+                                child: DraftPreview(
+                                  draft: draft,
+                                  open: _busy || draft.kind == MediaKind.file
+                                      ? null
+                                      : () => viewMedia(
+                                          context,
+                                          widget.app,
+                                          draft.kind,
+                                          draft.bytes,
+                                          _text.text.trim(),
+                                          handle: draft.handle,
+                                        ),
+                                  remove: _busy
+                                      ? null
+                                      : () {
+                                          draft.discard(widget.app);
+                                          setState(() => _draft = null);
+                                        },
                                 ),
                               ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _text,
+                                    minLines: 1,
+                                    maxLines: _draft == null ? 5 : 3,
+                                    textCapitalization: TextCapitalization.sentences,
+                                    decoration: InputDecoration(
+                                      hintText: _draft == null ? 'Message' : 'Add a caption',
+                                      suffixIcon: _draft != null
+                                          ? null
+                                          : IconButton(
+                                              tooltip: 'Record a voice note',
+                                              icon: const Icon(Icons.mic_none_rounded),
+                                              onPressed: _busy ? null : () => _attach(voice: true),
+                                            ),
+                                      prefixIcon: IconButton(
+                                        icon: const Icon(Icons.add_circle_outline_rounded),
+                                        color: cs.primary,
+                                        tooltip: 'Attach media',
+                                        onPressed: _busy ? null : _attach,
+                                      ),
+                                      contentPadding: const EdgeInsets.fromLTRB(0, 12, 16, 12),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                IconButton.filled(
+                                  icon: _busy
+                                      ? SizedBox.square(
+                                          dimension: 20,
+                                          child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
+                                        )
+                                      : const Icon(Icons.send_rounded),
+                                  onPressed: _busy ? null : _send,
+                                  tooltip: 'Send',
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 6),
-                            IconButton.filled(icon: const Icon(Icons.send_rounded), onPressed: _send, tooltip: 'Send'),
                           ],
                         ),
                       ),
@@ -357,9 +464,11 @@ class _NoCalls extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
+  final AppState app;
+  final String cid;
   final Msg m;
   final bool first;
-  const _Bubble({required this.m, this.first = true});
+  const _Bubble({required this.app, required this.cid, required this.m, this.first = true});
 
   @override
   Widget build(BuildContext context) {
@@ -369,8 +478,11 @@ class _Bubble extends StatelessWidget {
     final bg = out ? mineBg : theirBg;
     final fg = out ? mineFg : theirFg;
     final (icon, label) = switch (m.st) {
+      'preparing' => (Icons.schedule, 'Preparing attachment'),
       'pending' => (Icons.schedule, 'Waiting to send'),
-      'sent' => (Icons.done, 'Sent'),
+      'sent' => (Icons.done, m.media == null ? 'Sent' : 'Attachment pending'),
+      'cancelled' => (Icons.block_outlined, 'Unsent'),
+      'unavailable' => (Icons.link_off, 'Unavailable'),
       'seen' => (Icons.done_all, 'Seen'),
       _ => (Icons.done_all, 'Delivered'),
     };
@@ -425,24 +537,38 @@ class _Bubble extends StatelessWidget {
                 onLongPress: () => _actions(context, label),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(12, 7, 10, 6),
-                  child: Stack(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(text: m.text),
-                              WidgetSpan(child: SizedBox(width: room, height: 12)),
-                            ],
-                          ),
-                          style: TextStyle(color: fg, fontSize: 16, height: 1.3),
-                          textWidthBasis: TextWidthBasis.longestLine,
+                  child: m.media != null
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ChatAttachment(key: ValueKey(m.id), app: app, cid: cid, message: m, color: fg),
+                            if (m.text.isNotEmpty && m.st != 'cancelled')
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(m.text, style: TextStyle(color: fg, fontSize: 16, height: 1.3)),
+                              ),
+                            const SizedBox(height: 4),
+                            Align(alignment: Alignment.centerRight, child: meta),
+                          ],
+                        )
+                      : Stack(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 2),
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(text: m.text),
+                                    WidgetSpan(child: SizedBox(width: room, height: 12)),
+                                  ],
+                                ),
+                                style: TextStyle(color: fg, fontSize: 16, height: 1.3),
+                                textWidthBasis: TextWidthBasis.longestLine,
+                              ),
+                            ),
+                            Positioned(right: 0, bottom: 0, child: meta),
+                          ],
                         ),
-                      ),
-                      Positioned(right: 0, bottom: 0, child: meta),
-                    ],
-                  ),
                 ),
               ),
             ),
@@ -460,11 +586,12 @@ class _Bubble extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.copy_outlined),
-              title: const Text('Copy text'),
-              onTap: () => Navigator.pop(ctx, true),
-            ),
+            if (m.text.isNotEmpty && m.st != 'cancelled')
+              ListTile(
+                leading: const Icon(Icons.copy_outlined),
+                title: Text(m.media == null ? 'Copy text' : 'Copy caption'),
+                onTap: () => Navigator.pop(ctx, true),
+              ),
             ListTile(
               leading: Icon(m.out ? Icons.info_outline : Icons.schedule),
               title: Text(m.out ? status : 'Received'),

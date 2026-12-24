@@ -54,9 +54,9 @@ class Phones {
   }
 
   /// What the phones logged, in order: for a test that failed.
-  String get log => ([for (final p in all) ...p.log]
-        ..sort((a, b) => int.parse(a.split(' ').first) - int.parse(b.split(' ').first)))
-      .join('\n');
+  String get log => ([
+    for (final p in all) ...p.log,
+  ]..sort((a, b) => int.parse(a.split(' ').first) - int.parse(b.split(' ').first))).join('\n');
 }
 
 class Phone {
@@ -93,6 +93,7 @@ class Phone {
       members: w.sim.starters,
       createPeer: (config) async => FakePeer(at, w.sim.t, config),
     )..log = (m) => log.add('${_clock.elapsedMilliseconds} $name: $m');
+    node.receiveRule = ReceiveRule.small; // Simulate allowing attachments below 5 MB.
     node.link.helpContacts = true; // Simulate consenting helpers.
     w.sim.hosts.remove(at);
     w.sim.add(at, node.link.door);

@@ -4,6 +4,8 @@ import android.accounts.Account
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -15,6 +17,7 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import java.security.MessageDigest
 
 /**
  * Google's permission to keep files in the user's own Drive, for the mailbox.
@@ -99,7 +102,7 @@ class Drive(private val context: Context) {
         val token = r.accessToken
         return when {
             // The box for Drive was left empty.
-            SCOPE !in r.grantedScopes -> error("cancelled")
+            SCOPE !in r.grantedScopes -> error("denied")
             token == null -> error("failed")
             else -> mapOf("token" to token)
         }
@@ -107,18 +110,39 @@ class Drive(private val context: Context) {
 
     private fun reason(e: Exception): Map<String, String> {
         val code = (e as? ApiException)?.statusCode
-        // Google puts a number of its own in brackets: [28444] stands for an
-        // app that is not set up in the Cloud Console.
-        val more = Regex("\\[(\\d+)]").find(e.message.orEmpty())?.groupValues?.get(1)
-        Log.w("Skibo", "Google Drive: ${e.javaClass.simpleName} $code ${more ?: ""}")
+        // Play services sometimes wraps UNREGISTERED_ON_API_CONSOLE in
+        // INTERNAL_ERROR (8). A bare 8 can also mean a transient failure.
+        val message = e.message.orEmpty()
+        val more = Regex("\\[(\\d+)]").find(message)?.groupValues?.get(1)
         val why = when {
-            code == CommonStatusCodes.DEVELOPER_ERROR || more == "28444" -> "unregistered"
+            code == CommonStatusCodes.DEVELOPER_ERROR || more == "28444" ||
+                message.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) -> "unregistered"
             code == CommonStatusCodes.NETWORK_ERROR || code == CommonStatusCodes.TIMEOUT -> "offline"
             code == CommonStatusCodes.CANCELED -> "cancelled"
             else -> "failed"
         }
-        return error(why) + mapOf("code" to listOfNotNull(code, more).joinToString("/"))
+        // Never forward an exception message. It may include account data.
+        val status = listOfNotNull(code?.toString(), more).distinct().joinToString("/")
+        Log.w("Skibo", "Google Drive authorization: $why $status")
+        val result = error(why) + mapOf("code" to status)
+        if (why != "unregistered" && code != CommonStatusCodes.INTERNAL_ERROR) return result
+        return result + mapOf("package" to context.packageName, "sha1" to signerFingerprint())
     }
+
+    /** OAuth registers the installed signer, which can differ from the local
+     * build key. Only the public certificate fingerprint is displayed. */
+    @Suppress("DEPRECATION")
+    private fun signerFingerprint(): String = runCatching {
+        val pm = context.packageManager
+        val name = context.packageName
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
+        } else {
+            pm.getPackageInfo(name, PackageManager.GET_SIGNATURES).signatures
+        }
+        val certificate = requireNotNull(signatures?.firstOrNull()).toByteArray()
+        MessageDigest.getInstance("SHA-1").digest(certificate).joinToString(":") { "%02X".format(it) }
+    }.getOrDefault("")
 
     private fun error(why: String) = mapOf("error" to why)
 

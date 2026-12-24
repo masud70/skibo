@@ -1,6 +1,6 @@
 # Set up Skibo’s optional Google Drive mailbox
 
-Skibo can place an encrypted message page in the sender’s Drive when the phones cannot establish a live connection. The mailbox is off by default. It is separate from the password-protected backup under **You → Storage and backup**. The rest of the app works without a Google account.
+Skibo can place an encrypted message page in the sender’s Drive when the phones cannot establish a live connection. The setting starts on for new installs. Sending through Drive requires explicit Google authorization. It is separate from the password-protected backup under **You → Storage and backup**. The rest of the app works without a Google account.
 
 ## Register the Android clients
 
@@ -21,11 +21,19 @@ For a different machine, signing key or distribution service, verify the actual 
 
 ## Verify on the phones
 
-1. Open the registered build, then **You → Connections → Google Drive mailbox**. Pick a test account on the phone and review the permission. Skibo creates a temporary file of random bytes, checks that a link reader can fetch it and attempts to remove it.
+1. Open the registered build, then **You → Connections → Google Drive mailbox → Connect Google Drive**. Pick a test account on the phone and review the permission. Skibo creates a temporary file of random bytes, checks that a link reader can fetch it and attempts to remove it.
 2. Open the chat on both phones. Wait for **Active now** after enabling the mailbox. Skibo exchanges file IDs and acknowledges them over a live link. A previous connection before enabling the mailbox is insufficient.
 3. To test both directions, enable it on both phones. A recipient can read a contact’s shared file without signing in. Sending a reply or receipt through Drive requires a mailbox on the returning phone. A working direct link, helper or directory can also carry the reply.
 4. Test with synthetic messages and a network where other paths are unavailable. A sent tick confirms that the page left the phone. A delivered tick requires confirmation from the recipient. A faster route may complete delivery before Drive is used.
 5. Turning the mailbox off stops new uploads and requests removal of the app’s mailbox folder. If cleanup fails, follow the in-app prompt or remove the **Skibo mailbox** folder in Drive. Keep backup files separate.
+
+## What is temporary
+
+Skibo 1.3.0 keeps one small address file per accepted contact. While mail is waiting, it points to a separate, encrypted message page. This keeps older mailbox contents out of the address file’s revision history. Both phones need 1.3.0 to read these addresses.
+
+A confirmation can come through any working path. On the sender’s next successful Drive update, Skibo removes the confirmed message from the page and deletes the previous page file. It retains unconfirmed items. When all messages have arrived, the address file is empty and reusable. A page containing only acknowledgements can stay until the next live link or for up to a day before cleanup is due. The sender retries when Drive becomes reachable again. If a phone never comes back online, a receipt never returns or an account loses authorization, immediate cleanup is impossible.
+
+Only an encrypted notice for an attachment travels this way. The file body, preview and local path stay out of the mailbox. Media backup is a separate, password-encrypted feature that can use a user-selected Drive document.
 
 ## Privacy and availability
 

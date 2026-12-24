@@ -20,22 +20,29 @@ const kTerms = <(String, String)>[
         'a backup, losing this phone or removing Skibo loses them for good.',
   ),
   (
+    'Photos, recordings and files',
+    'Attachments transfer directly between phones. You can choose when to ask for permission on each network. '
+        'Completed photos, videos and audio, including voice notes, are saved in public media folders on this phone. '
+        'Gallery apps and their cloud sync features can access them. They remain when you delete a chat. '
+        'Other files are kept encrypted until you export a copy. You can include attachments in encrypted backups.',
+  ),
+  (
     'How phones find each other',
     'Your phone leaves a small sealed note in a public phone book that BitTorrent programs around the world '
         'keep together. The note says where your phone is, and people with your invite or contact details can open it.',
   ),
   (
     'When phones can’t connect',
-    'A message can then wait, sealed, in that phone book, on the phone of a contact you both have, or, if you '
-        'turn it on, in your own Google Drive. A call can run through such a contact’s phone. Nobody on the way '
+    'A message can then wait, sealed, in that phone book, on the phone of a mutual contact, or, after you '
+        'authorize it, in your own Google Drive. A call can run through such a contact’s phone. Nobody on the way '
         'can open the content. You can let your phone forward calls or hold encrypted messages for mutual contacts over Wi-Fi. This uses data and battery. '
-        'Forwarding is off by default. You can enable it under You → Connections.',
+        'Forwarding and Drive mailbox are on by default. Drive requires your permission. You can turn either off under You → Connections.',
   ),
   (
     'What others can see',
     'The people you talk to, contacts who help, and the computers of the public phone book can see your '
         'device’s internet address. Directory nodes can observe timing and encrypted data. A helper learns that two contacts communicate. '
-        'Contacts can share encrypted files from their Drive mailbox. Your phone can download them without signing in. '
+        'Drive mailboxes carry sealed messages and pending attachment notices only. Your phone can download them without signing in. '
         'Anyone with the file link can download the encrypted bytes. Google can see file and access details.',
   ),
   (

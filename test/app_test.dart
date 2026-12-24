@@ -77,7 +77,8 @@ class _Link extends SkiboLink {
 class _Drive extends GoogleDrive {
   _Drive(AppState app) : super(owner: 'me', token: app.mailboxToken, onTrouble: app.mailboxTold);
   final done = <String>[];
-  DriveTrouble? trouble;
+  DriveTrouble? trouble, checkTrouble;
+  String? accountName = 'me@example.com';
 
   Future<T> _do<T>(String what, T answer) async {
     final why = await token() == null ? DriveTrouble.signIn : trouble;
@@ -88,11 +89,14 @@ class _Drive extends GoogleDrive {
   }
 
   @override
-  Future<String?> account() => _do('account', 'me@example.com');
+  Future<String?> account() => _do('account', accountName);
   @override
   Future<void> clear() => _do('clear', null);
   @override
-  Future<void> check() => _do('check', null);
+  Future<void> check() async {
+    if (checkTrouble case final why?) throw DriveException(why, 'probe');
+    await _do('check', null);
+  }
 }
 
 class _Node extends SkiboNode {
@@ -107,6 +111,25 @@ class _Node extends SkiboNode {
   final incoming = StreamController<KEvent>.broadcast();
   final _msgs = <String, List<Msg>>{};
   final sent = <(String, String)>[];
+  final attachments = <(String, MediaKind, int, String)>[];
+
+  @override
+  Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = ''}) async {
+    attachments.add((cid, kind, bytes.length, caption));
+    final m = Msg(
+      'media${_n++}',
+      true,
+      DateTime.now().millisecondsSinceEpoch,
+      caption,
+      'media',
+      'pending',
+      media: Attachment.create(kind, bytes),
+    );
+    (await messages(cid)).add(m);
+    incoming.add(KEvent('message', cid, m));
+    return m;
+  }
+
   final read = <String>[];
   var _n = 0;
 
@@ -468,10 +491,10 @@ void main() {
       await fromAndroid('network', null);
       await settle(1100);
       expect((app.ipv6Lost, app.onWifi), (false, false));
-      expect([for (final (n, changed) in node.links.networks) (n.wifi, n.interface, changed)], [
-        (true, 'wlan0', true),
-        (false, 'rmnet0', true),
-      ]);
+      expect(
+        [for (final (n, changed) in node.links.networks) (n.wifi, n.interface, changed)],
+        [(true, 'wlan0', true), (false, 'rmnet0', true)],
+      );
     });
 
     test('what Android says in several pieces about one change is one change', () async {
@@ -496,8 +519,8 @@ void main() {
       await app.setHelpContacts(false);
       expect(node.link.helping, isFalse);
       expect(Prefs.fromJson(await node.store.readDoc('settings')).helpContacts, isFalse);
-      expect(Prefs.fromJson({'reachable': true}).helpContacts, isFalse);
-      expect(Prefs.fromJson({'help': true, 'terms': 'old'}).helpContacts, isFalse);
+      expect(Prefs.fromJson({'reachable': true}).helpContacts, isTrue);
+      expect(Prefs.fromJson({'help': true, 'terms': 'old'}).helpContacts, isTrue);
     });
 
     test('woken up for a moment, it looks for rings and lets the phone sleep again', () async {
@@ -670,6 +693,142 @@ void main() {
     Finder bubble(String text) =>
         find.ancestor(of: find.textContaining(text, findRichText: true), matching: find.byType(InkWell)).first;
 
+    Future<void> choose(WidgetTester tester, String label) async {
+      await tester.tap(find.byTooltip('Attach media'));
+      await tester.pumpAndSettle();
+      expect(find.text('Take a photo'), findsOneWidget);
+      expect(find.text('Choose a photo'), findsOneWidget);
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('denied microphone permission cannot start recording', (tester) async {
+      await open(tester);
+      await tester.tap(find.byTooltip('Record a voice note'));
+      await tester.pumpAndSettle();
+      expect(named('voiceAccess'), hasLength(1));
+      expect(named('voiceStart'), isEmpty);
+      expect(find.textContaining('Microphone access is needed'), findsOneWidget);
+    });
+
+    testWidgets('recording requires microphone access and review and never sends by itself', (tester) async {
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        if (c.method == 'voiceAccess' || c.method == 'voiceStart') return true;
+        if (c.method == 'voiceStop' && c.arguments == true) {
+          return {'handle': 'recording', 'size': 4200, 'mime': 'audio/mp4'};
+        }
+        return null;
+      });
+      await open(tester);
+      expect(named('voiceStart'), isEmpty);
+      await tester.tap(find.byTooltip('Record a voice note'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(named('voiceAccess'), hasLength(1));
+      expect(named('voiceStart'), hasLength(1));
+      await tester.tap(find.text('Stop and review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Voice note · 5 KB'), findsOneWidget);
+      expect(node.attachments, isEmpty);
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pumpAndSettle();
+      expect(named('discardDraft').single.arguments, 'recording');
+      await tester.tap(find.byTooltip('Record a voice note'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+      expect(named('voiceStop').last.arguments, isFalse);
+      expect(find.byTooltip('Remove attachment'), findsNothing);
+    });
+
+    testWidgets('a permission prompt is inline and cancelled captions stay hidden', (tester) async {
+      final a = Attachment.describe(MediaKind.file, 5000000, name: 'report.pdf');
+      final time = DateTime.now().millisecondsSinceEpoch;
+      (await node.messages(rosa)).addAll([
+        Msg('one', false, time, '', 'media', 'offered', media: a),
+        Msg('two', true, time, 'hidden caption', 'media', 'cancelled', media: a),
+        Msg('three', true, time, '', 'media', 'sent', media: a, awaitingPermission: true),
+      ]);
+      await open(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Allow'), findsOneWidget);
+      expect(find.text('Unsend'), findsOneWidget);
+      expect(find.text('Waiting for receiver permission'), findsOneWidget);
+      expect(find.text('Attachment unsent'), findsOneWidget);
+      expect(find.text('hidden caption'), findsNothing);
+      expect(find.byTooltip('Send'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('choosing a large general file makes a bounded draft without reading the original', (tester) async {
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        if (c.method == 'pickMedia') return {'handle': 'doc', 'size': 1 << 33, 'name': 'book.pdf'};
+        return null;
+      });
+      await open(tester);
+      await choose(tester, 'Choose a file');
+      expect(find.textContaining('book.pdf'), findsOneWidget);
+      expect(named('mediaRead'), isEmpty);
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pumpAndSettle();
+      expect(named('discardDraft').single.arguments, 'doc');
+    });
+
+    testWidgets('attach inside the composer, remove without losing text, then send with a caption', (tester) async {
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        if (c.method == 'pickMedia') return Uint8List(c.arguments == 'video' ? 1500 : 2300);
+        return null;
+      });
+      await open(tester);
+      await tester.enterText(find.byType(EditableText), 'A caption');
+      await choose(tester, 'Choose a video');
+      expect(find.text('Video · 2 KB'), findsOneWidget);
+      expect(node.attachments, isEmpty);
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pumpAndSettle();
+      expect(find.text('A caption'), findsOneWidget);
+      await choose(tester, 'Choose audio');
+      expect(find.text('Audio · 3 KB'), findsOneWidget);
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(node.attachments, [(rosa, MediaKind.audio, 2300, 'A caption')]);
+      expect(node.sent, isEmpty);
+      expect(find.text('Waiting for a direct connection'), findsOneWidget);
+      expect(find.byTooltip('Remove attachment'), findsNothing);
+      expect(find.text('Message'), findsOneWidget);
+    });
+
+    testWidgets('no caption needed, cancelled picker and unreadable media keep the draft', (tester) async {
+      var mode = 'video';
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        if (c.method != 'pickMedia' || mode == 'cancel') return null;
+        if (mode == 'large') throw PlatformException(code: 'large');
+        return Uint8List(4000);
+      });
+      await open(tester, look: Look.clearSky);
+      await choose(tester, 'Choose a video');
+      mode = 'cancel';
+      await choose(tester, 'Choose audio');
+      mode = 'large';
+      await choose(tester, 'Choose a video');
+      expect(find.text('Couldn’t open that file. Try another one.'), findsOneWidget);
+      expect(find.text('Video · 4 KB'), findsOneWidget);
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pumpAndSettle();
+      expect(node.attachments, [(rosa, MediaKind.video, 4000, '')]);
+      expect(node.sent, isEmpty);
+    });
+
+    testWidgets('a blocked chat has no attachment or send controls', (tester) async {
+      node.contacts[rosa]!.blocked = true;
+      await open(tester);
+      expect(find.byTooltip('Attach media'), findsNothing);
+      expect(find.byTooltip('Send'), findsNothing);
+    });
+
     testWidgets('a bubble is as wide as its text, with the time on its last line', (tester) async {
       node.wrote(rosa, 'Hi');
       node.wrote(rosa, 'This message is long enough to wrap onto a second line of the bubble.');
@@ -746,7 +905,9 @@ void main() {
 
     testWidgets('no connection: call buttons are grey, and a line says why and what comes next', (tester) async {
       bool can(String tooltip) =>
-          tester.widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton))).onPressed !=
+          tester
+              .widget<IconButton>(find.ancestor(of: find.byTooltip(tooltip), matching: find.byType(IconButton)))
+              .onPressed !=
           null;
       Future<void> now(LinkPhase phase, {PathKind? kind, String? via, Duration? next}) async {
         node.links.set(rosa, phase, kind: kind, via: via, next: next);
@@ -891,7 +1052,9 @@ void main() {
         }
 
         expect(
-          {for (final n in ['Mina', 'Rosa', 'Sam', 'Leo', 'Noor', 'Ivo']) n: line(n)},
+          {
+            for (final n in ['Mina', 'Rosa', 'Sam', 'Leo', 'Noor', 'Ivo']) n: line(n),
+          },
           {
             'Mina': 'Active now · Same Wi-Fi',
             'Rosa': 'Active now · Through Mina',
@@ -910,7 +1073,8 @@ void main() {
           expect(find.textContaining(other), findsNothing);
         }
         final active =
-            (tester.widget<Text>(find.text('Active now · Same Wi-Fi')).textSpan! as TextSpan).children!.first as TextSpan;
+            (tester.widget<Text>(find.text('Active now · Same Wi-Fi')).textSpan! as TextSpan).children!.first
+                as TextSpan;
         final cs = Theme.of(tester.element(find.text('Rosa'))).colorScheme;
         expect(active.style!.color, isNot(cs.onSurfaceVariant));
         // Readable on the card in both looks (WCAG AA for small text).
@@ -939,7 +1103,9 @@ void main() {
       await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Calls')));
       await tester.pumpAndSettle();
       bool can(String who) =>
-          tester.widget<IconButton>(find.ancestor(of: find.byTooltip('Call $who'), matching: find.byType(IconButton))).onPressed !=
+          tester
+              .widget<IconButton>(find.ancestor(of: find.byTooltip('Call $who'), matching: find.byType(IconButton)))
+              .onPressed !=
           null;
       expect((can('Rosa'), can('Sam')), (true, false));
       node.links.set(sam, LinkPhase.active, kind: PathKind.sameWifi);
@@ -968,7 +1134,10 @@ void main() {
       await Scrollable.ensureVisible(tester.element(help), alignment: 0.5);
       await tester.pumpAndSettle();
       expect(find.text('1 online'), findsOneWidget);
-      expect(tester.widget<SwitchListTile>(help).value, isFalse);
+      expect(tester.widget<SwitchListTile>(help).value, isTrue);
+      await tester.tap(help);
+      await tester.pumpAndSettle();
+      expect((app.prefs.helpContacts, node.link.helpContacts), (false, false));
       await tester.tap(help);
       await tester.pumpAndSettle();
       expect((app.prefs.helpContacts, node.link.helpContacts), (true, true));
@@ -1129,7 +1298,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.1.0');
+      expect(kVersion, '1.3.1');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
@@ -1192,7 +1361,7 @@ void main() {
       expect(await app.turnOnMailbox(), isNull);
       expect(asked(0), {'account': null, 'bad': null, 'ask': true});
       expect(named('driveToken'), hasLength(1), reason: 'that token is good for an hour');
-      expect(drive.done, ['account', 'clear', 'check']);
+      expect(drive.done, ['account', 'check'], reason: 'sign-in must not remove waiting mail');
       expect((node.links.driveOn, app.prefs.mailbox, app.prefs.mailboxAccount), (true, true, 'me@example.com'));
       final saved = Prefs.fromJson(app.prefs.toJson());
       expect((saved.mailbox, saved.mailboxAccount, saved.mailboxLeft), (true, 'me@example.com', false));
@@ -1207,7 +1376,8 @@ void main() {
     test('whatever goes wrong is said in words, and it stays off', () async {
       for (final (error, words) in [
         ('cancelled', ''),
-        ('unregistered', 'Google doesn’t know this app yet'),
+        ('unregistered', 'Android OAuth client'),
+        ('denied', 'Allow access'),
         ('missing', 'Google Play services'),
         ('offline', 'can’t be reached'),
         ('failed', 'Google said no (8/123)'),
@@ -1215,19 +1385,81 @@ void main() {
         answer = {'error': error, if (error == 'failed') 'code': '8/123'};
         final why = await app.turnOnMailbox();
         words.isEmpty ? expect(why, '') : expect(why, contains(words));
-        expect((app.prefs.mailbox, node.links.driveOn, app.mailboxBusy), (false, false, false), reason: error);
+        expect((app.prefs.mailbox, node.links.driveOn, app.mailboxBusy), (true, false, false), reason: error);
       }
       answer = {'token': 't1'};
       for (final (trouble, words) in [
         (DriveTrouble.full, 'Drive is full'),
         (DriveTrouble.sharing, 'Try another account'),
-        (DriveTrouble.setup, 'Google doesn’t know this app yet'),
+        (DriveTrouble.setup, 'Google Drive API'),
         (DriveTrouble.unreachable, 'can’t be reached'),
       ]) {
         drive.trouble = trouble;
         expect(await app.turnOnMailbox(), contains(words));
-        expect((app.prefs.mailbox, node.links.driveOn), (false, false), reason: '$trouble');
+        expect((app.prefs.mailbox, node.links.driveOn), (true, false), reason: '$trouble');
       }
+    });
+
+    test('a failed probe does not store an unverified account or delete old mail', () async {
+      app.prefs.mailbox = false;
+      drive.checkTrouble = DriveTrouble.sharing;
+      expect(await app.turnOnMailbox(), contains('share files'));
+      expect(drive.done, ['account']);
+      expect(app.prefs.mailboxAccount, isEmpty);
+      expect(node.links.driveOn, isFalse);
+      expect(app.mailboxSetupError, isNotNull);
+      expect(app.mailboxBusy, isFalse);
+      drive.checkTrouble = null;
+      drive.accountName = 'second@example.com';
+      answer = {'token': 't2'};
+      expect(await app.turnOnMailbox(), isNull);
+      expect(asked(1)['account'], isNull);
+      expect(drive.done, ['account', 'account', 'check']);
+      expect(app.mailboxSetupError, isNull);
+      expect(node.links.driveOn, isTrue);
+      expect(Prefs.fromJson(await node.store.readDoc('settings')).mailboxAccount, 'second@example.com');
+    });
+
+    test('a missing account cannot produce a success that vanishes after restart', () async {
+      drive.accountName = null;
+      expect(await app.turnOnMailbox(), contains('Choose your Google account'));
+      expect(app.prefs.mailboxAccount, isEmpty);
+      expect(node.links.driveOn, isFalse);
+      expect(drive.done, ['account']);
+    });
+
+    test('code 8 without a registration reason remains a generic error and permits retry', () async {
+      answer = {'error': 'failed', 'code': '8', 'package': 'app.skibo.messenger', 'sha1': '90:15'};
+      expect(await app.turnOnMailbox(), contains('code 8'));
+      expect(app.mailboxRegistration?.package, 'app.skibo.messenger');
+      expect(app.mailboxRegistration?.sha1, '90:15');
+      expect(node.links.driveOn, isFalse);
+      expect(drive.done, isEmpty);
+      answer = {'token': 'fresh'};
+      expect(await app.turnOnMailbox(), isNull);
+      expect(app.mailboxRegistration, isNull);
+      expect(app.mailboxSetupError, isNull);
+      expect(node.links.driveOn, isTrue);
+    });
+
+    testWidgets('a rejected Android client shows the actual installed package and certificate', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      answer = {'error': 'unregistered', 'code': '8', 'package': 'app.skibo.messenger', 'sha1': '90:15:60:A9'};
+      await tester.pumpWidget(MaterialApp(home: SettingsScreen(app: app)));
+      final connect = find.text('Connect Google Drive');
+      await tester.scrollUntilVisible(connect, 200, scrollable: find.byType(Scrollable).last);
+      await Scrollable.ensureVisible(tester.element(connect), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(connect);
+      await tester.pumpAndSettle();
+      expect(find.text('Google Drive setup'), findsOneWidget);
+      expect(find.text('app.skibo.messenger', findRichText: true), findsOneWidget);
+      expect(find.text('90:15:60:A9', findRichText: true), findsOneWidget);
+      expect(find.text('The mailbox is ready'), findsNothing);
+      expect(node.links.driveOn, isFalse);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Android OAuth client'), findsOneWidget);
     });
 
     test('turned off: the files go and the permission is given back, later if there is no network now', () async {
@@ -1265,6 +1497,9 @@ void main() {
       }
 
       bool on() => tester.widget<SwitchListTile>(box).value;
+      expect(on(), isTrue);
+      expect(find.text('Connect Google Drive'), findsOneWidget);
+      await flip();
       expect(on(), isFalse);
       expect(find.textContaining('waits sealed in your own Google Drive'), findsOneWidget);
       await flip();
@@ -1324,10 +1559,17 @@ void main() {
             return pick;
           case 'unmetered':
             return wifi;
+          case 'phoneState':
+            return {'wifi': wifi};
+          case 'backupStage':
+            return (await File('${node.store.dir.path}/backup.stage').create()).path;
           case 'backupWrite':
             final a = c.arguments as Map;
             final error = writeErrors[a['uri']];
-            if (error == null) (written[a['uri'] as String] ??= []).add(a['data'] as Uint8List);
+            if (error == null) {
+              final bytes = a['path'] == null ? a['data'] as Uint8List : await File(a['path'] as String).readAsBytes();
+              (written[a['uri'] as String] ??= []).add(bytes);
+            }
             return error;
         }
         return null;
@@ -1342,6 +1584,28 @@ void main() {
       await app.autoBackup();
       expect(await app.backupNow(), isFalse);
       expect(named('backupWrite'), isEmpty);
+    });
+
+    test('Wi-Fi-only attachment backups wait without overwriting the last complete copy', () async {
+      await app.setBackupPassword('long enough');
+      final place = (await app.addBackupPlace()).place!;
+      await app.setMediaBackup(MediaBackup.wifi);
+      expect(await app.backupNow(), isFalse);
+      expect(count(place.uri), 0);
+      wifi = app.onWifi = true;
+      expect(await app.backupNow(), isTrue);
+      expect(count(place.uri), 1);
+      expect(String.fromCharCodes(written[place.uri]!.single.take(13)), 'SKIBO-MEDIA-2');
+      expect(await File('${node.store.dir.path}/backup.stage').exists(), isFalse);
+      wifi = app.onWifi = false;
+      expect(await app.backupNow(), isFalse);
+      expect(count(place.uri), 1);
+      await app.setMediaBackup(MediaBackup.any);
+      expect(await app.backupNow(), isTrue);
+      expect(count(place.uri), 2);
+      await app.setMediaBackup(MediaBackup.off);
+      expect(await app.backupNow(), isTrue);
+      expect(isBackup(written[place.uri]!.last), isTrue);
     });
 
     test('a failed platform channel never records a successful backup', () async {
