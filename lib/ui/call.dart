@@ -51,7 +51,7 @@ class _CallScreenState extends State<CallScreen> {
   bool _dragging = false;
 
   /// The videos are on their way to new places. Until it gets there, the one
-  /// shrinking stays under the name and buttons rather than covering them.
+  /// shrinking stays under the photo and buttons rather than covering them.
   bool _moving = false;
   (String?, String?) _was = (null, null);
 
@@ -72,14 +72,29 @@ class _CallScreenState extends State<CallScreen> {
   static const _move = Duration(milliseconds: 380), _rise = Duration(milliseconds: 600);
   static const _fade = Duration(milliseconds: 250), _idle = Duration(seconds: 5);
 
-  /// The small video, the same size on every phone.
-  static const _tile = Size(140, 228);
+  /// The small video's two sides, the same on every phone: 9:16, as the
+  /// camera's picture is.
+  static const _short = 130.0, _long = 231.0;
 
   /// Room between the small video and the buttons under it.
   static const _gap = 12.0;
 
   /// About 2 cm: a small video this close above the buttons moves down when they go.
   static const _near = 2 * 160 / 2.54;
+
+  /// The call, and the shape of its two pictures. Made once for each call: its
+  /// pictures are given back when it ends, and can't be listened to anew then.
+  late Listenable _heard = _hear();
+  Listenable _hear() => Listenable.merge([widget.s, widget.s.localR, widget.s.remoteR]);
+
+  /// The small video has the shape of its picture, so all of it shows: tall
+  /// from a phone held upright, wide from one held sideways. It is smaller only
+  /// where there is less [room] above the buttons.
+  static Size _tile(RTCVideoValue v, double room) {
+    final shape = v.width == 0 || v.height == 0 ? _short / _long : v.aspectRatio;
+    final tile = shape < 1 ? Size(_short, min(_short / shape, _long)) : Size(min(_short * shape, _long), _short);
+    return tile * min(1, max(0, room) / tile.height);
+  }
 
   @override
   void initState() {
@@ -92,6 +107,7 @@ class _CallScreenState extends State<CallScreen> {
     super.didUpdateWidget(old);
     if (identical(old.s, widget.s)) return;
     // Another call, right after the last one: it starts afresh.
+    _heard = _hear();
     _settle?.cancel();
     _hide?.cancel();
     _swapped = _dragging = _moving = _up = false;
@@ -131,7 +147,7 @@ class _CallScreenState extends State<CallScreen> {
     return ListenableBuilder(
       // Nothing of the last call's videos glides into this one.
       key: ObjectKey(s),
-      listenable: s,
+      listenable: _heard,
       builder: (context, _) {
         final pad = MediaQuery.paddingOf(context), size = MediaQuery.sizeOf(context);
         final answered = s.phase == 'active';
@@ -179,7 +195,20 @@ class _CallScreenState extends State<CallScreen> {
           'active' => _elapsed(s.started),
           _ => 'Call ended',
         };
-        const shadow = [Shadow(blurRadius: 10, color: Colors.black54)];
+        const shadow = [Shadow(blurRadius: 10, color: Colors.black54), Shadow(blurRadius: 3, color: Colors.black54)];
+        // How the call is going. In a video call it stands under the time, so the picture
+        // stays free; in a voice call, just above the buttons. Either way nothing else moves
+        // when it changes.
+        final way = wayText(node, s.kind, s.kind == PathKind.contact ? rtc.status(s.cid).via : null);
+        final chips = [
+          if (s.video && answered && s.peerCamOff)
+            _Chip(icon: Icons.videocam_off_outlined, text: 'Camera off', dark: s.video),
+          if (s.reconnecting)
+            _Chip(icon: Icons.sync, text: 'Reconnecting…', dark: s.video)
+          else if (way != null && !watching)
+            _Chip(icon: Icons.lock_outline, text: way, dark: s.video),
+        ];
+        final notes = Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: chips);
         // Who and how long: always at the same place near the top while it rings and in a
         // voice call. Once a video call is answered, small and plain at the very top.
         // The theme's text, as the buttons have. (Not the style above this screen's
@@ -207,7 +236,7 @@ class _CallScreenState extends State<CallScreen> {
               curve: Curves.easeInOutCubic,
               style: base.merge(
                 TextStyle(
-                  color: Colors.white.withValues(alpha: 0.78),
+                  color: Colors.white.withValues(alpha: up ? 0.95 : 0.78),
                   fontSize: up ? 13.5 : 16,
                   fontFeatures: const [FontFeature.tabularFigures()],
                   shadows: shadow,
@@ -215,29 +244,19 @@ class _CallScreenState extends State<CallScreen> {
               ),
               child: Text(status, textAlign: TextAlign.center),
             ),
+            if (s.video && chips.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: notes),
           ],
         );
-        // How the call is going: just above the buttons, so nothing else moves when it changes.
-        final way = wayText(node, s.kind, s.kind == PathKind.contact ? rtc.status(s.cid).via : null);
-        final chips = [
-          if (s.video && s.phase == 'active' && s.peerCamOff)
-            const _Chip(icon: Icons.videocam_off_outlined, text: 'Camera off'),
-          if (s.reconnecting)
-            const _Chip(icon: Icons.sync, text: 'Reconnecting…')
-          else if (way != null && !watching)
-            _Chip(icon: Icons.lock_outline, text: way),
-        ];
         // The small video never covers the buttons. Close above them, it moves down
         // into their room when they go, and back up when they come.
-        final w = _tile.width, h = _tile.height;
         final bar = size.height - pad.bottom - 36 - _barHeight;
-        // Its lowest bottom edge with the buttons, and without them.
-        final over = bar - _gap, floor = size.height - pad.bottom - 8;
+        // Its lowest bottom edge with the buttons, and without them; and its highest top edge.
+        final over = bar - _gap, floor = size.height - pad.bottom - 8, top = pad.top + 8;
+        final Size(width: w, height: h) = _tile((small == 'theirs' ? s.remoteR : s.localR).value, over - top);
         final near = min(bar - _near, over - 1);
         // Below the line [near], stretched down into the buttons' room, and back.
         double drop(double b) => b <= near ? b : near + (b - near) * (floor - near) / (over - near);
         double raise(double b) => b <= near ? b : near + (b - near) * (over - near) / (floor - near);
-        final top = pad.top + 8;
         Offset keep(Offset o) =>
             Offset(o.dx.clamp(8.0, max(8.0, size.width - w - 8)), o.dy.clamp(top, max(top, over - h)));
         Offset place(Offset o) => shown ? o : Offset(o.dx, max(top, drop(o.dy + h) - h));
@@ -330,16 +349,9 @@ class _CallScreenState extends State<CallScreen> {
                     child: ColoredBox(color: kCallDark.withValues(alpha: 0.5)),
                   ),
                 ),
-                // Over bright video, white text and buttons vanish: shade the top and bottom.
-                if (watching) ...[
-                  Positioned(
-                    key: const ValueKey('top shade'),
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: pad.top + 140,
-                    child: const _Scrim(top: true),
-                  ),
+                // Over bright video, white text and buttons vanish: shade the bottom, and the
+                // top further on.
+                if (watching)
                   Positioned(
                     key: const ValueKey('bottom shade'),
                     bottom: 0,
@@ -350,7 +362,6 @@ class _CallScreenState extends State<CallScreen> {
                       child: AnimatedOpacity(opacity: shown ? 1 : 0, duration: _fade, child: const _Scrim(top: false)),
                     ),
                   ),
-                ],
                 // A tap on the picture hides the buttons, and another brings them back.
                 if (up)
                   Positioned.fill(
@@ -368,15 +379,6 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                   ),
                 if (small != null && _moving) video(small, little: true),
-                AnimatedPositioned(
-                  key: const ValueKey('who'),
-                  duration: _rise,
-                  curve: Curves.easeInOutCubic,
-                  top: pad.top + (up ? 8 : _whoTop),
-                  left: 24,
-                  right: 24,
-                  child: IgnorePointer(child: who),
-                ),
                 // Their picture, at a fixed place in the middle, until their video plays.
                 if (!watching)
                   Positioned(
@@ -394,14 +396,8 @@ class _CallScreenState extends State<CallScreen> {
                       ),
                     ),
                   ),
-                if (chips.isNotEmpty)
-                  Positioned(
-                    key: const ValueKey('chips'),
-                    left: 24,
-                    right: 24,
-                    bottom: pad.bottom + 150,
-                    child: Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: chips),
-                  ),
+                if (!s.video && chips.isNotEmpty)
+                  Positioned(key: const ValueKey('chips'), left: 24, right: 24, bottom: pad.bottom + 150, child: notes),
                 if (!up)
                   Positioned(
                     key: const ValueKey('private'),
@@ -437,8 +433,28 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                   ),
                 ),
-                // Settled in its place: above everything, to tap and drag.
+                // Settled in its place: above all but the words, to tap and drag.
                 if (small != null && !_moving) video(small, little: true),
+                // The name, the time and how the call is going are never covered: the small
+                // video goes under them, and takes the taps and drags there too.
+                if (up)
+                  Positioned(
+                    key: const ValueKey('top shade'),
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: pad.top + 140,
+                    child: const _Scrim(top: true),
+                  ),
+                AnimatedPositioned(
+                  key: const ValueKey('who'),
+                  duration: _rise,
+                  curve: Curves.easeInOutCubic,
+                  top: pad.top + (up ? 8 : _whoTop),
+                  left: 24,
+                  right: 24,
+                  child: IgnorePointer(child: who),
+                ),
               ],
             ),
           ),
@@ -561,18 +577,31 @@ class _Round extends StatelessWidget {
 class _Chip extends StatelessWidget {
   final IconData icon;
   final String text;
-  const _Chip({required this.icon, required this.text});
+
+  /// To stand on a picture, however bright it is.
+  final bool dark;
+  const _Chip({required this.icon, required this.text, required this.dark});
 
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(20)),
+    decoration: BoxDecoration(
+      color: dark ? Colors.black54 : Colors.white.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(20),
+    ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(icon, size: 14, color: Colors.white),
         const SizedBox(width: 6),
-        Text(text, style: const TextStyle(color: Colors.white, fontSize: 13)),
+        Flexible(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+          ),
+        ),
       ],
     ),
   );

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
@@ -13,7 +15,8 @@ import 'status.dart';
 import 'strands.dart';
 import 'widgets.dart';
 
-/// Skibo's four tabs: Chats, Strands, Calls and You.
+/// Skibo's four tabs: Chats, Strands, Calls and You. A swipe goes to the one
+/// beside it, and back goes to Chats before it leaves Skibo.
 class HomeScreen extends StatefulWidget {
   final AppState app;
   const HomeScreen({super.key, required this.app});
@@ -23,9 +26,48 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
+  final _pages = PageController();
+
+  /// The tab that was tapped, while the pages in between go by.
+  int? _going;
+
+  /// Where the finger came down.
+  int _from = 0;
+  late final _physics = _TabPhysics(() => _from);
 
   @override
-  Widget build(BuildContext context) {
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  void _show(int tab) {
+    if (tab == _tab) return;
+    FocusManager.instance.primaryFocus?.unfocus(); // the search field on Chats
+    setState(() => _tab = tab);
+  }
+
+  Future<void> _goTo(int tab) async {
+    _show(tab);
+    if (MediaQuery.disableAnimationsOf(context)) return _pages.jumpToPage(tab);
+    _going = tab;
+    await _pages.animateToPage(tab, duration: const Duration(milliseconds: 250), curve: Curves.easeOutCubic);
+    if (!mounted || _going != tab) return;
+    _going = null;
+    // A finger may have stopped it halfway.
+    _show(_pages.page!.round());
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: _tab == 0,
+    onPopInvokedWithResult: (left, _) {
+      if (!left && _tab != 0) unawaited(_goTo(0));
+    },
+    child: _screen(context),
+  );
+
+  Widget _screen(BuildContext context) {
     final app = widget.app;
     return ListenableBuilder(
       listenable: Listenable.merge([app, app.changes]),
@@ -37,21 +79,31 @@ class _HomeScreenState extends State<HomeScreen> {
         final fresh = node.strandOwners.any((o) => node.strandsOf(o).any((s) => !node.strandSeen(o, s.id)));
         final me = node.me!;
         return Scaffold(
-          body: IndexedStack(
-            index: _tab,
-            children: [
-              ChatsTab(app: app, shown: _tab == 0),
-              StrandsTab(app: app),
-              CallsTab(app: app),
-              SettingsScreen(app: app, tab: true),
-            ],
+          body: NotificationListener<ScrollStartNotification>(
+            onNotification: (n) {
+              if (n.depth == 0 && n.dragDetails != null) _from = _pages.page!.round();
+              return false;
+            },
+            child: PageView(
+              controller: _pages,
+              pageSnapping: false, // by its own rule instead: see [_TabPhysics]
+              physics: _physics,
+              onPageChanged: (i) {
+                if (_going == null || _going == i) _show(i);
+              },
+              children: [
+                _Kept(
+                  child: ChatsTab(app: app, shown: _tab == 0),
+                ),
+                _Kept(child: StrandsTab(app: app)),
+                _Kept(child: CallsTab(app: app)),
+                _Kept(child: SettingsScreen(app: app, tab: true)),
+              ],
+            ),
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: _tab,
-            onDestinationSelected: (i) {
-              FocusManager.instance.primaryFocus?.unfocus(); // the search field on Chats
-              setState(() => _tab = i);
-            },
+            onDestinationSelected: _goTo,
             destinations: [
               NavigationDestination(
                 icon: Badge(
@@ -84,6 +136,57 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+/// A flick turns to the next tab, and so does a slow swipe over a fifth of the
+/// screen. Flutter wants half of it, and some phones report a quick, short
+/// swipe as one that had come to a stop.
+class _TabPhysics extends ScrollPhysics {
+  static const enough = .2;
+
+  /// The tab the swipe began on.
+  final int Function() from;
+  const _TabPhysics(this.from, {super.parent});
+
+  @override
+  _TabPhysics applyTo(ScrollPhysics? ancestor) => _TabPhysics(from, parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(ScrollMetrics position, double velocity) {
+    if (position.outOfRange) return super.createBallisticSimulation(position, velocity);
+    final at = position.pixels / position.viewportDimension, moved = at - from();
+    final tolerance = toleranceFor(position);
+    final tab = velocity.abs() > tolerance.velocity
+        ? (at + velocity.sign / 2).round()
+        : moved.abs() >= enough && moved.abs() <= 1
+        ? from() + moved.sign.toInt()
+        : at.round();
+    final target = (tab * position.viewportDimension).clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((target - position.pixels).abs() < tolerance.distance) return null;
+    return ScrollSpringSimulation(spring, position.pixels, target, velocity, tolerance: tolerance);
+  }
+
+  @override
+  bool get allowImplicitScrolling => false;
+}
+
+/// A tab stays as it was left, also while another one is in front.
+class _Kept extends StatefulWidget {
+  final Widget child;
+  const _Kept({required this.child});
+  @override
+  State<_Kept> createState() => _KeptState();
+}
+
+class _KeptState extends State<_Kept> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 void push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
 
 class ChatsTab extends StatefulWidget {
@@ -107,6 +210,13 @@ class _ChatsTabState extends State<ChatsTab> {
   }
 
   @override
+  void didUpdateWidget(ChatsTab old) {
+    super.didUpdateWidget(old);
+    // Another tab: coming back shows all chats again.
+    if (old.shown && !widget.shown) _search.clear();
+  }
+
+  @override
   void dispose() {
     _search.dispose();
     super.dispose();
@@ -121,7 +231,9 @@ class _ChatsTabState extends State<ChatsTab> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !widget.shown || _search.text.isEmpty,
-    onPopInvokedWithResult: (left, _) => left ? null : _clear(),
+    onPopInvokedWithResult: (left, _) {
+      if (!left && widget.shown) _clear();
+    },
     child: _tab(context),
   );
 

@@ -41,6 +41,7 @@ import 'package:skibo/rtc/rtc.dart';
 import 'package:skibo/ui/audio_list.dart';
 import 'package:skibo/ui/backup.dart';
 import 'package:skibo/ui/call.dart';
+import 'package:skibo/ui/calls.dart' show CallsTab;
 import 'package:skibo/ui/chat.dart';
 import 'package:skibo/ui/chat_media.dart' show ChatAttachment;
 import 'package:skibo/ui/contacts.dart';
@@ -1979,6 +1980,101 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a swipe goes to the tab beside it, and back goes to Chats before it leaves Skibo', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      final left = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
+        left.add(c.method);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      int closed() => left.where((m) => m == 'SystemNavigator.pop').length;
+      await show(tester, HomeScreen(app: app));
+      int tab() => tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+      const pages = [ChatsTab, StrandsTab, CallsTab, SettingsScreen];
+      void at(int i) {
+        expect(tab(), i);
+        expect(tester.getTopLeft(find.byType(pages[i])), Offset.zero);
+        for (final other in pages) {
+          if (other != pages[i]) expect(find.byType(other), findsNothing, reason: '$other is out of sight');
+        }
+      }
+
+      Future<void> swipe(double by) async {
+        await tester.drag(find.byType(PageView), Offset(by, 0));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> back() async {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+
+      at(0);
+      await swipe(300); // nothing to the left of Chats
+      at(0);
+      for (final i in [1, 2, 3, 3]) {
+        await swipe(-300);
+        at(i);
+      }
+      await swipe(300);
+      at(2);
+      await swipe(60); // not far enough
+      at(2);
+      // Well under half the screen is, also when the finger stops before it lifts.
+      await swipe(130);
+      at(1);
+      await swipe(-130);
+      at(2);
+      // A short flick is too.
+      await tester.fling(find.byType(PageView), const Offset(50, 0), 1200);
+      await tester.pumpAndSettle();
+      at(1);
+      await tester.fling(find.byType(PageView), const Offset(-50, 0), 1200);
+      await tester.pumpAndSettle();
+      at(2);
+      expect(closed(), 0);
+      await back();
+      at(0);
+      expect(closed(), 0);
+      await back();
+      expect(closed(), 1);
+      // A tap goes past the tabs in between, without choosing them.
+      await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('You')));
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+        expect(tab(), 3);
+      }
+      at(3);
+      // Each tab stays as it was left.
+      double scrolled() => tester
+          .state<ScrollableState>(
+            find.descendant(of: find.byType(SettingsScreen), matching: find.byType(Scrollable)).first,
+          )
+          .position
+          .pixels;
+      await tester.drag(find.byType(SettingsScreen), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      final before = scrolled();
+      expect(before, greaterThan(100));
+      await swipe(300);
+      await swipe(-300);
+      expect(scrolled(), before);
+      // A search ends when Chats is left, so back needs one step from there.
+      await back();
+      await tester.enterText(find.byType(TextField), 'nobody');
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatTile), findsNothing);
+      await swipe(-300);
+      at(1);
+      await back();
+      at(0);
+      expect(find.byType(ChatTile), findsWidgets);
+      await back();
+      expect(closed(), 2);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('chats are found by alias and by name, and back leaves the search first', (tester) async {
       await tester.runAsync(() => node.createIdentity('Me'));
       node.contacts[rosa]!.alias = 'Mum (home)';
@@ -2412,7 +2508,7 @@ void main() {
 
       const screen = Rect.fromLTWH(0, 0, 400, 860);
       // The same size on every phone.
-      const w = 140.0, h = 228.0, tile = Size(w, h);
+      const w = 130.0, h = 231.0, tile = Size(w, h);
       // To the hundredth of a pixel: the glide ends on a fraction.
       Matcher near(Object v) => predicate((Object? x) => '$x' == '$v', '$v');
       Matcher about(double v) => moreOrLessEquals(v, epsilon: 0.01);
@@ -2466,6 +2562,7 @@ void main() {
       // Just above the buttons, and clear of them.
       final over = at('buttons').top - 12;
       expect(at('mine'), Rect.fromLTWH(400 - w - 16, over - h, w, h));
+      expect(w / h, moreOrLessEquals(9 / 16, epsilon: .001), reason: 'the camera’s shape: nothing is cut off');
       expect((at('theirs'), dim()), (screen, 0.0));
       expect(find.byType(Avatar), findsNothing);
       // Small, plain and at the very top, centred, with the time under it.
@@ -2475,6 +2572,23 @@ void main() {
       expect(tester.getCenter(time).dx, 200);
       expect(tester.getTopLeft(time).dy, lessThan(60));
       expect(find.text('End-to-end encrypted · Skibo'), findsNothing);
+      // All of my picture shows: tall while the phone is upright, wide when it is turned.
+      RTCVideoValue turned(int rotation, [double height = 720]) =>
+          RTCVideoValue(width: 1280, height: height, rotation: rotation, renderVideo: true);
+      s.localR.value = turned(270);
+      await wait(500);
+      expect(small('mine'), tile);
+      s.localR.value = turned(0);
+      await wait(500);
+      expect(small('mine'), const Size(h, w));
+      expect(at('mine').bottom, about(over));
+      expect(at('mine').right, about(400 - 16));
+      s.localR.value = turned(90, 960); // a 4:3 camera
+      await wait(500);
+      expect(small('mine'), const Size(w, 173.33));
+      s.localR.value = turned(90);
+      await wait(500);
+      expect(at('mine'), near(Rect.fromLTWH(400 - w - 16, over - h, w, h)));
       // A tap on the picture fades the buttons out, and the small one moves down into their room.
       expect((buttons(), pressable()), (1.0, true));
       await tester.tapAt(const Offset(200, 300));
@@ -2549,6 +2663,50 @@ void main() {
       await wait(500);
       expect(find.byKey(const ValueKey('theirs')), findsNothing);
       expect((small('mine'), find.byType(Avatar).evaluate().length), (tile, 1));
+
+      // What there is to say stands under the time, with a little room, and moves nothing.
+      final under = tester.getRect(time).bottom, called = tester.getRect(find.text('Rosa'));
+      Rect note(String text) =>
+          tester.getRect(find.ancestor(of: find.text(text), matching: find.byType(Container)).first);
+      expect(note('Camera off').top - under, about(10));
+      s
+        ..peerCamOff = false
+        ..reconnecting = true
+        ..changed();
+      await wait(500);
+      expect(find.text('Camera off'), findsNothing);
+      expect(note('Reconnecting…').top - under, about(10));
+      expect(note('Reconnecting…').center.dx, 200);
+      expect((tester.getRect(find.text('Rosa')), tester.getRect(time).bottom), (called, under));
+      // The small one goes under the name, the time and that, and is still held there.
+      for (final to in ['Rosa', 'Reconnecting…']) {
+        await drag('mine', tester.getCenter(find.text(to)) - at('mine').center);
+        expect(at('mine').overlaps(tester.getRect(find.text(to))), isTrue);
+        final layers = tester.widget<Stack>(
+          find.ancestor(of: find.byKey(const ValueKey('who')), matching: find.byType(Stack)).first,
+        );
+        final keys = [for (final l in layers.children) l.key];
+        expect(keys.last, const ValueKey('who'));
+        expect(keys.indexOf(const ValueKey('mine')), greaterThan(keys.indexOf(const ValueKey('buttons'))));
+      }
+      final held = at('mine');
+      final finger = await tester.startGesture(tester.getCenter(find.text('Reconnecting…')));
+      await finger.moveBy(const Offset(0, 150));
+      await tester.pump();
+      await finger.up();
+      await tester.pump();
+      expect(at('mine').top, greaterThan(held.top + 100));
+
+      // On a phone on its side there is less room: the small one still clears the buttons.
+      s
+        ..reconnecting = false
+        ..changed();
+      tester.view.physicalSize = const Size(2150, 900);
+      await wait(500);
+      expect(at('mine').bottom, lessThanOrEqualTo(at('buttons').top));
+      expect(at('mine').width / at('mine').height, moreOrLessEquals(w / h, epsilon: .01));
+      tester.view.physicalSize = const Size(1000, 2150);
+      await wait(500);
 
       // Ringing here, with my camera on already: the same backdrop behind Decline and Accept.
       final ringing = CallSession(sam, 'v2', true, false, 'ringing')
@@ -2646,7 +2804,7 @@ void main() {
       await tester.runAsync(() => node.createIdentity('Me'));
       await show(tester, HomeScreen(app: app));
       await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('You')));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle(); // the tab slides in
       await tester.scrollUntilVisible(find.text('Clear sky'), 200, scrollable: find.byType(Scrollable).last);
       await tester.ensureVisible(find.text('Clear sky'));
       await tester.pumpAndSettle();

@@ -106,6 +106,9 @@ to anyone. It's saved on your phone and in your own backup.
 
 <img src="site/assets/icons/chat.svg" width="28" align="left" alt="">
 
+**Moving around.** Tap a tab at the bottom, or swipe left or right to the one
+beside it. Back takes you to **Chats** first, and from there out of Skibo.
+
 **Search.** The search bar on **Chats** finds people by alias or by name. To
 find a message, open the chat, tap **⋮** and then **Search**. Skibo goes to the
 newest match, and the arrows take you to older and newer ones. It looks through
