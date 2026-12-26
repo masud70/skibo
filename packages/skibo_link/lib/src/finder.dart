@@ -256,6 +256,15 @@ class Finder {
 
   void callOver(String id) => _all[id]?.call = false;
 
+  /// The same, also for someone linked now: the link must not be put to rest.
+  void calling(String id, bool on) {
+    if (!on) return callOver(id);
+    _of(id)
+      ..resting = false
+      ..call = true;
+    want(id, call: true);
+  }
+
   // ---------------------------------------------------------------- attempts
 
   int get _running => _all.values.where((s) => s.trying).length;
@@ -276,8 +285,10 @@ class Finder {
       s.urgent |= urgent;
       return;
     }
-    // Everyone comes back at once (the network was down): one after another.
-    if (_running >= maxAttempts * 2 && !_reason(id)) {
+    // Everyone comes back at once (the network was down), or a message goes to
+    // a whole group: one after another. A call and the chat on screen don't
+    // wait for the others.
+    if (_running >= maxAttempts * 2 && (!_reason(id) || (_running >= maxAttempts * 3 && _rank(p) > 1))) {
       s.next = DateTime.now();
       return;
     }

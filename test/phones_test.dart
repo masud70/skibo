@@ -103,7 +103,10 @@ void main() {
     await until(() => before.last.kind == 'call', what: 'the note', ms: 9000);
     expect((before.last.out, before.last.text, before.last.result), (false, 'Missed video call', CallResult.missed));
     expect((await a.node.messages(b.id)).last.text, 'Video call · Couldn’t connect');
-    expect([for (final (cid, m) in await b.node.calls()) (cid, m.text)], [(a.id, 'Missed video call')]);
+    // The list of calls follows a moment after the chat.
+    final calls = await b.node.calls();
+    await until(() => calls.isNotEmpty, what: 'the call in the list');
+    expect([for (final (cid, m) in calls) (cid, m.text)], [(a.id, 'Missed video call')]);
     // Once, however it came.
     await ms(1500);
     expect(before.where((m) => m.kind == 'call'), hasLength(1));
@@ -272,7 +275,8 @@ void main() {
     await until(() => b.rtc.call.value?.phase == 'ringing', what: 'it to ring');
     await b.rtc.accept(withVideo: false);
     await until(() => a.rtc.call.value?.phase == 'active' && b.rtc.call.value?.phase == 'active', what: 'the call');
-    expect((a.rtc.call.value!.kind, a.rtc.call.value!.outgoing), (PathKind.sameWifi, true));
+    final call = a.rtc.call.value! as CallSession;
+    expect((call.kind, call.outgoing), (PathKind.sameWifi, true));
     await ms(1100);
     await b.rtc.hangup();
     await until(() => a.rtc.call.value == null && b.rtc.call.value == null, what: 'the end');
@@ -396,7 +400,8 @@ void main() {
       await w.meet(a, b);
       await linked(a, b);
       // tool/skibo_home.dart on a computer that others can reach.
-      final d = Wire(Door(preferredPort: 0), keeps: true), at = Host('home', 1, Net('open', v4: V4.public, v4Prefix: '51.9.9.'));
+      final d = Wire(Door(preferredPort: 0), keeps: true),
+          at = Host('home', 1, Net('open', v4: V4.public, v4Prefix: '51.9.9.'));
       w.sim.add(at, d.door);
       await d.door.open();
       d.start();
@@ -464,7 +469,13 @@ void main() {
     await store.writeDoc('contacts', [
       {
         'c': PeerCard('Ben', o.ed, o.x, o.doorbell, const []).toJson(),
-        'a': const ['192.168.1.9:47801'], 'ad': 1, 'v': true, 'lt': 'Old times', 'ls': 5, 'u': 2, 'k': true,
+        'a': const ['192.168.1.9:47801'],
+        'ad': 1,
+        'v': true,
+        'lt': 'Old times',
+        'ls': 5,
+        'u': 2,
+        'k': true,
       },
     ]);
     await store.writeDoc('peers', const ['192.168.1.9:47801']);

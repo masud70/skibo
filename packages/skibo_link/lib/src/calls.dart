@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'bytes.dart';
 import 'links.dart';
 import 'paths.dart';
+import 'rooms.dart';
 import 'times.dart';
 
 /// How a call ended, from this phone's side.
@@ -40,14 +41,59 @@ enum CallProblem {
   noMicrophone,
 }
 
-class CallSession extends ChangeNotifier {
+/// A call on this phone: with a contact, or of a group. There is one at most.
+abstract class AnyCall extends ChangeNotifier {
+  /// The contact, or the group.
   final String cid;
   final String id;
-  final bool video;
   final bool outgoing;
   String phase; // calling | ringing | connecting | active | ended
-  RTCPeerConnection? pc;
   MediaStream? local;
+  bool muted = false, speaker = false;
+  DateTime? started;
+  Timer? ringTimer;
+
+  /// This side said no to the incoming call (it is not a missed call).
+  bool declined = false;
+  AnyCall(this.cid, this.id, this.outgoing, this.phase);
+
+  bool get video;
+
+  /// My call rings at the other end. Until then the other phone is still being
+  /// reached, or its app is too old to say so.
+  bool get rings;
+
+  /// This phone's camera is open.
+  bool get films;
+
+  /// There is something to look at, so the screen should stay on.
+  bool get watched;
+
+  void set(String p) {
+    phase = p;
+    notifyListeners();
+  }
+
+  void changed() => notifyListeners();
+}
+
+/// Gives the microphone and the camera back.
+Future<void> releaseMedia(MediaStream local) async {
+  for (final track in local.getTracks()) {
+    try {
+      await track.stop();
+    } catch (_) {}
+  }
+  try {
+    await local.dispose();
+  } catch (_) {}
+}
+
+/// A call with one contact.
+class CallSession extends AnyCall {
+  @override
+  final bool video;
+  RTCPeerConnection? pc;
   MediaStream? remote;
 
   /// While a video call rings here: the camera and microphone, opened for
@@ -60,7 +106,13 @@ class CallSession extends ChangeNotifier {
   bool front = true;
   final localR = RTCVideoRenderer();
   final remoteR = RTCVideoRenderer();
-  bool muted = false, camOff = false, speaker = false, remoteSet = false;
+  bool camOff = false, remoteSet = false;
+  @override
+  bool rings = false;
+  @override
+  bool get films => local?.getVideoTracks().isNotEmpty ?? false;
+  @override
+  bool get watched => video && phase != 'ringing' && phase != 'ended';
 
   /// The other phone turned its camera off: show who it is, not black video.
   bool peerCamOff = false;
@@ -71,22 +123,10 @@ class CallSession extends ChangeNotifier {
 
   /// The path broke; WebRTC is looking for another one.
   bool reconnecting = false;
-  DateTime? started;
   String? offerSdp;
-  Timer? ringTimer;
-
-  /// This side said no to the incoming call (it is not a missed call).
-  bool declined = false;
   final pendingIce = <RTCIceCandidate>[];
 
-  CallSession(this.cid, this.id, this.video, this.outgoing, this.phase);
-
-  void set(String p) {
-    phase = p;
-    notifyListeners();
-  }
-
-  void changed() => notifyListeners();
+  CallSession(String cid, String id, this.video, bool outgoing, String phase) : super(cid, id, outgoing, phase);
 }
 
 /// Calls: sound and picture on a WebRTC connection of their own, agreed over
@@ -94,7 +134,10 @@ class CallSession extends ChangeNotifier {
 class Calls {
   final Links links;
   final LinkTimes t;
-  final current = ValueNotifier<CallSession?>(null);
+
+  /// The one call there can be: also one of a group (see [Rooms]).
+  final current = ValueNotifier<AnyCall?>(null);
+  CallSession? get _call => current.value is CallSession ? current.value as CallSession : null;
 
   /// Whether this contact's calls may ring here. One that may not is reported
   /// as silenced and left unanswered: to the caller it rings out.
@@ -169,14 +212,14 @@ class Calls {
     if (preview != null && video) {
       local = preview;
     } else {
-      if (preview != null) await _releaseMedia(preview);
+      if (preview != null) await releaseMedia(preview);
       local = await navigator.mediaDevices.getUserMedia({
         'audio': true,
         'video': video ? {'facingMode': 'user'} : false,
       });
     }
     if (s.phase == 'ended') {
-      await _releaseMedia(local);
+      await releaseMedia(local);
       return false;
     }
     s.local = local;
@@ -189,7 +232,7 @@ class Calls {
   /// app asks only while it is on screen and may use the camera already, so
   /// no permission question comes up over a ringing call.
   Future<void> preview() {
-    final s = current.value;
+    final s = _call;
     if (s == null || s.outgoing || !s.video || s.phase != 'ringing' || s.preview != null) return Future.value();
     return s._previewing ??= _preview(s).whenComplete(() => s._previewing = null);
   }
@@ -207,7 +250,7 @@ class Calls {
         'video': {'facingMode': 'user'},
       });
       if (s.phase == 'ended' || current.value != s) {
-        await _releaseMedia(stream);
+        await releaseMedia(stream);
         return;
       }
       // Kept even if the call was accepted meanwhile: _capture waits for it.
@@ -222,7 +265,7 @@ class Calls {
   /// Skibo left the screen while it rang: Android takes the camera from apps
   /// out of sight, so give it back. It comes again with [preview].
   Future<void> stopPreview() async {
-    final s = current.value;
+    final s = _call;
     if (s == null) return;
     await s._previewing;
     final p = s.preview;
@@ -231,7 +274,7 @@ class Calls {
     try {
       s.localR.srcObject = null;
     } catch (_) {}
-    await _releaseMedia(p);
+    await releaseMedia(p);
     s.changed();
   }
 
@@ -307,7 +350,7 @@ class Calls {
 
   /// The paths to a contact changed: the call may run another way now.
   void refresh(String id) {
-    final s = current.value;
+    final s = _call;
     if (s == null || s.cid != id || s.phase != 'active') return;
     final k = links.kindOfWay(id, s.way);
     if (k == s.kind) return;
@@ -321,6 +364,12 @@ class Calls {
     switch (m['k']) {
       case 'call-offer':
         await _onOffer(id, m);
+      case 'call-rings':
+        final s = _mine(id, m);
+        if (s != null && s.phase == 'calling' && !s.rings) {
+          s.rings = true;
+          s.changed();
+        }
       case 'call-answer':
         await _onAnswer(id, m);
       case 'call-ice':
@@ -341,7 +390,7 @@ class Calls {
 
   /// The call this message is about, if it comes from the one I talk to.
   CallSession? _mine(String id, Map<String, dynamic> m) {
-    final s = current.value;
+    final s = _call;
     return s != null && s.id == m['id'] && s.cid == id ? s : null;
   }
 
@@ -351,6 +400,8 @@ class Calls {
       links.send(id, {'k': 'call-end', 'id': m['id'], 'r': 'busy'});
       return;
     }
+    // Also when it stays silent here: that is nobody's business.
+    links.send(id, {'k': 'call-rings', 'id': m['id']});
     if (!allowed(id)) {
       onEnd?.call(id, out: false, video: m['video'] == true, result: CallResult.silenced, secs: 0);
       return;
@@ -365,7 +416,7 @@ class Calls {
   }
 
   Future<void> accept({required bool withVideo}) async {
-    final s = current.value;
+    final s = _call;
     if (s == null || s.phase != 'ringing') return;
     _connecting(s);
     try {
@@ -394,7 +445,7 @@ class Calls {
   }
 
   Future<void> decline() async {
-    final s = current.value;
+    final s = _call;
     if (s == null) return;
     s.declined = true;
     links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': 'declined'});
@@ -404,7 +455,7 @@ class Calls {
   /// Ends the call. [timedOut]: nobody answered in time, as opposed to the
   /// caller giving up.
   Future<void> hangup({bool timedOut = false}) async {
-    final s = current.value;
+    final s = _call;
     if (s == null) return;
     final unanswered = s.phase == 'calling';
     links.send(s.cid, {'k': 'call-end', 'id': s.id, 'r': unanswered ? 'missed' : 'hangup'});
@@ -472,22 +523,11 @@ class Calls {
     onEnd?.call(s.cid, out: s.outgoing, video: s.video, result: r, secs: r == CallResult.ok ? secs : 0);
   }
 
-  Future<void> _releaseMedia(MediaStream local) async {
-    for (final track in local.getTracks()) {
-      try {
-        await track.stop();
-      } catch (_) {}
-    }
-    try {
-      await local.dispose();
-    } catch (_) {}
-  }
-
   Future<void> _stop(CallSession s) async {
     final local = s.local, pc = s.pc, preview = s.preview;
     s.preview = null;
-    if (preview != null) await _releaseMedia(preview);
-    if (local != null) await _releaseMedia(local);
+    if (preview != null) await releaseMedia(preview);
+    if (local != null) await releaseMedia(local);
     if (pc != null) await Links.release(pc);
     for (final renderer in [s.localR, s.remoteR]) {
       if (renderer.textureId == null) continue;
@@ -501,7 +541,7 @@ class Calls {
   }
 
   void toggleMute() {
-    final s = current.value;
+    final s = _call;
     if (s == null) return;
     s.muted = !s.muted;
     for (final track in s.local?.getAudioTracks() ?? const <MediaStreamTrack>[]) {
@@ -511,7 +551,7 @@ class Calls {
   }
 
   void toggleCamera() {
-    final s = current.value;
+    final s = _call;
     if (s == null) return;
     s.camOff = !s.camOff;
     for (final track in s.local?.getVideoTracks() ?? const <MediaStreamTrack>[]) {
@@ -522,7 +562,7 @@ class Calls {
   }
 
   Future<void> switchCamera() async {
-    final s = current.value, tracks = s?.local?.getVideoTracks();
+    final s = _call, tracks = s?.local?.getVideoTracks();
     if (s == null || tracks == null || tracks.isEmpty) return;
     // Android says which camera it is now: the back one is not mirrored.
     final front = await Helper.switchCamera(tracks.first);
@@ -533,7 +573,7 @@ class Calls {
   }
 
   Future<void> toggleSpeaker() async {
-    final s = current.value;
+    final s = _call;
     if (s == null) return;
     s.speaker = !s.speaker;
     await Helper.setSpeakerphoneOn(s.speaker);

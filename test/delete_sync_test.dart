@@ -322,5 +322,226 @@ void main() {
       expect(jsonEncode(decoded), isNot(contains('old photo')));
       expect(await next.length(), cleaned.offset);
     });
+
+    // -------------------------------------------------- clearing a whole chat
+
+    Future<void> answer(Msg m) async {
+      expect(await alice.receive(b, bob.pending(a).singleWhere((e) => e['id'] == m.id)), m.id);
+      await bob.ack(a, m.id);
+    }
+
+    Future<List<String>> said(SkiboNode n, String cid) async => [for (final m in await n.messages(cid)) m.text];
+
+    Future<SkiboNode> restarted(SkiboNode n) async {
+      await n.store.settle();
+      final again = SkiboNode(Store(n.store.dir), n.vault, port: 0, lan: false);
+      addTearDown(again.stop);
+      await again.load();
+      return again;
+    }
+
+    test('clearing a chat empties it here only, and both go on writing', () async {
+      final first = await alice.sendText(b, 'one'), env = alice.pending(b).single;
+      await deliver(first);
+      await answer(await bob.sendText(a, 'two'));
+      await deliver(await alice.sendText(b, 'three'));
+      final c = bob.contacts[a]!, last = c.lastTs, events = <String>[];
+      expect(c.unread, 2);
+      final sub = bob.events.listen((e) => events.add(e.type));
+      final outbox = jsonEncode(await bob.store.readDoc('outbox'));
+      await bob.clearChat(a);
+      expect(await bob.messages(a), isEmpty);
+      expect((c.unread, c.lastText, c.lastTs, c.clearing), (0, null, last, false));
+      expect(events, contains('cleared'));
+      await sub.cancel();
+      expect(jsonEncode(await bob.store.readDoc('outbox')), outbox, reason: 'nobody is told');
+      expect(await said(alice, b), ['one', 'two', 'three']);
+      final export = jsonEncode(await bob.exportArchive());
+      for (final word in ['one', 'two', 'three']) {
+        expect(export, isNot(contains('"$word"')));
+      }
+      // The same message once more, by another way.
+      expect(await bob.receive(a, env), first.id);
+      expect(await bob.messages(a), isEmpty);
+
+      await deliver(await alice.sendText(b, 'four', reply: ReplyRef.to(first)));
+      await answer(await bob.sendText(a, 'five'));
+      expect((await said(bob, a), c.unread, c.lastText).toString(), '([four, five], 1, five)');
+      expect(await said(alice, b), ['one', 'two', 'three', 'four', 'five']);
+      final again = await restarted(bob);
+      expect(await said(again, a), ['four', 'five']);
+      expect(await again.receive(a, env), first.id);
+      expect(await said(again, a), ['four', 'five']);
+    });
+
+    test('what was not delivered when I cleared the chat still arrives, even if they start over', () async {
+      final text = await alice.sendText(b, 'on its way');
+      final file = await alice.sendMedia(b, MediaKind.file, Uint8List(1800), caption: 'the plan');
+      await alice.clearChat(b);
+      expect(await alice.messages(b), isEmpty);
+      final again = await restarted(alice);
+      expect(await again.messages(b), isEmpty);
+      expect(again.pending(b).map((e) => e['id']), [text.id, file.id]);
+      // Bob has a new phone meanwhile: all of it has to be sealed once more.
+      final other = await engine('Other');
+      addTearDown(other.stop);
+      await other.importArchive(await bob.exportArchive());
+      final sealed = jsonEncode(again.pending(b));
+      for (final env in other.pending(a)) {
+        await again.receive(b, env);
+      }
+      expect(again.pending(b).map((e) => e['id']), [text.id, file.id]);
+      expect(jsonEncode(again.pending(b)), isNot(sealed));
+      for (final env in again.pending(b)) {
+        expect(await other.receive(a, env), env['id']);
+        await again.ack(b, env['id']);
+      }
+      expect(await said(other, a), ['on its way', 'the plan']);
+      final inbound = (await other.messages(a)).last, hidden = (await again.outgoingFile(b, file.id))!;
+      await other.requestMedia(a, inbound);
+      await other.appendMedia(a, inbound, 0, await again.mediaFiles.window(b, file.id, hidden.media!, 0, 1));
+      await other.finishMedia(a, inbound);
+      expect(await other.mediaBytes(a, inbound), Uint8List(1800));
+      await again.link.onRing!(b, 'media-ok', {'id': file.id});
+      // Now nothing of it is left here.
+      expect(await again.outgoingFile(b, file.id), isNull);
+      expect(await again.mediaFiles.sealedFile(b, file.id, true).exists(), isFalse);
+      expect(await again.store.readDoc('delivery-only'), {b: isEmpty});
+      expect(await again.messages(b), isEmpty);
+    });
+
+    test('clearing removes the files Skibo holds, and none in the gallery', () async {
+      final gallery = <String, Uint8List>{};
+      bob.publishGallery = (media, stream) async {
+        final data = BytesBuilder();
+        await for (final part in stream) {
+          data.add(part);
+        }
+        // Still being saved when the chat is cleared.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        gallery['photo'] = data.takeBytes();
+        return 'photo';
+      };
+      bob.deleteGallery = (location, size) async => gallery.remove(location) != null;
+      Future<Msg> get(MediaKind kind, Uint8List bytes) async {
+        final m = await alice.sendMedia(b, kind, bytes), item = await deliver(m);
+        await bob.requestMedia(a, item);
+        for (var i = 0; i < m.media!.count; i++) {
+          await bob.appendMedia(a, item, i, await alice.mediaFiles.window(b, m.id, m.media!, i, i + 1));
+        }
+        await bob.finishMedia(a, item);
+        return item;
+      }
+
+      final bytes = Uint8List(81000)..setAll(0, [0xff, 0xd8]);
+      final photo = await get(MediaKind.photo, bytes);
+      await bob.clearChat(a);
+      expect(gallery['photo'], bytes);
+      bob.publishGallery = null;
+      final doc = await get(MediaKind.file, Uint8List(500));
+      expect(await bob.mediaFiles.filesOf(a), hasLength(1));
+      final waiting = await deliver(await alice.sendMedia(b, MediaKind.file, Uint8List(9000)));
+      expect(bob.contacts[a]!.waitingMedia, isTrue);
+      await bob.clearChat(a);
+      expect(await bob.mediaFiles.filesOf(a), isEmpty);
+      expect(gallery['photo'], bytes);
+      expect([photo.st, doc.st, waiting.st], everyElement('deleted'));
+      expect(bob.contacts[a]!.waitingMedia, isFalse);
+      final key = await BackupKey.fromPassword('backup', memory: 8192, iterations: 1);
+      final file = File('${tmp.path}/cleared.skibo');
+      await writeMediaBackup(bob, key, file);
+      final decoded = await openBackupWithKeys((await BackupSource.read(file)).metadata, [key]);
+      expect(decoded['attachments'], isEmpty);
+    });
+
+    test('a backup from before a chat was cleared does not bring it back', () async {
+      await deliver(await alice.sendText(b, 'old'));
+      // The clock of the other phone is an hour ahead.
+      final ahead = DateTime.now().millisecondsSinceEpoch + 3600 * 1000;
+      final odd = Msg('ahead-of-its-tim', false, ahead, 'ahead', 'text', 'received');
+      (await bob.messages(a)).add(odd);
+      final late = await alice.sendText(b, 'written before, here after');
+      final before = await bob.exportArchive();
+      await bob.clearChat(a);
+      await bob.mergeHistory([bob.checkSyncArchive(before)]);
+      expect(await bob.messages(a), isEmpty);
+      await deliver(late);
+      final after = await bob.exportArchive();
+      await bob.mergeHistory([bob.checkSyncArchive(before), bob.checkSyncArchive(after)]);
+      expect(await said(bob, a), ['written before, here after']);
+
+      // On a phone set up from the old backup, the newer one says it is gone.
+      final other = await engine('Other');
+      addTearDown(other.stop);
+      await other.importArchive(before);
+      expect(await said(other, a), ['old', 'ahead']);
+      for (var i = 0; i < 2; i++) {
+        await other.mergeHistory([other.checkSyncArchive(before), other.checkSyncArchive(after)]);
+        expect(await said(other, a), ['written before, here after']);
+        expect(other.contacts[a]!.clearedAt, bob.contacts[a]!.clearedAt);
+      }
+      // Cleared again: that goes for the newer backup as well.
+      await bob.clearChat(a);
+      await bob.mergeHistory([bob.checkSyncArchive(before), bob.checkSyncArchive(after)]);
+      expect(await bob.messages(a), isEmpty);
+      expect((await restarted(bob)).contacts[a]!.clearedAt, bob.contacts[a]!.clearedAt);
+    });
+
+    test('the list of calls stays when a chat is cleared, and none of them comes twice', () async {
+      await bob.logCall(a, out: true, video: false, result: CallResult.ok, secs: 40);
+      final note = {'id': 'note-1', 'at': DateTime.now().millisecondsSinceEpoch, 'video': true};
+      expect(await bob.link.onRing!(a, 'note', note), isTrue);
+      final before = await bob.exportArchive();
+      // Never read apart from the chats so far, as after an update from 1.0.1.
+      await bob.store.deleteDoc('calls');
+      final again = await restarted(bob);
+      await again.clearChat(a);
+      expect(await again.messages(a), isEmpty);
+      expect((await again.calls()).map((e) => e.$2.result), [CallResult.missed, CallResult.ok]);
+      expect(await again.link.onRing!(a, 'note', note), isTrue);
+      await again.mergeHistory([again.checkSyncArchive(before)]);
+      expect(await again.messages(a), isEmpty);
+      expect(await (await restarted(again)).calls(), hasLength(2));
+    });
+
+    test('clearing that was cut short goes on after a restart', () async {
+      await deliver(await alice.sendText(b, 'gone after restart'));
+      final file = await deliver(await alice.sendMedia(b, MediaKind.file, Uint8List(700)));
+      final before = await bob.exportArchive();
+      await bob.clearChat(a);
+      final contacts = await bob.store.readDoc('contacts') as List;
+      (contacts.single as Map)['cg'] = true;
+      await bob.store.writeDoc('contacts', contacts);
+      final old = (before['logs'] as Map).entries.single;
+      await bob.store.writeLog(old.key, List<Map<String, dynamic>>.from(old.value));
+      final part = bob.mediaFiles.sealedFile(a, file.id, false);
+      await part.create(recursive: true);
+      final again = await restarted(bob);
+      expect(await again.messages(a), isEmpty);
+      expect(again.contacts[a]!.clearing, isFalse);
+      expect(await again.store.readLog(old.key), isEmpty);
+      expect(await part.exists(), isFalse);
+      expect((await restarted(again)).contacts[a]!.clearing, isFalse);
+    });
+
+    test('someone I blocked is added again only if I say so, without what they wrote meanwhile', () async {
+      bob.contacts[a]!.alias = 'Al';
+      await bob.setBlocked(a, true);
+      final link = await alice.inviteLink();
+      await expectLater(
+        bob.addFromInvite(link),
+        throwsA(isA<FormatException>().having((e) => e.message, 'message', 'You blocked Al.')),
+      );
+      expect(bob.contacts[a]!.blocked, isTrue);
+      final m = await alice.sendText(b, 'why?'), env = alice.pending(b).last;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await bob.addFromInvite(link, unblock: true);
+      expect((bob.contacts[a]!.blocked, bob.contacts[a]!.alias), (false, 'Al'));
+      expect(await bob.receive(a, env), m.id);
+      await alice.ack(b, m.id);
+      expect(await bob.messages(a), isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect((await deliver(await alice.sendText(b, 'thanks'))).text, 'thanks');
+    });
   });
 }

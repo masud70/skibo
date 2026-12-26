@@ -23,7 +23,7 @@ void main() {
     await w.close();
   });
 
-  CallSession? now(Phone p) => p.link.currentCall.value;
+  CallSession? now(Phone p) => p.link.currentCall.value as CallSession?;
   String? phase(Phone p) => now(p)?.phase;
 
   Future<void> linked(Phone a, Phone b, {int ms = 5000}) =>
@@ -182,6 +182,8 @@ void main() {
     expect((a.called.last, b.called.last), (('Ben', true, CallResult.cancelled), ('Anna', false, CallResult.missed)));
 
     await a.link.call(b.id, video: false); // and nobody answers, for 40 s
+    expect((phase(a), now(a)!.rings), ('calling', false));
+    await until(() => now(a)!.rings, what: 'word that it rings there');
     await until(() => a.called.length == 3 && b.called.length == 3, what: 'the end of ringing', ms: 6000);
     expect((a.called.last, b.called.last), (('Ben', true, CallResult.noAnswer), ('Anna', false, CallResult.missed)));
 
@@ -189,6 +191,7 @@ void main() {
     await a.link.call(b.id, video: false);
     await until(() => b.called.length == 4, what: 'the silenced call');
     expect(b.called.last, ('Anna', false, CallResult.silenced));
+    await until(() => now(a)!.rings, what: 'word that it rings, though it does not');
     expect((phase(b), phase(a)), (null, 'calling'), reason: 'to Anna it just rings');
     await a.link.calls.hangup();
     await over([a, b]);

@@ -588,7 +588,9 @@ String clockText(int ms) => '${ms ~/ 60000}:${(ms ~/ 1000 % 60).toString().padLe
 /// closed while its bubble is far up.
 class NowPlaying extends StatelessWidget {
   final ChatAudio audio;
-  final String name;
+
+  /// Who sent it, if not me.
+  final String Function(Msg) name;
   const NowPlaying({super.key, required this.audio, required this.name});
 
   @override
@@ -598,7 +600,7 @@ class NowPlaying extends StatelessWidget {
       final m = audio.msg;
       if (m == null || (!audio.playing && !audio.loading && audio.position == 0)) return const SizedBox.shrink();
       final cs = Theme.of(context).colorScheme;
-      final who = m.out ? 'You' : name;
+      final who = m.out ? 'You' : name(m);
       final what = m.media!.kind == MediaKind.voice ? 'Voice note' : 'Audio';
       return Material(
         color: cs.surfaceContainer,
@@ -821,7 +823,7 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
   }
 
   Future<void> _validate() async {
-    if (_checking || !m.complete) return;
+    if (_checking || !_whole) return;
     _checking = true;
     final location = m.location;
     try {
@@ -895,6 +897,20 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
   Msg get m => widget.message;
   Attachment get a => m.media!;
   bool get _available => !_missing && (m.canUnsend || m.complete);
+
+  /// Null: a chat with one contact.
+  Group? get _g => widget.app.node.groups[widget.cid];
+
+  /// All of it is here. What I send to a group stays, for whoever gets it later.
+  bool get _whole => m.complete || (_g != null && m.canUnsend);
+
+  /// Whether files may come in this chat.
+  bool get _open {
+    if (_g case final g?) return g.active;
+    final c = widget.app.node.contacts[widget.cid];
+    return c != null && !c.blocked && c.known;
+  }
+
   Future<Uint8List> _photoBytes() => widget.app.node.inGallery(m)
       ? widget.app.native.galleryPhoto(m.location)
       : widget.app.node.mediaBytes(widget.cid, m);
@@ -903,15 +919,18 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
     final app = widget.app, cid = widget.cid;
     if (_opening) return;
     if (!_available) {
-      if (m.out) return;
-      final c = app.node.contacts[cid];
-      if (c == null || c.blocked || !c.known) return;
-      if (m.st == 'waiting') {
-        app.rtc!.retry(cid);
-        app.rtc!.media.refresh(cid);
-      } else {
+      if (m.out || !_open) return;
+      final group = _g != null;
+      if (m.st != 'waiting') {
         await app.native.galleryAccess();
         await app.node.requestMedia(cid, m);
+        if (group) app.rtc!.media.retry(m);
+      } else if (group) {
+        app.rtc!.media.retry(m);
+        app.node.seekFile(cid, m, now: true);
+      } else {
+        app.rtc!.retry(cid);
+        app.rtc!.media.refresh(cid);
       }
       return;
     }
@@ -922,7 +941,7 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
         return;
       }
       final file = a.kind == MediaKind.file;
-      if (!app.node.inGallery(m) && m.complete) {
+      if (!app.node.inGallery(m) && _whole) {
         if (!await app.native.galleryAccess()) {
           if (mounted) {
             mediaNotice(
@@ -983,26 +1002,30 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
     return ListenableBuilder(
       listenable: rtc.media,
       builder: (context, _) {
-        final cid = widget.cid, c = widget.app.node.contacts[cid];
+        final cid = widget.cid, c = widget.app.node.contacts[cid], group = _g != null;
         final preparing = m.st == 'preparing';
         final direct = rtc.media.direct(cid),
             progress = preparing
                 ? m.prepared
-                : direct
+                : direct || group
                 ? rtc.media.progress(m)
                 : null;
-        final waiting = !m.out && !_available, sending = preparing || m.canUnsend;
+        // Sent to a group, it is on its way for as long as someone lacks it: no
+        // progress, and deleting it takes it back.
+        final waiting = !m.out && !_available, sending = preparing || (m.canUnsend && !group);
         // They may download it: one tap.
-        final allow = m.st == 'offered' && c?.blocked == false && c?.known == true;
+        final allow = m.st == 'offered' && _open;
         // Short: the time goes after it on the same line.
         final String? status;
         if (preparing) {
           status = 'Preparing · ${(m.prepared * 100).floor()}%';
         } else if (_missing || m.st == 'unavailable') {
           status = 'No longer on this phone';
+        } else if (group && waiting && !_open) {
+          status = 'Not downloaded';
         } else if ((sending || waiting) && c?.blocked == true) {
           status = 'Transfer paused';
-        } else if (waiting && c?.known != true) {
+        } else if (waiting && !group && c?.known != true) {
           status = 'Accept to receive media';
         } else if (allow) {
           status = null;
@@ -1010,6 +1033,9 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
           status = 'Couldn’t download · Tap to retry';
         } else if (sending && m.awaitingPermission && progress == null) {
           status = 'Waiting to be accepted';
+        } else if (group && waiting) {
+          // From whoever has it: its sender, or another member.
+          status = progress == null ? 'Waiting for a member who has it' : 'Receiving · ${(progress * 100).round()}%';
         } else if (waiting || sending) {
           status = !direct
               ? 'Waiting for connection'
@@ -1028,7 +1054,7 @@ class _ChatAttachmentState extends State<ChatAttachment> with WidgetsBindingObse
                 m.st == 'offered' ||
                 (m.out && a.kind == MediaKind.file) || // the sender has it already
                 (sending && !(a.kind == MediaKind.photo && _available)) ||
-                (waiting && (c?.blocked != false || c?.known != true)));
+                (waiting && !_open));
         // Download, retry or unsend: the one thing to do now. As big as play on a voice note or audio
         // (a photo or video makes its own, larger).
         const round = 40.0;

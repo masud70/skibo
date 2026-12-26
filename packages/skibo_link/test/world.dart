@@ -94,6 +94,9 @@ class Phone {
 
   /// Calls that are over: with whom, whether they were mine, and the result.
   final called = <(String, bool, String)>[];
+
+  /// The same for calls of a whole group.
+  final ended = <RoomEnd>[];
   static final _clock = Stopwatch()..start();
   Phone(this.w, this.host, this.at) {
     link
@@ -110,6 +113,14 @@ class Phone {
       ..onCallEnd = ((id, {required out, required video, required result, required secs}) =>
           called.add((host.people[id]!.name, out, result)))
       ..onRing = _ring;
+  }
+
+  /// Everyone I know is in one group, unless [group] says who.
+  List<Phone>? group;
+  void inGroup() {
+    link.rooms
+      ..members = ((room) => room == 'group' ? [for (final p in group ?? w.phones) if (p != this) p.id] : const [])
+      ..onEnd = ((_, end) => ended.add(end));
   }
 
   /// The secret in my invite.

@@ -6,6 +6,8 @@ import '../app_state.dart';
 import '../core/invite.dart';
 import '../core/models.dart';
 import 'chat.dart';
+import 'invite_picture.dart';
+import 'photos.dart';
 import 'scan.dart';
 import 'status.dart';
 import 'widgets.dart';
@@ -49,14 +51,23 @@ class _InviteScreenState extends State<InviteScreen> {
             Text(app.node.me!.name, textAlign: TextAlign.center,
                 style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            Text('Let a friend scan this under Add contact in Skibo, or with their phone camera. You can also send them the link. '
-                'Anyone with it can add you, so share it only with people you trust.',
+            Text('Let a friend scan this under Add contact in Skibo, or with their phone camera. '
+                'You can also send them the link, or this code as a picture. '
+                'Anyone who has one of them can add you, so share it only with people you trust.',
                 textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
             const SizedBox(height: 24),
             FilledButton.icon(
               icon: const Icon(Icons.ios_share),
               label: const Text('Share invite link'),
               onPressed: () => app.native.share('Here’s my private invite to Skibo.\n$link'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(64, 52)),
+              icon: const Icon(Icons.qr_code_2),
+              label: const Text('Share QR code'),
+              onPressed: () async =>
+                  app.native.sharePicture(await invitePicture(link, app.node.me!.name), 'Skibo invite.png'),
             ),
             const SizedBox(height: 10),
             OutlinedButton.icon(
@@ -111,7 +122,7 @@ class _AddContactScreenState extends State<AddContactScreen> {
   late final _text = TextEditingController(text: widget.initial ?? '');
   Invite? _inv;
   String? _err;
-  bool _busy = false;
+  bool _busy = false, _reading = false, _asking = false;
   bool get _connecting => linkCode('connect', _text.text) != null;
 
   @override
@@ -120,11 +131,45 @@ class _AddContactScreenState extends State<AddContactScreen> {
     _parse();
   }
 
-  void _parse() => setState(() {
-        _inv = Invite.parse(_text.text);
-        _err = _text.text.trim().isNotEmpty && _inv == null && !_connecting
-            ? 'That doesn’t look like a Skibo link.' : null;
-      });
+  void _parse() {
+    setState(() {
+      _inv = Invite.parse(_text.text);
+      _err = _text.text.trim().isNotEmpty && _inv == null && !_connecting
+          ? 'That doesn’t look like a Skibo link.' : null;
+    });
+    // Not while this screen is still being built.
+    if (_blocked != null) WidgetsBinding.instance.addPostFrameCallback((_) => _askUnblock());
+  }
+
+  /// The person behind the invite, if I blocked them.
+  Contact? get _blocked => switch (widget.app.node.contacts[_inv?.card.id]) {
+        final c? when c.blocked => c,
+        _ => null,
+      };
+
+  /// Nobody I blocked comes back just because I scanned their code.
+  Future<void> _askUnblock() async {
+    final c = _blocked;
+    if (c == null || _asking || _busy || !mounted) return;
+    _asking = true;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(Icons.block, color: Theme.of(ctx).colorScheme.error),
+        title: Text('You blocked ${c.name}'),
+        content: const Text('Unblock them? Then their messages, calls and strands can reach you again.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Unblock')),
+        ],
+      ),
+    );
+    _asking = false;
+    if (!mounted) return;
+    if (yes == true) return _add(unblock: true);
+    _text.clear();
+    _parse();
+  }
 
   Future<void> _paste() async {
     final d = await Clipboard.getData(Clipboard.kTextPlain);
@@ -146,12 +191,31 @@ class _AddContactScreenState extends State<AddContactScreen> {
     _parse();
   }
 
-  Future<void> _add() async {
+  /// Reads the code in a picture from the gallery, such as one a friend sent.
+  Future<void> _upload() async {
+    setState(() => _reading = true);
+    final picture = await pickPhoto(context, PhotoChoice.gallery);
+    final code = picture == null ? null : await widget.app.native.readCode(picture);
+    if (!mounted) return;
+    setState(() => _reading = false);
+    if (picture == null) return;
+    if (code != null && hasSkiboLink(code)) {
+      _text.text = code;
+      _parse();
+    } else {
+      setState(() => _err = code == null
+          ? 'No QR code found in that picture. Choose one that shows the whole code, sharp and with white around it.'
+          : 'The code in that picture isn’t a Skibo code.');
+    }
+  }
+
+  Future<void> _add({bool unblock = false}) async {
+    if (!unblock && _blocked != null) return _askUnblock(); // since the link was read
     setState(() => _busy = true);
     try {
       final c = _connecting
           ? await widget.app.node.applyConnectionLink(_text.text)
-          : await widget.app.node.addFromInvite(_text.text);
+          : await widget.app.node.addFromInvite(_text.text, unblock: unblock);
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => ChatScreen(app: widget.app, cid: c.id)));
@@ -181,14 +245,22 @@ class _AddContactScreenState extends State<AddContactScreen> {
               'Keep both phones in Skibo while they connect.'
             : inv != null
                 ? 'Check that this is who you want to add.'
-                : 'Scan the QR code on your friend’s phone, or paste a Skibo invite or connection link.',
+                : 'Scan the QR code on your friend’s phone. If they sent you the code as a picture, upload it here. '
+                  'You can also paste their invite or connection link.',
             style: t.bodyLarge?.copyWith(color: cs.onSurfaceVariant)),
         const SizedBox(height: 16),
         if (inv == null && !_connecting) ...[
           FilledButton.icon(
             icon: const Icon(Icons.qr_code_scanner),
             label: const Text('Scan a QR code'),
-            onPressed: _busy ? null : _scan,
+            onPressed: _busy || _reading ? null : _scan,
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(64, 52)),
+            icon: const Icon(Icons.image_search),
+            label: Text(_reading ? 'Reading…' : 'Upload QR code'),
+            onPressed: _busy || _reading ? null : _upload,
           ),
           const SizedBox(height: 16),
         ],

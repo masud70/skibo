@@ -6,6 +6,7 @@ import 'package:skibo_link/skibo_link.dart';
 import 'invite.dart';
 import 'media.dart';
 
+export 'group.dart';
 export 'media.dart' show Attachment, MediaKind, ReceiveRule, MediaBackup;
 
 export 'package:skibo_link/skibo_link.dart' show CallResult;
@@ -76,18 +77,40 @@ class Identity {
   );
 }
 
-class Contact implements LinkPeer {
+/// A conversation in the list of chats: with one contact, or in a group.
+abstract interface class Chat {
+  String get id;
+  abstract String? lastText;
+  abstract int lastTs, unread;
+
+  /// Something in it is not downloaded yet: only then its messages are looked
+  /// through when a link comes up.
+  abstract bool waitingMedia;
+
+  /// Up to when I cleared this conversation, in ms; 0 for never. What a backup
+  /// from before that has of it does not come back.
+  abstract int clearedAt;
+
+  /// That is under way. If Skibo is closed meanwhile, it is finished later.
+  abstract bool clearing;
+}
+
+class Contact implements LinkPeer, Chat {
   PeerCard card;
   @override
   List<String> addrs;
   int added;
   bool verified;
+  @override
   String? lastText;
-  int lastTs;
-  int unread;
-
-  /// Only scan chat logs with a pending download when a link comes up.
+  @override
+  int lastTs, unread;
+  @override
   bool waitingMedia;
+  @override
+  int clearedAt;
+  @override
+  bool clearing;
 
   /// The invite token we used to add them, kept until they answer. While it is
   /// set, every ring to them carries it, so an invite still lands if their
@@ -112,6 +135,18 @@ class Contact implements LinkPeer {
   /// The last time they were blocked, and unblocked. Messages written in
   /// between wait on their phone; when they arrive, they are dropped.
   int blockedAt, unblockedAt;
+
+  /// Not a contact, but in a group with me: our phones reach each other for
+  /// what is written there. They are in no list of mine, cannot call me or
+  /// write to me alone, and see no strands. Never [known].
+  bool groupOnly;
+
+  /// Their Skibo knows groups, as it said when we were last connected.
+  bool groups;
+
+  /// Shares no group with me any more: kept this long at most, until they
+  /// have heard that.
+  int partedAt;
 
   /// The version of their profile photo held on this phone ('' for none).
   String photoV;
@@ -153,6 +188,11 @@ class Contact implements LinkPeer {
     this.proven = true,
     this.bellAt = 0,
     this.alias,
+    this.groupOnly = false,
+    this.groups = false,
+    this.partedAt = 0,
+    this.clearedAt = 0,
+    this.clearing = false,
   }) : added = added ?? DateTime.now().millisecondsSinceEpoch;
 
   @override
@@ -173,7 +213,9 @@ class Contact implements LinkPeer {
   @override
   String? get token => tok;
   @override
-  int get lastActive => max(lastTs, added);
+  int get lastActive => groupOnly ? lastTs : max(lastTs, added);
+  @override
+  bool get helped => known || groupOnly;
 
   Map<String, dynamic> toJson() => {
     'c': card.toJson(), 'a': addrs, 'ad': added, 'v': verified, //
@@ -185,6 +227,11 @@ class Contact implements LinkPeer {
     if (blockedAt > 0) ...{'ba': blockedAt, 'ua': unblockedAt},
     if (epoch > 0) 'ep': epoch,
     if (alias != null) 'al': alias,
+    if (groupOnly) 'go': true,
+    if (groups) 'gr': true,
+    if (partedAt > 0) 'pa': partedAt,
+    if (clearedAt > 0) 'ca': clearedAt,
+    if (clearing) 'cg': true,
   };
 
   static Contact fromJson(Map j) => Contact(
@@ -210,6 +257,11 @@ class Contact implements LinkPeer {
     proven: j['pr'] ?? j['tk'] == null,
     bellAt: j['mb'] ?? (j['tk'] == null ? 1 : 0),
     alias: j['al'],
+    groupOnly: j['go'] == true,
+    groups: j['gr'] == true,
+    partedAt: j['pa'] ?? 0,
+    clearedAt: j['ca'] ?? 0,
+    clearing: j['cg'] == true,
   );
 }
 
@@ -223,17 +275,20 @@ class ReplyRef {
 
   /// What the original was, when it was media: its icon in the quote.
   final MediaKind? kind;
-  const ReplyRef(this.id, this.text, {required this.mine, this.kind});
+
+  /// In a group: who wrote the original, by their place in [Group.roster].
+  final int? by;
+  const ReplyRef(this.id, this.text, {required this.mine, this.kind, this.by});
 
   factory ReplyRef.to(Msg m) =>
-      ReplyRef(m.id, snippet(m.media == null ? m.text : m.preview), mine: m.out, kind: m.media?.kind);
+      ReplyRef(m.id, snippet(m.media == null ? m.text : m.preview), mine: m.out, kind: m.media?.kind, by: m.by);
 
   static String snippet(String s) {
     final line = s.replaceAll(RegExp(r'\s+'), ' ').trim();
     return line.runes.length <= maxSnippet ? line : '${String.fromCharCodes(line.runes.take(maxSnippet - 1))}…';
   }
 
-  Map<String, dynamic> toJson() => {'id': id, 'x': text, 'mine': mine, if (kind != null) 'kind': kind!.name};
+  Map<String, dynamic> toJson() => {'id': id, 'x': text, 'mine': mine, if (kind != null) 'kind': kind!.name, 'by': ?by};
 
   /// From the log on this phone, or with [theirs] from a message that came
   /// in. Anything malformed is no reply at all, never a lost message.
@@ -245,7 +300,13 @@ class ReplyRef {
     }
     if (text.length > 4 * maxSnippet) return null;
     final kind = MediaKind.values.where((k) => k.name == j['kind']).firstOrNull;
-    return ReplyRef(id, snippet(text), mine: theirs ? !mine : mine, kind: kind);
+    return ReplyRef(
+      id,
+      snippet(text),
+      mine: theirs ? !mine : mine,
+      kind: kind,
+      by: j['by'] is int ? j['by'] as int : null,
+    );
   }
 }
 
@@ -256,11 +317,26 @@ class Msg {
   final bool out;
   final int ts;
   final String text;
-  final String kind; // text | media | call
+  final String kind; // text | media | call | news
   final Attachment? media;
+
+  /// In a group: who wrote it, by their place in [Group.roster]. Null for mine.
+  final int? by;
+
+  /// In a group: whom I sent it to, who has it, and who read it.
+  final List<int> to;
+  final Set<int> got = {}, saw = {};
+
+  /// Something that happened in a group (kind 'news'): what, and the people
+  /// it is about, by their place in [Group.roster]. See [Groups.newsText].
+  final Map<String, dynamic>? news;
 
   /// The message this one answers.
   ReplyRef? reply;
+
+  /// In a group, when it came late: the message it was put in front of. In the
+  /// log on this phone they are in the order they came.
+  String? before;
 
   static const deleteWindow = Duration(minutes: 10);
 
@@ -320,6 +396,9 @@ class Msg {
     this.video = false,
     this.result = CallResult.ok,
     this.secs = 0,
+    this.by,
+    this.to = const [],
+    this.news,
   });
 
   static const _rank = {'pending': 0, 'sent': 1, 'delivered': 2, 'received': 2, 'seen': 3};
@@ -364,6 +443,12 @@ class Msg {
     if (permissionRevision > 0) 'revision': permissionRevision,
     if (awaitingPermission) 'ask': true,
     if (kind == 'call') ...{'v': video, 'r': result, 'd': secs},
+    'by': ?by,
+    if (to.isNotEmpty) 'to': to,
+    if (got.isNotEmpty) 'got': [...got],
+    if (saw.isNotEmpty) 'saw': [...saw],
+    'nw': ?news,
+    'bf': ?before,
   };
 
   static Msg fromJson(Map j) {
@@ -374,22 +459,29 @@ class Msg {
       return Msg(j['id'], out, j['ts'], text, kind, j['st'], video: video, result: result, secs: secs);
     }
     return Msg(
-      j['id'],
-      j['o'],
-      j['ts'],
-      text,
-      kind,
-      j['st'], //
-      permissionRevision: j['revision'] as int? ?? 0,
-      awaitingPermission: j['ask'] == true,
-      location: j['loc'] as String? ?? '',
-      approved: j['allow'] == true,
-      media: kind == 'media' ? Attachment.tryParse(j['media']) : null,
-      reply: ReplyRef.tryParse(j['re']),
-      video: j['v'] == true,
-      result: j['r'] as String? ?? CallResult.ok,
-      secs: j['d'] as int? ?? 0,
-    )..historyOnly = j['historyOnly'] == true;
+        j['id'],
+        j['o'],
+        j['ts'],
+        text,
+        kind,
+        j['st'], //
+        permissionRevision: j['revision'] as int? ?? 0,
+        awaitingPermission: j['ask'] == true,
+        location: j['loc'] as String? ?? '',
+        approved: j['allow'] == true,
+        media: kind == 'media' ? Attachment.tryParse(j['media']) : null,
+        reply: ReplyRef.tryParse(j['re']),
+        video: j['v'] == true,
+        result: j['r'] as String? ?? CallResult.ok,
+        secs: j['d'] as int? ?? 0,
+        by: j['by'] as int?,
+        to: List<int>.from(j['to'] as List? ?? const []),
+        news: j['nw'] is Map ? Map<String, dynamic>.from(j['nw'] as Map) : null,
+      )
+      ..historyOnly = j['historyOnly'] == true
+      ..before = j['bf'] as String?
+      ..got.addAll(List<int>.from(j['got'] as List? ?? const []))
+      ..saw.addAll(List<int>.from(j['saw'] as List? ?? const []));
   }
 
   static (bool, bool, String, int) _oldCall(String text, bool out) {

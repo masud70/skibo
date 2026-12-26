@@ -38,10 +38,43 @@ Future<PhotoChoice?> askPhotoSource(BuildContext context, {required String title
       ),
     );
 
+/// A round photo with a camera on it: tap it for another one. Without [onTap],
+/// only the photo.
+class PhotoButton extends StatelessWidget {
+  final Widget child;
+  final String label;
+  final VoidCallback? onTap;
+  const PhotoButton({super.key, required this.child, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    if (onTap == null) return child;
+    final cs = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      child: Stack(clipBehavior: Clip.none, children: [
+        child,
+        Positioned(
+          right: 0,
+          bottom: 0,
+          child: Material(
+            color: cs.primary,
+            shape: CircleBorder(side: BorderSide(color: cs.surface, width: 3)),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Icon(Icons.photo_camera_outlined, size: 20, color: cs.onPrimary, semanticLabel: label),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
 /// A photo from the camera or gallery, scaled down to [maxSide] and
-/// compressed by Android, so it is small enough to send phone to phone.
-Future<Uint8List?> pickPhoto(BuildContext context, PhotoChoice from,
-    {required double maxSide, required int quality}) async {
+/// compressed by Android, so it is small enough to send phone to phone. As it
+/// is without them.
+Future<Uint8List?> pickPhoto(BuildContext context, PhotoChoice from, {double? maxSide, int? quality}) async {
   try {
     final f = await ImagePicker().pickImage(
       source: from == PhotoChoice.camera ? ImageSource.camera : ImageSource.gallery,

@@ -26,7 +26,7 @@ class Ratchet {
   /// once, so a second copy that comes another way is known by its ID.
   final unkept = <String>{};
 
-  static const maxSkip = 500, _maxUnkept = 500;
+  static const maxSkip = 500, maxUnkept = 500;
 
   Ratchet._(this.rk, this.dhsSeed, this.dhsPub);
 
@@ -147,7 +147,7 @@ class Ratchet {
         'nr': nr,
         'pn': pn,
         'sk': Map<String, String>.from(skipped),
-        if (unkept.isNotEmpty) 'uk': unkept.skip(max(0, unkept.length - _maxUnkept)).toList(),
+        if (unkept.isNotEmpty) 'uk': unkept.skip(max(0, unkept.length - maxUnkept)).toList(),
       };
 
   void _load(Map<String, dynamic> j) {

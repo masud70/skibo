@@ -51,19 +51,23 @@ extension MessageDeletion on SkiboNode {
     for (final entry in transfers.entries) {
       final cid = entry.key as String;
       for (final e in (entry.value as Map).entries) {
-        _keepDelivery(cid, e.key as String, e.value as int);
+        final id = e.key as String, v = e.value;
+        v is Map ? (_deliveryOnly[cid] ??= {})[id] = Msg.fromJson(v) : _keepDelivery(cid, id, v as int);
       }
     }
     // Recover a crash between committing the decision and saving the outbox.
-    for (final cid in _deletions.keys.where(contacts.containsKey)) {
-      await _queueDeletions(cid);
+    for (final cid in _deletions.keys.where((id) => chat(id) != null)) {
+      if (contacts.containsKey(cid)) await _queueDeletions(cid);
       final pending = _deletions[cid]!.values.where((d) => d.cleaning).toList();
       if (pending.isEmpty) continue;
       final all = _decodeMessages(await store.readLog(_logName(cid)), cancelled: _withdrawn[cid] ??= {});
       for (final d in pending) {
         final original = all.where((m) => m.out == d.out && m.id == d.id && m.ts == d.sent).firstOrNull;
-        await _erase(contacts[cid]!, all, d, original);
+        await _erase(chat(cid)!, all, d, original);
       }
+    }
+    for (final Chat c in [...contacts.values, ...groups.values]) {
+      if (c.clearing) await _clear(c, c.clearedAt);
     }
   }
 
@@ -100,6 +104,7 @@ extension MessageDeletion on SkiboNode {
   Future<bool> deleteMessage(String cid, Msg m, {required bool everyone}) {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (!m.canDeleteAt(now) || (everyone && !m.out)) return Future.value(false);
+    if (groups[cid] case final g?) return _deleteInGroup(g, m, now, everyone: everyone);
     return _inTurn(cid, () async {
       final c = contacts[cid];
       if (c == null || !(await messages(cid)).contains(m)) return false;
@@ -130,7 +135,7 @@ extension MessageDeletion on SkiboNode {
     return true;
   }
 
-  Future<void> _delete(Contact c, _Deletion d, Msg? target, {bool local = false}) async {
+  Future<void> _delete(Chat c, _Deletion d, Msg? target, {bool local = false}) async {
     final cid = c.id, all = await messages(c.id);
     if (local && !d.everyone && target?.canUnsend == true) {
       // The recipient can still complete this transfer. Keep only sealed
@@ -142,7 +147,7 @@ extension MessageDeletion on SkiboNode {
     d.cleaning = true;
     _historyRevision++;
     await _saveDeletions();
-    if (d.out && d.everyone) {
+    if (c is Contact && d.out && d.everyone) {
       link.cancelMessage(cid, d.id);
       _outbox[cid]?.removeWhere((e) => e['id'] == d.id);
       if (_deliveryOnly[cid]?.containsKey(d.id) == true) await _finishDelivery(cid, d.id);
@@ -150,17 +155,18 @@ extension MessageDeletion on SkiboNode {
       await _saveOutbox();
     }
     await _erase(c, all, d, target);
-    if (d.pending && !c.blocked) {
+    if (c is Contact && d.pending && !c.blocked) {
       final item = _outbox[cid]?.where((e) => e['id'] == d.receipt).firstOrNull;
       if (item != null) await _offer(cid, item);
     }
   }
 
-  Future<void> _erase(Contact c, List<Msg> all, _Deletion d, Msg? target) async {
+  Future<void> _erase(Chat c, List<Msg> all, _Deletion d, Msg? target) async {
     final cid = c.id;
     var changed = false;
     if (target != null) {
-      if (!target.out && all.reversed.where((m) => !m.out).take(c.unread).contains(target)) c.unread--;
+      final incoming = all.reversed.where((m) => !m.out && (m.kind != 'news' || Groups.newsCounts(m)));
+      if (!target.out && incoming.take(c.unread).contains(target)) c.unread--;
       target.st = 'deleted';
       all.remove(target);
       changed = true;
@@ -171,23 +177,26 @@ extension MessageDeletion on SkiboNode {
     if (changed) _emit('deleted', cid, d.id);
     // Keep the original path in the old encrypted log until the attempt has
     // finished. After a crash, cleaning is retried before chats are opened.
-    if (target?.media != null && (!d.out || _deliveryOnly[cid]?[d.id] == null)) {
-      await _removeAttachment(cid, target!);
+    if (target?.media != null) {
+      if (!d.out || _deliveryOnly[cid]?[d.id] == null) {
+        await _removeAttachment(cid, target!);
+      } else if (inGallery(target!)) {
+        await _removeGallery(target.location, target.media!.size);
+      }
     }
     if (changed || c.lastTs == d.sent) await _rewriteChat(c, all);
     d.cleaning = false;
     await _saveDeletions();
   }
 
-  Future<void> _rewriteChat(Contact c, List<Msg> all) async {
-    c.lastText = all.lastOrNull?.preview;
-    c.lastTs = all.lastOrNull?.ts ?? 0;
+  Future<void> _rewriteChat(Chat c, List<Msg> all) async {
+    _showLast(c, all.lastOrNull);
     c.waitingMedia = all.any((m) => !m.out && (m.st == 'waiting' || m.st == 'offered'));
     await store.writeLog(_logName(c.id), [
       for (final id in _withdrawn[c.id] ?? const <String>{}) {'cancel': id},
       for (final m in all) m.toJson(),
     ]);
-    await _saveContacts();
+    await _saveChat(c);
   }
 
   Future<void> _removeAttachment(String cid, Msg m) async {
@@ -223,7 +232,8 @@ extension MessageDeletion on SkiboNode {
   Future<void> _saveDeliveries() => store.writeDoc(
     'delivery-only',
     () => {
-      for (final e in _deliveryOnly.entries) e.key: {for (final m in e.value.values) m.id: m.media!.size},
+      for (final e in _deliveryOnly.entries)
+        e.key: {for (final m in e.value.values) m.id: m.ts == 0 ? m.media!.size : m.toJson()},
     },
   );
 
@@ -236,5 +246,78 @@ extension MessageDeletion on SkiboNode {
     m.st = 'deleted';
     await _saveDeliveries();
     await _removeAttachment(cid, m);
+  }
+
+  // ---------------------------------------------------------------- clearing
+
+  /// Empties a conversation on this phone, and only here: nobody is told. What
+  /// did not arrive yet is still delivered, and what is written from now on
+  /// shows up as always. The list of calls stays, and so does what is in the
+  /// phone's own folders.
+  Future<void> clearChat(String cid) async {
+    if (chat(cid) == null) return;
+    // A photo on its way to the gallery gets there first.
+    await Future.wait([for (final m in await messages(cid)) ?_publishing[m]]);
+    await _inTurn(cid, () async {
+      final c = chat(cid);
+      if (c == null || (c is Contact && c.groupOnly)) return;
+      // The clock of another phone may be ahead of mine.
+      final now = max(DateTime.now().millisecondsSinceEpoch, c.clearedAt + 1);
+      await _clear(c, (await messages(cid)).fold(now, (t, m) => max(t, m.ts)));
+    });
+  }
+
+  Future<void> _clear(Chat c, int until) async {
+    final cid = c.id, all = await messages(cid);
+    c
+      ..clearedAt = until
+      ..clearing = true;
+    _historyRevision++;
+    await _saveChat(c);
+    final gone = {
+      for (final m in all)
+        if (m.ts <= until) m,
+    };
+    for (final m in gone) {
+      final waits = m.out && !m.historyOnly && (m.st == 'pending' || m.st == 'sent');
+      if (!waits || (m.kind != 'text' && m.media == null)) continue;
+      // In a group others can hand it on, and only the file is needed here.
+      // For a contact it may have to be sealed again: see [_sealAgain].
+      if (c is Contact) {
+        (_deliveryOnly[cid] ??= {})[m.id] = Msg.fromJson(m.toJson())..location = '';
+      } else if (m.media != null) {
+        _keepDelivery(cid, m.id, m.media!.size);
+      }
+    }
+    await _saveDeliveries();
+    if (_sessions[cid] case final session?) {
+      // The same message can still come once more, by another way.
+      final theirs = [
+        for (final m in gone)
+          if (!m.out && m.kind != 'call') m.id,
+      ];
+      session.unkept.addAll(theirs.skip(max(0, theirs.length - Ratchet.maxUnkept)));
+      await _saveSessions();
+    }
+    if (gone.any((m) => m.kind == 'call')) await _saveCalls(); // it may have been read from here so far
+    for (final m in gone) {
+      m.st = 'deleted';
+    }
+    all.removeWhere(gone.contains);
+    c.unread = min(c.unread, all.where((m) => !m.out && (m.kind != 'news' || Groups.newsCounts(m))).length);
+    _showLast(c, all.lastOrNull);
+    _emit('cleared', cid);
+    // The log goes last: until then it says which files are left to remove.
+    for (final m in gone) {
+      if (m.media == null || (m.out && _deliveryOnly[cid]?[m.id] != null)) continue;
+      try {
+        await mediaFiles.remove(cid, m.id, m.out);
+      } on FileSystemException {
+        this.log?.call('Could not remove a private attachment');
+      }
+    }
+    await _rewriteChat(c, all);
+    c.clearing = false;
+    await _saveChat(c);
   }
 }

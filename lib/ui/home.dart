@@ -9,6 +9,7 @@ import 'backup.dart';
 import 'calls.dart';
 import 'chat.dart';
 import 'contacts.dart';
+import 'groups.dart';
 import 'network.dart';
 import 'settings.dart';
 import 'status.dart';
@@ -73,9 +74,9 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: Listenable.merge([app, app.changes]),
       builder: (context, _) {
         final node = app.node;
-        final unread = node.contacts.values
-            .where((c) => !c.blocked && !app.isRequest(c))
-            .fold<int>(0, (n, c) => n + (c.unread > 0 ? 1 : 0));
+        final unread =
+            node.people.where((c) => c.unread > 0 && !c.blocked && !app.isRequest(c)).length +
+            node.groups.values.where((g) => g.unread > 0 && g.shown).length;
         final fresh = node.strandOwners.any((o) => node.strandsOf(o).any((s) => !node.strandSeen(o, s.id)));
         final me = node.me!;
         return Scaffold(
@@ -237,11 +238,24 @@ class _ChatsTabState extends State<ChatsTab> {
     child: _tab(context),
   );
 
-  /// Everyone whose alias or own name fits, also those who wait for an answer.
-  Widget _found(List<Contact> all) {
+  Widget _tile(Object chat) => switch (chat) {
+    Group g => GroupTile(key: ValueKey(g.id), app: widget.app, g: g),
+    Contact c => ChatTile(key: ValueKey(c.id), app: widget.app, c: c, online: widget.app.rtc!.isOnline(c.id)),
+    _ => const SizedBox.shrink(),
+  };
+
+  static int _activity(Object chat) => switch (chat) {
+    Group g => g.activity,
+    Contact c => c.lastTs == 0 ? c.added : c.lastTs,
+    _ => 0,
+  };
+
+  /// Everyone whose alias or own name fits, also those who wait for an answer,
+  /// and groups.
+  Widget _found(List<Object> all) {
     final found = [
-      for (final c in all)
-        if (namesMatch(_query, [c.name, c.card.name])) c,
+      for (final o in all)
+        if (namesMatch(_query, o is Contact ? [o.name, o.card.name] : [(o as Group).name])) o,
     ];
     if (found.isEmpty) {
       return Padding(
@@ -253,7 +267,7 @@ class _ChatsTabState extends State<ChatsTab> {
       padding: const EdgeInsets.only(bottom: 88),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       itemCount: found.length,
-      itemBuilder: (_, i) => ChatTile(app: widget.app, c: found[i], online: widget.app.rtc!.isOnline(found[i].id)),
+      itemBuilder: (_, i) => _tile(found[i]),
     );
   }
 
@@ -263,11 +277,14 @@ class _ChatsTabState extends State<ChatsTab> {
       listenable: Listenable.merge([app, app.changes, rtc, app.permissions]),
       builder: (context, _) {
         final node = app.node;
-        final all = node.contacts.values.where((c) => !c.blocked).toList()
-          ..sort((a, b) => (b.lastTs == 0 ? b.added : b.lastTs).compareTo(a.lastTs == 0 ? a.added : a.lastTs));
-        final requests = all.where(app.isRequest).toList();
-        final chats = all.where((c) => !app.isRequest(c)).toList();
-        final online = chats.where((c) => rtc.isOnline(c.id)).length;
+        final all = <Object>[...node.people.where((c) => !c.blocked), ...node.groups.values.where((g) => g.shown)]
+          ..sort((a, b) => _activity(b) - _activity(a));
+        final requests = all.whereType<Contact>().where(app.isRequest).toList();
+        final chats = [
+          for (final o in all)
+            if (o is! Contact || !app.isRequest(o)) o,
+        ];
+        final online = chats.whereType<Contact>().where((c) => rtc.isOnline(c.id)).length;
         final asked = requests.isEmpty ? 0 : 1; // the first line, if someone new asks
         final network = online == 1 ? '1 contact online' : '$online contacts online';
         final cs = Theme.of(context).colorScheme;
@@ -296,6 +313,11 @@ class _ChatsTabState extends State<ChatsTab> {
                     child: const Icon(Icons.hub_outlined),
                   ),
                 ),
+              ),
+              IconButton(
+                tooltip: 'New group',
+                icon: const Icon(Icons.group_add_outlined),
+                onPressed: () => push(context, NewGroupScreen(app: app)),
               ),
               IconButton(
                 tooltip: 'My invite code',
@@ -371,10 +393,7 @@ class _ChatsTabState extends State<ChatsTab> {
                         padding: const EdgeInsets.only(bottom: 88),
                         itemCount: asked + chats.length,
                         itemBuilder: (context, i) {
-                          if (i >= asked) {
-                            final c = chats[i - asked];
-                            return ChatTile(app: app, c: c, online: rtc.isOnline(c.id));
-                          }
+                          if (i >= asked) return _tile(chats[i - asked]);
                           return ListTile(
                             contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
                             leading: CircleAvatar(
@@ -443,36 +462,100 @@ class ChatTile extends StatelessWidget {
         style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600),
       ),
       subtitle: Text(
-        c.lastText ?? (c.known ? 'Say hello' : 'Added you with your invite'),
+        c.lastText ??
+            (!c.known
+                ? 'Added you with your invite'
+                : c.clearedAt > 0
+                ? 'No messages'
+                : 'Say hello'),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(color: unread ? cs.onSurface : cs.onSurfaceVariant),
       ),
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Text(
-            when(context, c.lastTs),
-            style: TextStyle(fontSize: 12, color: unread ? cs.primary : cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
-          if (unread)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(color: cs.primary, borderRadius: BorderRadius.circular(10)),
-              child: Text(
-                '${c.unread}',
-                style: TextStyle(color: cs.onPrimary, fontSize: 12, fontWeight: FontWeight.w700),
-              ),
-            ),
-        ],
-      ),
+      trailing: _Latest(ts: c.lastText == null ? 0 : c.lastTs, unread: c.unread),
       onTap: () {
         FocusManager.instance.primaryFocus?.unfocus(); // no keyboard on the way back to a search
         push(context, ChatScreen(app: app, cid: c.id));
       },
       onLongPress: () => contactActions(context, app, c.id),
+    );
+  }
+}
+
+/// When the last message came, and how many are unread.
+class _Latest extends StatelessWidget {
+  final int ts, unread;
+  const _Latest({required this.ts, required this.unread});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Text(when(context, ts), style: TextStyle(fontSize: 12, color: unread > 0 ? cs.primary : cs.onSurfaceVariant)),
+        const SizedBox(height: 4),
+        if (unread > 0)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(color: cs.primary, borderRadius: BorderRadius.circular(10)),
+            child: Text(
+              '$unread',
+              style: TextStyle(color: cs.onPrimary, fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// A group in the list of chats. Long press for who is in it.
+class GroupTile extends StatelessWidget {
+  final AppState app;
+  final Group g;
+  const GroupTile({super.key, required this.app, required this.g});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme, unread = g.unread > 0;
+    final by = g.lastBy == null ? '' : '${app.node.nameIn(g, g.at(g.lastBy))}: ';
+    final call = g.active && (app.rtc?.inGroupCall(g.id).isNotEmpty ?? false);
+    final video = call && app.rtc!.groupCallHasVideo(g.id);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: Avatar(name: g.name, seed: g.id, size: 52, group: true, photo: app.node.photos[g.id]),
+      title: Text(
+        g.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600),
+      ),
+      subtitle: Row(
+        children: [
+          if (call)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Icon(video ? Icons.videocam : Icons.call, size: 16, color: kAccept),
+            ),
+          Expanded(
+            child: Text(
+              call
+                  ? '${video ? 'Video' : 'Voice'} call going on'
+                  : '$by${g.lastText ?? (g.clearedAt > 0 ? 'No messages' : '')}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: unread || call ? cs.onSurface : cs.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
+      trailing: _Latest(ts: g.lastText == null ? 0 : g.lastTs, unread: g.unread),
+      onTap: () {
+        FocusManager.instance.primaryFocus?.unfocus();
+        push(context, ChatScreen(app: app, cid: g.id));
+      },
+      onLongPress: () => push(context, GroupScreen(app: app, gid: g.id)),
     );
   }
 }

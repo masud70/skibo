@@ -10,7 +10,6 @@ import 'package:skibo_link/src/book.dart';
 import 'package:skibo_link/src/host.dart';
 import 'package:skibo_link/src/mail.dart';
 import 'package:skibo_link/src/note.dart';
-import 'package:skibo_link/src/pack.dart';
 import 'package:skibo_link/src/pairs.dart';
 import 'package:skibo_link/src/seen.dart';
 
@@ -124,6 +123,10 @@ void main() {
     };
     final p = pack(v);
     expect(unpack(p), v);
+    // Words that look like base64 and are none: names, and kinds of rings.
+    for (final word in ['Aleksander', 'strand-seen', 'delete-message', 'group-state', 'ABCDEFGHIJ', 'ABCDEFGHIJK']) {
+      expect(unpack(pack({'k': word})), {'k': word});
+    }
     expect(p.length, lessThan(330));
     for (var i = 0; i < p.length; i++) {
       expect(() => unpack(p.sublist(0, i)), throwsFormatException);

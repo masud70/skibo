@@ -11,6 +11,7 @@ import 'calls.dart';
 import 'chat_media.dart';
 import 'media_viewer.dart';
 import 'contacts.dart';
+import 'groups.dart';
 import 'status.dart';
 import 'widgets.dart';
 
@@ -72,6 +73,15 @@ class _ChatScreenState extends State<ChatScreen> {
   SkiboNode get node => widget.app.node;
   Rtc get rtc => widget.app.rtc!;
 
+  /// The chat is a group's; null: with one contact.
+  Group? get _g => node.groups[widget.cid];
+
+  /// Who wrote a message that is not mine.
+  String _author(int? by) => switch (_g) {
+    final g? => node.nameIn(g, g.at(by)),
+    null => node.contacts[widget.cid]?.name ?? '',
+  };
+
   @override
   void initState() {
     super.initState();
@@ -104,17 +114,27 @@ class _ChatScreenState extends State<ChatScreen> {
           if (_missed > 0) _missed--;
         });
       }
+      if (e.type == 'cleared') {
+        bool gone(String? id) => !_msgs.any((m) => m.id == id);
+        if (_audio.msg case final m? when gone(m.id)) _audio.stop();
+        if (gone(_reply?.id)) _reply = null;
+        _keys.removeWhere((id, _) => gone(id));
+        _scroll.hasClients ? _fromNewest() : setState(() {});
+      }
       if (e.type == 'message' ||
           e.type == 'synced' ||
           e.type == 'status' ||
           e.type == 'media-ready' ||
+          e.type == 'groups' ||
           e.type == 'preparing') {
         setState(() {
-          if (e.type == 'message' && _up && e.data is Msg && !(e.data as Msg).out) _missed++;
+          if (e.type == 'message' && _up && e.data is Msg && !(e.data as Msg).out && (e.data as Msg).kind != 'news') {
+            _missed++;
+          }
         });
         if (e.type == 'message') widget.app.chatUpdated(widget.cid);
       }
-      if (_searching && const {'message', 'synced', 'status', 'deleted'}.contains(e.type)) _look();
+      if (_searching && const {'message', 'synced', 'status', 'deleted', 'cleared'}.contains(e.type)) _look();
     });
   }
 
@@ -174,7 +194,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ? const <String>[]
         : [
             for (final m in _msgs.reversed)
-              if (m.kind != 'call' && m.st != 'cancelled' && fold(m.text).contains(_find)) m.id,
+              if (m.kind != 'call' && m.kind != 'news' && m.st != 'cancelled' && fold(m.text).contains(_find)) m.id,
           ];
     final hit = hits.contains(_hit) ? _hit : hits.firstOrNull;
     final moved = hit != _hit;
@@ -297,7 +317,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _attach({bool voice = false}) async {
     if (_busy) return;
-    if (!rtc.supportsMedia(widget.cid)) {
+    if (_g == null && !rtc.supportsMedia(widget.cid)) {
       mediaNotice(context, 'Your contact needs to update Skibo to receive media.');
       return;
     }
@@ -312,7 +332,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _busy = false);
     }
     if (pick == null) return;
-    if (!mounted || node.contacts[widget.cid]?.blocked != false) {
+    if (!mounted || !(_g?.active ?? node.contacts[widget.cid]?.blocked == false)) {
       pick.draft.discard(app);
     } else if (pick.send) {
       // Sent straight from the recorder.
@@ -330,7 +350,14 @@ class _ChatScreenState extends State<ChatScreen> {
     _text.clear();
     setState(() => _reply = null);
     _toNewest();
-    await node.sendText(widget.cid, t, reply: reply);
+    try {
+      await node.sendText(widget.cid, t, reply: reply);
+    } on GroupProblem catch (e) {
+      // Taken out of the group while writing.
+      if (!mounted) return;
+      if (_text.text.isEmpty) _text.text = t;
+      mediaNotice(context, e.text);
+    }
   }
 
   /// Sends [draft] with the caption [t], answering what [_reply] holds.
@@ -339,7 +366,7 @@ class _ChatScreenState extends State<ChatScreen> {
       mediaNotice(context, 'Use up to ${Attachment.maxCaption} characters for the caption.');
       return;
     }
-    if (!rtc.supportsMedia(widget.cid)) {
+    if (_g == null && !rtc.supportsMedia(widget.cid)) {
       mediaNotice(context, 'Your contact needs to update Skibo to receive media.');
       if (_draft != draft) draft.discard(widget.app);
       return;
@@ -363,52 +390,69 @@ class _ChatScreenState extends State<ChatScreen> {
           reply: reply,
         );
       }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         if (_text.text.isEmpty && _draft == null) _text.text = t;
         if (_reply == null) setState(() => _reply = reply);
-        mediaNotice(context, 'Couldn’t prepare this attachment. Check free space and choose it again.');
+        mediaNotice(
+          context,
+          e is GroupProblem ? e.text : 'Couldn’t prepare this attachment. Check free space and choose it again.',
+        );
       }
     } finally {
       draft.discard(app);
     }
   }
 
-  Widget _list(List<Msg> messages, Contact c, LinkStatus st) {
+  /// [open]: messages can be answered.
+  Widget _list(List<Msg> messages, {required String name, required bool open, required bool canCall}) {
+    final g = _g;
     Map<String, Msg>? byId;
     Msg? original(String id) => (byId ??= {for (final m in messages) m.id: m})[id];
     final lit = Theme.of(context).colorScheme.primary.withValues(alpha: .16);
     Widget item(int i) {
-      if (i == messages.length) return _Privacy(name: c.name);
+      if (i == messages.length) return _Privacy(name: g == null ? name : null);
       final k = messages.length - 1 - i;
       final m = messages[k];
       final prev = k > 0 ? messages[k - 1] : null;
       final newDay = prev == null || !sameDay(prev.ts, m.ts);
       // Bubbles from the same side within a few minutes form one group.
-      bool joins(Msg? o) =>
+      bool same(Msg? o) =>
           o != null &&
-          o.kind == 'text' &&
-          m.kind == 'text' &&
+          o.kind != 'call' &&
+          o.kind != 'news' &&
           o.out == m.out &&
+          o.by == m.by &&
           sameDay(o.ts, m.ts) &&
           (o.ts - m.ts).abs() < 5 * 60 * 1000;
       final ref = m.reply;
-      final canReply = !c.blocked && m.kind != 'call' && m.st != 'cancelled' && m.st != 'preparing';
+      final canReply = open && m.kind != 'call' && m.kind != 'news' && m.st != 'cancelled' && m.st != 'preparing';
+      final quoted = ref == null ? null : original(ref.id);
+      final starts = newDay || !same(prev);
+      final first = starts || prev.kind != 'text' || m.kind != 'text';
       final bubble = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (newDay) _Day(ts: m.ts),
           m.kind == 'call'
-              ? CallBubble(m: m, onCall: st.canCall && !c.blocked ? () => _call(m.video) : null)
+              ? CallBubble(
+                  m: m,
+                  onCall: canCall ? () => _call(m.video) : null,
+                  from: g == null || m.by == null ? null : _author(m.by),
+                )
+              : m.kind == 'news'
+              ? _News(text: g == null ? '' : node.newsText(g, m))
               : _Bubble(
                   app: widget.app,
                   cid: widget.cid,
                   m: m,
                   audio: _audio,
-                  first: newDay || !joins(prev),
-                  name: c.name,
+                  first: first,
+                  name: g == null || ref == null ? name : _author(quoted?.by ?? ref.by),
+                  group: g,
+                  author: g != null && !m.out && starts ? g.at(m.by) : null,
                   onReply: canReply ? () => _replyTo(m) : null,
-                  original: ref == null ? null : original(ref.id),
+                  original: quoted,
                   onQuote: ref == null ? null : () => _jumpTo(ref.id),
                   find: _find,
                 ),
@@ -452,7 +496,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _call(bool video) async {
-    final err = await rtc.startCall(widget.cid, video: video);
+    final err = _g == null
+        ? await rtc.startCall(widget.cid, video: video)
+        : await rtc.startGroupCall(widget.cid, video: video);
     if (err != null && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
     }
@@ -522,12 +568,27 @@ class _ChatScreenState extends State<ChatScreen> {
     ),
   );
 
+  void _group() => Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) => GroupScreen(app: widget.app, gid: widget.cid),
+    ),
+  );
+
   Future<void> _menu(String pick, String name) async {
     switch (pick) {
+      case 'group':
+        _group();
+      case 'leave':
+        await leaveGroup(context, widget.app, widget.cid);
+      case 'delete-group':
+        final nav = Navigator.of(context);
+        if (await deleteGroup(context, widget.app, widget.cid) && mounted) nav.pop();
       case 'view':
         _contact();
       case 'search':
         _openSearch();
+      case 'clear':
+        await _clear(name);
       case 'link':
         await _reconnect(name);
       case 'block':
@@ -539,15 +600,277 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// Empties the chat on this phone, after asking.
+  Future<void> _clear(String name) async {
+    final waiting = _msgs.any((m) => m.out && m.kind == 'text' && m.st == 'pending');
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear this conversation?'),
+        content: Text(
+          'This deletes all messages, photos and files in it from this phone. It cannot be undone. '
+          '${_g == null ? '$name keeps theirs and is not told.' : 'The others keep theirs and are not told.'}\n\n'
+          'What Skibo saved in your phone’s own folders stays there.'
+          '${waiting ? ' Messages that are not delivered yet are still sent.' : ''}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (sure == true) await node.clearChat(widget.cid);
+  }
+
+  AppBar _groupBar(Group g, ColorScheme cs) {
+    final names = [for (final m in g.members) m.id == node.me!.id ? 'You' : node.nameIn(g, m.id)];
+    final under = switch (g.standing) {
+      Standing.member =>
+        names.length == 1 ? 'Only you' : (names..sort((a, b) => a == 'You' ? 1 : (b == 'You' ? -1 : 0))).join(', '),
+      Standing.removed => 'You were removed',
+      Standing.left => 'You left',
+      _ => membersText(g.size),
+    };
+    return AppBar(
+      titleSpacing: 0,
+      title: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: _group,
+        child: Row(
+          children: [
+            Avatar(name: g.name, seed: g.id, size: 38, group: true, photo: node.photos[g.id]),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    g.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    under,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        // Someone wants to join, and I decide.
+        if (node.isAdmin(g) && g.requests.isNotEmpty)
+          IconButton(
+            tooltip: g.requests.length == 1 ? '1 person wants to join' : '${g.requests.length} people want to join',
+            icon: Badge(label: Text('${g.requests.length}'), child: const Icon(Icons.person_add_alt_1)),
+            onPressed: _group,
+          ),
+        // Grey while nobody can be reached.
+        if (g.active) ...[
+          IconButton(
+            icon: const Icon(Icons.call_outlined),
+            tooltip: 'Voice call',
+            onPressed: rtc.canCallGroup(g.id) ? () => _call(false) : null,
+          ),
+          IconButton(
+            icon: const Icon(Icons.videocam_outlined),
+            tooltip: 'Video call',
+            onPressed: rtc.canCallGroup(g.id) ? () => _call(true) : null,
+          ),
+        ],
+        PopupMenuButton<String>(
+          tooltip: 'More',
+          onSelected: (v) => _menu(v, g.name),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'group', child: Text('Group info')),
+            const PopupMenuItem(value: 'search', child: Text('Search')),
+            PopupMenuItem(value: 'clear', enabled: _msgs.isNotEmpty, child: const Text('Clear conversation')),
+            g.active
+                ? const PopupMenuItem(value: 'leave', child: Text('Leave group'))
+                : const PopupMenuItem(value: 'delete-group', child: Text('Delete group')),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _groupScreen(Group g, List<Msg> messages, ColorScheme cs) => Scaffold(
+    appBar: _searching ? _searchBar(cs) : _groupBar(g, cs),
+    body: Stack(
+      children: [
+        const Positioned.fill(child: ChatBackdrop()),
+        Column(
+          children: [
+            if (const {Standing.invited, Standing.asked, Standing.denied}.contains(g.standing))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: JoinCard(app: widget.app, g: g),
+              ),
+            if (rtc.inGroupCall(g.id) case final there when there.isNotEmpty && g.active)
+              _Going(
+                names: [for (final id in there) node.nameIn(g, id)],
+                video: rtc.groupCallHasVideo(g.id),
+                onJoin: rtc.call.value == null ? () => _call(false) : null,
+              ),
+            NowPlaying(audio: _audio, name: (m) => _author(m.by)),
+            Expanded(
+              child: _messagesArea(
+                _list(messages, name: g.name, open: g.active, canCall: g.active && rtc.canCallGroup(g.id)),
+              ),
+            ),
+            if (_searching)
+              const SafeArea(top: false, child: SizedBox.shrink())
+            else if (g.active)
+              _composer(cs)
+            else if (g.standing == Standing.removed || g.standing == Standing.left)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+                  child: Text(
+                    g.standing == Standing.removed
+                        ? 'You were removed from this group. You can’t write here any more.'
+                        : 'You left this group. You can’t write here any more.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: cs.onSurfaceVariant),
+                  ),
+                ),
+              )
+            else
+              const SafeArea(top: false, child: SizedBox.shrink()),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  /// The list, with the way back to the newest on top of it.
+  Widget _messagesArea(Widget list) => Stack(
+    children: [
+      Positioned.fill(child: list),
+      Positioned(
+        right: 12,
+        bottom: 10,
+        child: _Newest(shown: _up, missed: _missed, onTap: _toNewest),
+      ),
+    ],
+  );
+
+  /// Where the next message is written.
+  Widget _composer(ColorScheme cs) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 8, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_reply case final reply?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6, right: 4),
+              child: _ReplyBar(
+                reply: reply,
+                name: _author(reply.by),
+                seed: _g?.at(reply.by),
+                onClose: () => setState(() => _reply = null),
+              ),
+            ),
+          if (_draft case final draft?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6, right: 4),
+              child: DraftPreview(
+                draft: draft,
+                open: _busy || draft.kind == MediaKind.file
+                    ? null
+                    : () => viewMedia(
+                        context,
+                        widget.app,
+                        draft.kind,
+                        draft.bytes,
+                        _text.text.trim(),
+                        handle: draft.handle,
+                      ),
+                remove: _busy
+                    ? null
+                    : () {
+                        draft.discard(widget.app);
+                        setState(() => _draft = null);
+                      },
+              ),
+            ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  focusNode: _focus,
+                  minLines: 1,
+                  maxLines: _draft == null ? 5 : 3,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: InputDecoration(
+                    hintText: _draft == null ? 'Message' : 'Add a caption',
+                    prefixIcon: IconButton(
+                      icon: const Icon(Icons.add_circle_outline_rounded),
+                      color: cs.primary,
+                      tooltip: 'Attach media',
+                      onPressed: _busy ? null : _attach,
+                    ),
+                    contentPadding: const EdgeInsets.fromLTRB(0, 12, 16, 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              // Records while nothing is written, sends once something is.
+              Builder(
+                builder: (context) {
+                  final send = _typed || _draft != null;
+                  return IconButton.filled(
+                    icon: _busy
+                        ? SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
+                          )
+                        : AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 160),
+                            transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
+                            child: Icon(send ? Icons.send_rounded : Icons.mic_rounded, key: ValueKey(send)),
+                          ),
+                    onPressed: _busy ? null : (send ? _send : () => _attach(voice: true)),
+                    tooltip: send ? 'Send' : 'Record a voice note',
+                  );
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final preparing = node.preparing(widget.cid);
     final messages = [..._msgs, ...preparing];
-    if (node.contacts[widget.cid] == null) return const Scaffold();
+    if (node.contacts[widget.cid] == null && _g == null) return const Scaffold();
     final cs = Theme.of(context).colorScheme;
     return ListenableBuilder(
       listenable: Listenable.merge([rtc, widget.app]),
       builder: (context, _) {
+        if (_g case final g?) {
+          return PopScope(
+            canPop: !_searching,
+            onPopInvokedWithResult: (left, _) => left ? null : _closeSearch(),
+            child: _groupScreen(g, messages, cs),
+          );
+        }
         final c = node.contacts[widget.cid];
         if (c == null) return const Scaffold();
         final st = rtc.status(widget.cid);
@@ -599,6 +922,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       itemBuilder: (_) => [
                         const PopupMenuItem(value: 'view', child: Text('View contact')),
                         const PopupMenuItem(value: 'search', child: Text('Search')),
+                        PopupMenuItem(
+                          value: 'clear',
+                          enabled: _msgs.isNotEmpty,
+                          child: const Text('Clear conversation'),
+                        ),
                         if (!online && !c.blocked)
                           const PopupMenuItem(value: 'link', child: Text('Share connection link')),
                         PopupMenuItem(
@@ -632,17 +960,10 @@ class _ChatScreenState extends State<ChatScreen> {
                     )
                   else if (st.nextTry != null && !c.blocked)
                     _NoCalls(status: st, onTry: () => rtc.retry(widget.cid)),
-                  NowPlaying(audio: _audio, name: c.name),
+                  NowPlaying(audio: _audio, name: (_) => c.name),
                   Expanded(
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: _list(messages, c, st)),
-                        Positioned(
-                          right: 12,
-                          bottom: 10,
-                          child: _Newest(shown: _up, missed: _missed, onTap: _toNewest),
-                        ),
-                      ],
+                    child: _messagesArea(
+                      _list(messages, name: c.name, open: !c.blocked, canCall: st.canCall && !c.blocked),
                     ),
                   ),
                   if (_searching)
@@ -669,96 +990,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     )
                   else
-                    SafeArea(
-                      top: false,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 8, 10),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (_reply case final reply?)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 6, right: 4),
-                                child: _ReplyBar(
-                                  reply: reply,
-                                  name: c.name,
-                                  onClose: () => setState(() => _reply = null),
-                                ),
-                              ),
-                            if (_draft case final draft?)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 6, right: 4),
-                                child: DraftPreview(
-                                  draft: draft,
-                                  open: _busy || draft.kind == MediaKind.file
-                                      ? null
-                                      : () => viewMedia(
-                                          context,
-                                          widget.app,
-                                          draft.kind,
-                                          draft.bytes,
-                                          _text.text.trim(),
-                                          handle: draft.handle,
-                                        ),
-                                  remove: _busy
-                                      ? null
-                                      : () {
-                                          draft.discard(widget.app);
-                                          setState(() => _draft = null);
-                                        },
-                                ),
-                              ),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _text,
-                                    focusNode: _focus,
-                                    minLines: 1,
-                                    maxLines: _draft == null ? 5 : 3,
-                                    textCapitalization: TextCapitalization.sentences,
-                                    decoration: InputDecoration(
-                                      hintText: _draft == null ? 'Message' : 'Add a caption',
-                                      prefixIcon: IconButton(
-                                        icon: const Icon(Icons.add_circle_outline_rounded),
-                                        color: cs.primary,
-                                        tooltip: 'Attach media',
-                                        onPressed: _busy ? null : _attach,
-                                      ),
-                                      contentPadding: const EdgeInsets.fromLTRB(0, 12, 16, 12),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                // Records while nothing is written, sends once something is.
-                                Builder(
-                                  builder: (context) {
-                                    final send = _typed || _draft != null;
-                                    return IconButton.filled(
-                                      icon: _busy
-                                          ? SizedBox.square(
-                                              dimension: 20,
-                                              child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
-                                            )
-                                          : AnimatedSwitcher(
-                                              duration: const Duration(milliseconds: 160),
-                                              transitionBuilder: (child, a) => ScaleTransition(scale: a, child: child),
-                                              child: Icon(
-                                                send ? Icons.send_rounded : Icons.mic_rounded,
-                                                key: ValueKey(send),
-                                              ),
-                                            ),
-                                      onPressed: _busy ? null : (send ? _send : () => _attach(voice: true)),
-                                      tooltip: send ? 'Send' : 'Record a voice note',
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    _composer(cs),
                 ],
               ),
             ],
@@ -790,6 +1022,84 @@ TextSpan _marked(String text, String find) {
       if (from < text.length) TextSpan(text: text.substring(from)),
     ],
   );
+}
+
+/// A call of the group is going on, and I am not in it.
+class _Going extends StatelessWidget {
+  final List<String> names;
+  final bool video;
+
+  /// Comes in with sound only: whoever wants to be seen turns the camera on.
+  final VoidCallback? onJoin;
+  const _Going({required this.names, required this.video, required this.onJoin});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      child: Material(
+        color: cs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+          child: Row(
+            children: [
+              Icon(video ? Icons.videocam : Icons.call, size: 20, color: kAccept),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${video ? 'Video' : 'Voice'} call going on',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      names.join(', '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(64, 40)),
+                onPressed: onJoin,
+                child: const Text('Join'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Something that happened in the group: who joined, who left.
+class _News extends StatelessWidget {
+  final String text;
+  const _News({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.only(top: 6, bottom: 2),
+        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(color: cs.surfaceContainer, borderRadius: BorderRadius.circular(12)),
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
 }
 
 /// No link right now: why the call buttons are grey, when Skibo tries again,
@@ -832,8 +1142,12 @@ class _Bubble extends StatelessWidget {
   final ChatAudio audio;
   final bool first;
 
-  /// The contact's name, for a quote of their message.
+  /// Whose message this one answers, if it was not mine.
   final String name;
+
+  /// The group it is in, and who wrote it, where their name goes above it.
+  final Group? group;
+  final String? author;
 
   /// Answers this message; null where it cannot be answered.
   final VoidCallback? onReply;
@@ -851,6 +1165,8 @@ class _Bubble extends StatelessWidget {
     required this.audio,
     this.first = true,
     this.name = '',
+    this.group,
+    this.author,
     this.onReply,
     this.original,
     this.onQuote,
@@ -867,7 +1183,7 @@ class _Bubble extends StatelessWidget {
     final (icon, label) = switch (m.st) {
       'preparing' => (Icons.schedule, 'Preparing attachment'),
       'pending' => (Icons.schedule, 'Waiting to send'),
-      'sent' => (Icons.done, m.media == null ? 'Sent' : 'Attachment pending'),
+      'sent' => (Icons.done, m.media == null || group != null ? 'Sent' : 'Attachment pending'),
       'cancelled' => (Icons.block_outlined, 'Unsent'),
       'unavailable' => (Icons.link_off, 'Unavailable'),
       'seen' => (Icons.done_all, 'Seen'),
@@ -956,7 +1272,24 @@ class _Bubble extends StatelessWidget {
             metaRoom: room,
           );
     final ref = m.st == 'cancelled' ? null : m.reply;
-    final quote = ref == null ? null : _Quote(reply: ref, original: original, name: name, color: fg, onTap: onQuote);
+    final quote = ref == null
+        ? null
+        : _Quote(
+            reply: ref,
+            original: original,
+            name: name,
+            seed: group?.at(original?.by ?? ref.by),
+            color: fg,
+            onTap: onQuote,
+          );
+    final by = author == null
+        ? null
+        : Text(
+            app.node.nameIn(group!, author),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: nameColor(context, author!), fontSize: 13, fontWeight: FontWeight.w700),
+          );
     const r = Radius.circular(18), tail = Radius.circular(5);
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.only(
@@ -982,15 +1315,21 @@ class _Bubble extends StatelessWidget {
                 child: InkWell(
                   onLongPress: () => _actions(context, label),
                   child: attachment == null
-                      ? quote == null
+                      ? quote == null && by == null
                             ? Padding(padding: const EdgeInsets.fromLTRB(12, 7, 10, 6), child: withTime(m.text))
                             // As wide as the quote or the text, whichever is wider.
                             : IntrinsicWidth(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
-                                    Padding(padding: const EdgeInsets.fromLTRB(4, 4, 4, 0), child: quote),
-                                    Padding(padding: const EdgeInsets.fromLTRB(12, 5, 10, 6), child: withTime(m.text)),
+                                    if (by != null)
+                                      Padding(padding: const EdgeInsets.fromLTRB(12, 6, 10, 0), child: by),
+                                    if (quote != null)
+                                      Padding(padding: const EdgeInsets.fromLTRB(4, 4, 4, 0), child: quote),
+                                    Padding(
+                                      padding: EdgeInsets.fromLTRB(12, quote == null ? 1 : 5, 10, 6),
+                                      child: withTime(m.text),
+                                    ),
                                   ],
                                 ),
                               )
@@ -1003,6 +1342,7 @@ class _Bubble extends StatelessWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
+                                if (by != null) Padding(padding: const EdgeInsets.fromLTRB(9, 3, 7, 4), child: by),
                                 if (quote != null) Padding(padding: const EdgeInsets.only(bottom: 3), child: quote),
                                 attachment,
                                 if (caption.isNotEmpty)
@@ -1018,6 +1358,7 @@ class _Bubble extends StatelessWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
+                                if (by != null) Padding(padding: const EdgeInsets.fromLTRB(4, 0, 0, 4), child: by),
                                 if (quote != null)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 8),
@@ -1050,6 +1391,7 @@ class _Bubble extends StatelessWidget {
   }
 
   Future<void> _confirmDelete(BuildContext context) async {
+    final forAll = m.out && (group?.active ?? true);
     final everyone = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1057,9 +1399,13 @@ class _Bubble extends StatelessWidget {
         title: Text(m.media == null ? 'Delete message?' : 'Delete attachment?'),
         content: Text(
           [
-            if (m.media != null && m.complete) 'Skibo will try to remove its saved file.',
-            if (m.canUnsend) 'Delete for me lets the transfer continue.',
-            if (m.out)
+            if (m.complete && m.media != null || group != null && m.canUnsend)
+              'Skibo will try to remove its saved file.',
+            if (m.canUnsend && forAll)
+              group == null
+                  ? 'Delete for me lets the transfer continue.'
+                  : 'After Delete for me, members can still download it.',
+            if (forAll)
               'Deletion for everyone isn’t guaranteed. Saved, moved or forwarded copies may remain.'
             else if (m.media == null || !m.complete)
               'This removes your copy only.',
@@ -1068,7 +1414,7 @@ class _Bubble extends StatelessWidget {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Delete for me')),
-          if (m.out)
+          if (forAll)
             TextButton(
               onPressed: () => Navigator.pop(ctx, true),
               child: Text('Delete for everyone', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
@@ -1088,6 +1434,21 @@ class _Bubble extends StatelessWidget {
     if (error != null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
     }
+  }
+
+  /// Who read it, who has it, and who does not yet.
+  List<Widget> _reached(Group g) {
+    String names(Iterable<int> who) => [for (final p in who) app.node.nameIn(g, g.at(p))].join(', ');
+    final seen = m.to.where(m.saw.contains), got = m.to.where((p) => m.got.contains(p) && !m.saw.contains(p));
+    final waiting = m.to.where((p) => !m.got.contains(p) && g.has(g.at(p) ?? ''));
+    return [
+      for (final (icon, title, who) in [
+        (Icons.visibility_outlined, 'Seen by', seen),
+        (Icons.done_all, 'Delivered to', got),
+        (Icons.schedule, 'Waiting for', waiting),
+      ])
+        if (who.isNotEmpty) ListTile(leading: Icon(icon), title: Text(title), subtitle: Text(names(who))),
+    ];
   }
 
   Future<void> _actions(BuildContext context, String status) async {
@@ -1124,6 +1485,7 @@ class _Bubble extends StatelessWidget {
               subtitle: Text('${day(m.ts)}, ${clock(ctx, m.ts)}'),
               enabled: false,
             ),
+            if (group case final g? when m.out) ..._reached(g),
           ],
         ),
       ),
@@ -1164,7 +1526,8 @@ class _Day extends StatelessWidget {
 
 /// The top of every chat: where these messages go, and where they do not.
 class _Privacy extends StatelessWidget {
-  final String name;
+  /// Null: a group.
+  final String? name;
   const _Privacy({required this.name});
 
   @override
@@ -1183,8 +1546,11 @@ class _Privacy extends StatelessWidget {
             const SizedBox(width: 10),
             Flexible(
               child: Text(
-                'Messages and calls are end-to-end encrypted: only you and $name can read or hear them. '
-                'There is no Skibo server.',
+                name == null
+                    ? 'Messages are end-to-end encrypted: only the members of this group can read them. '
+                          'There is no Skibo server.'
+                    : 'Messages and calls are end-to-end encrypted: only you and $name can read or hear them. '
+                          'There is no Skibo server.',
                 style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant, height: 1.35),
               ),
             ),
@@ -1200,7 +1566,10 @@ class _Privacy extends StatelessWidget {
 class CallBubble extends StatelessWidget {
   final Msg m;
   final VoidCallback? onCall;
-  const CallBubble({super.key, required this.m, this.onCall});
+
+  /// Who called the group.
+  final String? from;
+  const CallBubble({super.key, required this.m, this.onCall, this.from});
 
   @override
   Widget build(BuildContext context) {
@@ -1216,6 +1585,7 @@ class CallBubble extends StatelessWidget {
     final title = missed
         ? (m.result == CallResult.silenced ? 'Silenced $kind' : 'Missed $kind')
         : (m.video ? 'Video call' : 'Voice call');
+    final who = from == null ? '' : '$from · ';
     final detail = missed && m.result == CallResult.missed
         ? (onCall == null ? 'Call back once connected' : 'Tap to call back')
         // The title says it was silenced already.
@@ -1296,7 +1666,7 @@ class CallBubble extends StatelessWidget {
                                 const SizedBox(width: 4),
                                 Expanded(
                                   child: Text(
-                                    detail,
+                                    '$who$detail',
                                     maxLines: 1,
                                     softWrap: false,
                                     overflow: TextOverflow.ellipsis,
@@ -1404,9 +1774,10 @@ class _SwipeState extends State<_Swipe> with SingleTickerProviderStateMixin {
 }
 
 /// Who wrote a quoted message, and the colour that marks them.
-(String, Color) _quoted(BuildContext context, bool mine, String name) {
+/// In a group ([seed]: who it is), that is the colour of their name.
+(String, Color) _quoted(BuildContext context, bool mine, String name, String? seed) {
   final cs = Theme.of(context).colorScheme;
-  return mine ? ('You', cs.primary) : (name, cs.tertiary);
+  return mine ? ('You', cs.primary) : (name, seed == null ? cs.tertiary : nameColor(context, seed));
 }
 
 /// The message a reply answers, at the top of its bubble. A tap goes to it.
@@ -1414,15 +1785,25 @@ class _Quote extends StatelessWidget {
   final ReplyRef reply;
   final Msg? original;
   final String name;
+
+  /// In a group: who wrote the original.
+  final String? seed;
   final Color color;
   final VoidCallback? onTap;
-  const _Quote({required this.reply, required this.original, required this.name, required this.color, this.onTap});
+  const _Quote({
+    required this.reply,
+    required this.original,
+    required this.name,
+    required this.color,
+    this.seed,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     // This phone's own copy when it has one: it says if it was unsent since.
     final o = original;
-    final (who, accent) = _quoted(context, o?.out ?? reply.mine, name);
+    final (who, accent) = _quoted(context, o?.out ?? reply.mine, name, seed);
     final text = o == null ? reply.text : ReplyRef.to(o).text;
     final kind = o == null ? reply.kind : o.media?.kind;
     return Semantics(
@@ -1487,13 +1868,16 @@ class _Quote extends StatelessWidget {
 class _ReplyBar extends StatelessWidget {
   final ReplyRef reply;
   final String name;
+
+  /// In a group: who wrote it.
+  final String? seed;
   final VoidCallback onClose;
-  const _ReplyBar({required this.reply, required this.name, required this.onClose});
+  const _ReplyBar({required this.reply, required this.name, required this.onClose, this.seed});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final (_, accent) = _quoted(context, reply.mine, name);
+    final (_, accent) = _quoted(context, reply.mine, name, seed);
     return Material(
       color: cs.surfaceContainerHigh,
       borderRadius: BorderRadius.circular(16),

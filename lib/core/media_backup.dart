@@ -14,7 +14,7 @@ const _maxMetadata = 256 * 1024 * 1024;
 Future<void> writeMediaBackup(SkiboNode node, BackupKey key, File target) async {
   final archive = await node.exportArchive();
   final items = <(String, Msg)>[];
-  for (final cid in node.contacts.keys.toList()) {
+  for (final cid in [...node.contacts.keys, ...node.groups.keys]) {
     for (final m in node.archivedMessages(archive, cid)) {
       if (m.media == null || (!m.complete && !m.canUnsend)) continue;
       if (await node.available(cid, m)) items.add((cid, m));

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:skibo_link/core.dart';
@@ -17,6 +18,8 @@ class TestPeer implements LinkPeer {
   String? token;
   @override
   bool blocked = false, known = true, proven = true;
+  @override
+  bool get helped => known;
   @override
   int lastActive = 0;
   TestPeer(this.name, this.ed, this.x, this.bell, {this.addrs = const []});
@@ -66,6 +69,10 @@ class TestHost implements LinkHost {
   @override
   Future<void> saveDoc(String name, Object? json) async => docs[name] = json;
 }
+
+/// The clock for tests with ten phones or so. They share one processor, and the
+/// one that tests a release is slow: there it runs as fast as a real one.
+final double crowd = Platform.environment.containsKey('CI') ? 1 : 0.4;
 
 Future<void> until(bool Function() ok, {int ms = 5000, String? what}) async {
   final end = DateTime.now().add(Duration(milliseconds: ms));

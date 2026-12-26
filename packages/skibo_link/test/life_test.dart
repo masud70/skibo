@@ -68,7 +68,12 @@ void main() {
       print('$slow: a message arrived after ${got / 100} s, the link ${link / 100} s later');
       // It holds, and carries messages both ways.
       await ms(1500);
-      expect(a.linkedTo(b) && b.linkedTo(a), isTrue);
+      // One link each, never lost or made again. While its answer is awaited,
+      // which takes long here, it says "connecting" now and then.
+      for (final p in [a, b]) {
+        expect(p.log.where((l) => l.contains('linked to ') || l.endsWith(' lost')), hasLength(1));
+      }
+      await linked(a, b);
       final back = await b.send(a, 'yes');
       await until(() => b.delivered.contains(back), what: 'the answer', ms: 1500);
     });

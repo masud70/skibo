@@ -14,6 +14,7 @@
 /// link.sendMessage(contact, id, {...});     // a message, now or later
 /// link.sendData(contact, {'k': 'typing'});  // data, only while connected
 /// await link.call(contact, video: false);   // a call
+/// await link.rooms.start(group);            // one of a whole group, also with video: true
 /// ```
 library;
 
@@ -40,17 +41,19 @@ import 'src/note.dart';
 import 'src/pairs.dart';
 import 'src/paths.dart';
 import 'src/rings.dart';
+import 'src/rooms.dart';
 import 'src/seen.dart';
 import 'src/times.dart';
 import 'src/wire.dart';
 
 export 'core.dart';
 export 'src/book.dart' show Member;
-export 'src/calls.dart' show CallProblem, CallResult, CallSession;
+export 'src/calls.dart' show AnyCall, CallProblem, CallResult, CallSession;
 export 'src/drive.dart' show LinkDrive;
 export 'src/host.dart';
 export 'src/links.dart' show PeerMaker;
 export 'src/paths.dart' show PathKind;
+export 'src/rooms.dart' show RoomCall, RoomEnd, Rooms, Seat, Talker;
 
 enum LinkPhase {
   /// Nothing is under way. [LinkStatus.nextTry] says when something will be.
@@ -132,6 +135,7 @@ class SkiboLink extends ChangeNotifier {
     here: here,
   );
   late final Calls calls = Calls(links, t);
+  late final Rooms rooms = Rooms(links, t, calls.current);
   final PeerMaker? _peer;
 
   // ------------------------------------------------------- what the app hears
@@ -186,7 +190,7 @@ class SkiboLink extends ChangeNotifier {
   void _connectParts() {
     void say(String m) => log?.call(m);
     door.log = wire.log = nearby.log = rings.log = bell.log = say;
-    mail.log = links.log = helpers.log = _drive.log = finder.log = say;
+    mail.log = links.log = helpers.log = _drive.log = finder.log = rooms.log = say;
     wire.onSeenAs = book.onSeenAs = paths.onSeenAs = seen.add;
     paths.onCarried = entrance.fromPath;
     nearby.onContact = (id, ip, port) {
@@ -225,6 +229,7 @@ class SkiboLink extends ChangeNotifier {
       ..onUp = ((id) {
         up(id);
         _drive.up(id);
+        rooms.up(id);
         onConnected?.call(id);
         _later();
       })
@@ -235,6 +240,7 @@ class SkiboLink extends ChangeNotifier {
         finder.callOver(id);
         onCallEnd?.call(id, out: out, video: video, result: result, secs: secs);
       };
+    rooms.want = finder.calling;
   }
 
   // -------------------------------------------------------------- life cycle
@@ -285,7 +291,8 @@ class SkiboLink extends ChangeNotifier {
     _files?.cancel();
     _drive.stop();
     finder.stop();
-    final ending = calls.hangup();
+    final ending = Future.wait([calls.hangup(), rooms.leave()]);
+    rooms.stop();
     links.stop();
     helpers.stop();
     mail.stop();
@@ -607,7 +614,8 @@ class SkiboLink extends ChangeNotifier {
     'path-ping',
     'path-pong',
     'link-ice', //
-    'call-offer', 'call-answer', 'call-ice', 'call-end', 'call-cam',
+    'call-offer', 'call-rings', 'call-answer', 'call-ice', 'call-end', 'call-cam',
+    'room-ring', 'room-rings', 'room-no', 'room-in', 'room-out', 'room-offer', 'room-answer', 'room-ice', //
   };
 
   // ------------------------------------------------------------------- Drive
@@ -619,7 +627,8 @@ class SkiboLink extends ChangeNotifier {
 
   // ------------------------------------------------------------------- calls
 
-  ValueListenable<CallSession?> get currentCall => calls.current;
+  /// With a contact ([CallSession]) or of a group ([RoomCall]).
+  ValueListenable<AnyCall?> get currentCall => calls.current;
 
   /// Calls a contact. If they are not linked, tries for up to 25 seconds: they
   /// look at their note every 15, and then a link takes a moment.
@@ -639,7 +648,7 @@ class SkiboLink extends ChangeNotifier {
 
   Future<void> _onData(String from, Map<String, dynamic> m) async {
     if (finder.onLink(from, m)) return;
-    if (await mail.onLink(from, m) || await calls.onLink(from, m)) return;
+    if (await mail.onLink(from, m) || await calls.onLink(from, m) || await rooms.onLink(from, m)) return;
     if (await helpers.onLink(from, m) || await _drive.onLink(from, m)) return;
     await onData?.call(from, m);
   }

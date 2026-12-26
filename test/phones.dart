@@ -13,18 +13,19 @@ import '../packages/skibo_link/test/sim.dart';
 import '../packages/skibo_link/test/support.dart';
 
 export '../packages/skibo_link/test/sim.dart' show Host, Net, V4, V6, kPort;
-export '../packages/skibo_link/test/support.dart' show ms, until;
+export '../packages/skibo_link/test/support.dart' show crowd, ms, until;
 
 class Phones {
-  /// Ten times as fast as the real clock.
-  static const scale = 0.1;
+  /// Ten times as fast as the real clock. All phones share one processor here,
+  /// so many of them need more time than that.
+  final double scale;
   final Sim sim;
   final Directory dir;
   final all = <Phone>[];
-  Phones._(this.dir, int members) : sim = Sim(const LinkTimes(scale))..members(members);
+  Phones._(this.dir, int members, this.scale) : sim = Sim(LinkTimes(scale))..members(members);
 
-  static Future<Phones> create({int members = 60}) async =>
-      Phones._(await Directory.systemTemp.createTemp('skibo-phones'), members);
+  static Future<Phones> create({int members = 60, double scale = 0.1}) async =>
+      Phones._(await Directory.systemTemp.createTemp('skibo-phones'), members, scale);
 
   /// A new phone of [name], set up and on this network.
   Future<Phone> phone(String name, Net net, {bool wifi = true}) async {
@@ -89,7 +90,7 @@ class Phone {
       vault,
       port: 0,
       lan: false,
-      scale: Phones.scale,
+      scale: w.scale,
       members: w.sim.starters,
       createPeer: (config) async => FakePeer(at, w.sim.t, config),
     )..log = (m) => log.add('${_clock.elapsedMilliseconds} $name: $m');

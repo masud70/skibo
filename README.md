@@ -35,7 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone and in a backup in your own Google Drive.
 
-**This guide describes Skibo 1.3.7.** Both contacts need a compatible build.
+**This guide describes Skibo 1.4.0.** Both contacts need a compatible build.
 
 <table>
   <tr>
@@ -88,10 +88,17 @@ Android 7.0 or newer · Free
 There is no public list of names. One person shares an invite to start a new contact. After that Skibo tries to reconnect automatically, even after a move between networks.
 
 - **Share your invite:** tap the QR code icon at the top of **Chats**. Let the
-  other person scan the code, or tap **Share invite link** and send it to them.
+  other person scan the code, or send it to them: **Share invite link** sends
+  the link, and **Share QR code** sends the code as a picture (PNG).
 - **Use someone else's invite:** tap the **Add contact** button on **Chats**,
-  then **Scan a QR code**, or paste their link there. Scanning with your
-  phone's own camera app works too.
+  then **Scan a QR code**, or paste their link there. If they sent you the code
+  as a picture, tap **Upload QR code** and choose it. Skibo reads it on your
+  phone and doesn't send it anywhere. Scanning with your phone's own camera app
+  works too.
+
+If you scan the code of someone you blocked, Skibo tells you and asks whether to
+unblock them. The same goes for a picture of their code and for their invite
+link. **Cancel** leaves them blocked.
 
 When someone adds you with your invite, they show up as a request. You decide
 whether to **Accept**. Replying to them accepts them too.
@@ -157,6 +164,18 @@ Skibo tries to remove the file it saved at the original location. It leaves
 the file you picked to send and any moved, renamed, forwarded or independently
 saved copies alone. A reply remains in chat with its deleted quote removed.
 
+**Clearing a whole conversation.** Open the chat, tap **⋮** and then **Clear
+conversation**. It works for a person and for a group, at any time, and can't
+be undone.
+
+- Only your phone is affected. The others keep their messages and aren't told.
+  New messages, theirs and yours, arrive as always. What you wrote before and
+  isn't delivered yet is still sent.
+- The photos and files Skibo holds for the chat are deleted too. What it saved
+  in your gallery or under Download stays there, and so does the **Calls** tab.
+- The next sync takes the conversation out of your backup. It comes back only if
+  you set up a phone from a backup made before you cleared it.
+
 Under each message you send, you can see how far it got:
 
 | Status | Looks like | Meaning |
@@ -178,7 +197,47 @@ At the top of a chat, you can see how your phones are connected:
 | **Offline** | Their phone can't be reached. Skibo tries again by itself and says when. |
 
 - **Long-press a chat**, or open the **⋮** menu inside it, to view, block or
-  delete the contact.
+  delete the contact. The **⋮** menu also clears the conversation.
+
+## Groups
+
+<img src="site/assets/icons/chat.svg" width="28" align="left" alt="">
+
+A group has up to **32 members** and one admin: whoever made it, until they
+hand it over. It carries text, photos, videos, voice notes and files, and
+[voice and video calls](#group-calls).
+
+- **Make one:** tap the **New group** icon at the top of **Chats**, give it a
+  name and tick whom to invite. Contacts who still have an older Skibo can't be
+  ticked yet.
+- **Join:** the invitation is a chat of its own. Tap **Join** or **Decline**.
+  You see who is in the group once you're in, and no older messages.
+- **Invite more people:** every member can, in the group's page. Tap the
+  group's name at the top of its chat to open it. With **Approve new members**
+  on, the admin lets each of them in or not.
+- **Remove someone:** only the admin can. That person is told, can still read
+  what they have, and can't write there any more.
+- **Leave:** in the **⋮** menu. An admin first makes someone else the admin.
+- **Group photo:** the admin sets it in the group's page.
+- **Ticks:** two grey ticks mean that every member has your message, two blue
+  ones that every member has read it. For a photo or file they mean that every
+  member has downloaded it. Long-press your message to see who.
+- **Delete:** as in any chat, within 10 minutes. **Delete for everyone** takes
+  your message off every member's phone, also off those that hear of it later.
+- **Clear conversation:** in the **⋮** menu, and only on your phone. For up to
+  14 days it still hands encrypted copies to members who missed something.
+
+There is no server for groups either. Your phone sends a message to each
+member's phone. Someone who was offline doesn't have to wait for you: whenever
+two members' phones connect, each hands the other what it missed. For that,
+every phone keeps the group's messages of the last 14 days, signed by whoever
+wrote them, so nobody can change one on the way. A photo or file comes from the
+person who sent it, or from a member who has it already. For three days each
+phone keeps an extra encrypted copy of files up to 100 MB for this, 500 MB per
+group at most. On mobile data it hands on only files under 5 MB.
+
+Members can see each other's internet address, also those who aren't contacts.
+They can call the group, but can't call you or write to you outside it.
 
 ## Calls
 
@@ -187,15 +246,46 @@ At the top of a chat, you can see how your phones are connected:
 - **To call:** tap the phone or camera button at the top of a chat. The
   buttons are off while your phones aren't connected, because a call needs a
   connection. A line under them says when Skibo tries again, and **Try now**
-  doesn't wait for that.
+  doesn't wait for that. **Calling…** turns into **Ringing…**, and you hear it
+  ring, once the other phone does.
 - **Incoming calls** ring with Skibo's own ringtone (or your phone's, if you
   choose so under **You → Ringtone**) and follow your silent and vibrate
   settings. On a locked phone, Skibo's call screen shows over the lock screen.
   Press the power button to silence a call.
 - **During a call:** mute, turn on the speaker, or, in a video call, turn your
-  camera off or switch cameras.
+  camera off or switch cameras. The screen stays on during a video call.
 - **Calls tab:** your call history. Tap a call to call back. Calls you missed
   also get a notification.
+
+### Group calls
+
+Tap the phone or the camera at the top of a group's chat to call everyone in it.
+
+- **Joining:** it rings on every member's phone. If you said no or missed it,
+  you can still come in: while the call goes on, the group's chat shows
+  **Voice call going on** (or **Video call going on**) and a **Join** button.
+  You join without your camera, unless you tap the camera at the top instead.
+- **Cameras:** everyone turns their own on or off with **Camera**, in any group
+  call. Tap a picture to make it large, and again to see everyone. Cameras work
+  with **up to 8 people** in the call. When a ninth joins, they go off and the
+  call goes on with sound.
+- **In the call:** a green ring or frame shows who is speaking. Members who aren't in
+  the call are listed below the others. Tap a name to ring them again.
+- **Leaving:** the call goes on for the others, also without whoever started
+  it. It ends when only one person is left.
+- **A phone that was off** shows a missed call once it is on again.
+
+Your phone sends your voice and picture to each phone in the call separately,
+because there is no server that could pass them on. This has some effects:
+
+- If two phones can't reach each other, those two don't hear or see each other,
+  while everyone else does. Skibo says **Can't connect** under that person and
+  keeps trying.
+- The more people there are, the more your phone sends. With all 32 members in
+  a call that is roughly 1 Mbit/s while you speak, so use Wi-Fi for large calls.
+- Your picture gets smaller as more people join, so that your phone never sends
+  much more than 1 Mbit/s. With all cameras on, a video call of an hour can use
+  up to 1 GB.
 
 ## Strands
 
@@ -412,7 +502,7 @@ never passes on your messages or calls.
     <td width="50%" valign="top"><img src="site/assets/icons/phone.svg" width="28" alt=""><br><b>Stored on your phone.</b> History and contacts are encrypted on your phone. Delivery may leave temporary encrypted copies elsewhere. Your backup is in your own Google Drive.</td>
   </tr>
   <tr>
-    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. So can contacts who help, and the computers of the public phone book, which can also observe timing and traffic volume.</td>
+    <td valign="top"><img src="site/assets/icons/eye.svg" width="28" alt=""><br><b>Your internet address.</b> As with any direct call, the people you talk to can see your phone's internet address. So can the members of your groups, contacts who help, and the computers of the public phone book, which can also observe timing and traffic volume.</td>
     <td valign="top"><img src="site/assets/icons/alert.svg" width="28" alt=""><br><b>Not for emergencies.</b> Skibo can't call emergency services.</td>
   </tr>
 </table>
@@ -435,7 +525,7 @@ never passes on your messages or calls.
   an available mutual helper. When all message paths fail, the outbox waits.
 - **Both phones need the same version.** Phones with Skibo 1.1 don't connect to
   phones with 1.0, so update both.
-- **Group chats and an iPhone version aren't available yet.**
+- **An iPhone version isn't available yet.**
 - **Every release** is built from this source code by GitHub Actions and
   signed with the same key, so updates install over the top. The
   [releases page](https://github.com/masud70/skibo/releases) lists each APK's

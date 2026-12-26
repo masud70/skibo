@@ -12,6 +12,15 @@ const _palette = [
   Color(0xFF8A4FB8), Color(0xFF1B7AB0), Color(0xFF5F7F22), Color(0xFFB0487F),
 ];
 
+Color _colorOf(String seed) =>
+    _palette[seed.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0xffff) % _palette.length];
+
+/// Someone's name in their own colour, that of their avatar: above what they
+/// write in a group.
+Color nameColor(BuildContext context, String seed) => Theme.of(context).brightness == Brightness.dark
+    ? Color.lerp(_colorOf(seed), Colors.white, .55)!
+    : Color.lerp(_colorOf(seed), Colors.black, .12)!;
+
 final _letter = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
 /// The first letters of the first two words: "~Ana~ (work)" gives "AW". A name
@@ -34,14 +43,17 @@ class Avatar extends StatelessWidget {
 
   /// A ring around it for strands: [StrandRing.fresh] for some not yet seen.
   final StrandRing ring;
+
+  /// For a group: people instead of initials.
+  final bool group;
   const Avatar({super.key, required this.name, required this.seed, this.size = 48, this.online = false,
-      this.photo, this.ring = StrandRing.none});
+      this.photo, this.ring = StrandRing.none, this.group = false});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final initials = initialsOf(name);
-    final color = _palette[seed.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0xffff) % _palette.length];
+    final color = _colorOf(seed);
     final inset = ring == StrandRing.none ? 0.0 : max(4.0, size * 0.08);
     final inner = size - inset * 2;
     final p = photo;
@@ -102,7 +114,9 @@ class Avatar extends StatelessWidget {
   Widget _initials(String initials, Color color, double d) => CircleAvatar(
         radius: d / 2,
         backgroundColor: color,
-        child: Text(initials, style: TextStyle(color: Colors.white, fontSize: d * 0.38, fontWeight: FontWeight.w600)),
+        child: group
+            ? Icon(Icons.group, color: Colors.white, size: d * 0.54)
+            : Text(initials, style: TextStyle(color: Colors.white, fontSize: d * 0.38, fontWeight: FontWeight.w600)),
       );
 }
 

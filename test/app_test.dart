@@ -364,7 +364,7 @@ class _Rtc extends Rtc {
     end(call.value!);
   }
 
-  void end(CallSession s) {
+  void end(AnyCall s) {
     s.set('ended');
     call.value = null;
   }
@@ -464,6 +464,7 @@ void main() {
         'times': isA<List>(),
         'private': false,
         'photo': null,
+        'reply': true,
       });
     });
 
@@ -905,15 +906,19 @@ void main() {
       expect(named('missedCall'), isEmpty);
     });
 
-    test('calling out plays the ringback until answered and holds the microphone', () async {
+    test('calling out: heard ringing once it rings there, until answered; the microphone is held', () async {
       final s = CallSession(sam, 'c5', false, true, 'calling');
       rtc.call.value = s;
-      expect(named('ringback').single.arguments, isTrue);
-
       s.local = _Stream(video: false);
       s.changed();
       s.changed(); // more updates (mute, speaker) change nothing
       expect(named('callActive').single.arguments, {'active': true, 'video': false, 'name': 'Sam', 'cid': sam});
+      expect(named('ringback'), isEmpty, reason: 'their phone is still being reached');
+      s
+        ..rings = true
+        ..changed()
+        ..changed();
+      expect(named('ringback').single.arguments, isTrue);
 
       s.set('connecting');
       expect(named('ringback').last.arguments, isFalse);
@@ -924,6 +929,38 @@ void main() {
       expect(rtc.actions, ['hangup']);
       expect(methods(), ['callActive']);
       expect(named('callActive').single.arguments['active'], isFalse);
+
+      // Hung up while it rings: the sound stops.
+      final next = CallSession(sam, 'c6', false, true, 'calling');
+      rtc.call.value = next;
+      next
+        ..rings = true
+        ..changed();
+      calls.clear();
+      rtc.end(next);
+      expect(named('ringback').single.arguments, isFalse);
+    });
+
+    test('with pictures to look at the screen stays on, in a voice call it does not', () async {
+      List<Object?> light() => [for (final c in named('keepScreenOn')) c.arguments];
+      final voice = CallSession(sam, 'c7', false, true, 'calling');
+      rtc.call.value = voice;
+      voice.set('active');
+      rtc.end(voice);
+      expect(light(), isEmpty);
+
+      final video = CallSession(sam, 'c8', true, false, 'ringing');
+      rtc.call.value = video;
+      expect(light(), isEmpty); // ringing has its own way to light the screen
+      video
+        ..local = _Stream(video: true)
+        ..set('connecting')
+        ..set('active')
+        ..changed();
+      expect(light(), [true]);
+      expect(named('callActive').last.arguments['video'], isTrue);
+      rtc.end(video);
+      expect(light(), [true, false]);
     });
 
     test('a call that is not ringing ignores call buttons', () async {
@@ -1892,6 +1929,72 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('the invite code goes out as a picture, and is read from one', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      const gallery = MethodChannel('plugins.flutter.io/image_picker');
+      final dir = Directory.systemTemp.createTempSync('skibo_code');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/code.png')..writeAsBytesSync([1, 2, 3]);
+      String? chosen = file.path, code;
+      messenger.setMockMethodCallHandler(gallery, (c) async {
+        expect((c.arguments as Map)['maxWidth'], isNull, reason: 'as sharp as it is');
+        return chosen;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(gallery, null));
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return c.method == 'readCode' ? code : null;
+      });
+      Future<void> settle() async {
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+      }
+
+      await show(tester, InviteScreen(app: app));
+      await settle();
+      await tester.ensureVisible(find.text('Share QR code'));
+      await tester.tap(find.text('Share QR code'));
+      await settle();
+      final sent = calls.singleWhere((c) => c.method == 'sharePicture').arguments as Map;
+      expect(sent['name'], 'Skibo invite.png');
+      expect((sent['png'] as Uint8List).take(4), [0x89, 0x50, 0x4e, 0x47]);
+
+      await show(tester, AddContactScreen(app: app));
+      Future<void> upload() async {
+        await tester.tap(find.text('Upload QR code'));
+        await settle();
+      }
+
+      await upload();
+      expect(calls.last.arguments, [1, 2, 3]);
+      expect(find.textContaining('No QR code found'), findsOneWidget);
+      code = 'https://example.com/menu';
+      await upload();
+      expect(find.textContaining('isn’t a Skibo code'), findsOneWidget);
+      // Nothing chosen: nothing changes, and nothing is read.
+      chosen = null;
+      calls.clear();
+      await upload();
+      expect(calls, isEmpty);
+      expect(find.text('Upload QR code'), findsOneWidget);
+      chosen = file.path;
+      code = Invite(PeerCard('Nadia', Uint8List(32), Uint8List(32), Uint8List(32), const []), 'tok').toLink();
+      await upload();
+      expect(find.text('Add Nadia'), findsOneWidget);
+      expect(find.text('Upload QR code'), findsNothing);
+      expect(find.textContaining('isn’t a Skibo code'), findsNothing);
+      // A connection link comes as a code too.
+      await show(tester, const SizedBox());
+      await show(tester, AddContactScreen(app: app));
+      code = webLink('connect', 'abc');
+      await upload();
+      expect(find.text('Reconnect'), findsWidgets);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('scanning a code: only a Skibo link counts, and the camera is given back', (tester) async {
       FakeMedia.install();
       await tester.runAsync(() => node.createIdentity('Me'));
@@ -2436,6 +2539,14 @@ void main() {
       Offset photoAt() => tester.getCenter(find.byType(Avatar));
       final name = nameAt(), photo = photoAt();
       expect(name.dy, lessThan(photo.dy - 100), reason: 'the name comes first, then the picture');
+      // Their phone is being reached; and then it rings there.
+      expect((find.text('Calling…').evaluate().length, find.text('Ringing…').evaluate().length), (1, 0));
+      s
+        ..rings = true
+        ..changed();
+      await tester.pump();
+      expect((find.text('Calling…').evaluate().length, find.text('Ringing…').evaluate().length), (0, 1));
+      expect((nameAt(), photoAt()), (name, photo));
 
       s.kind = PathKind.ipv6;
       s.started = DateTime.now();
@@ -2784,7 +2895,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.7');
+      expect(kVersion, '1.4.0');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {

@@ -1,5 +1,11 @@
 package app.skibo.messenger
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
@@ -7,6 +13,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
@@ -17,8 +24,10 @@ import org.webrtc.VideoTrack
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+private const val LARGEST = 3200
+
 /** Looks for a QR code in the pictures of a camera Skibo has open (a WebRTC
- * track). It all happens on this phone, and no picture is kept. */
+ * track), or in one picture. It all happens on this phone, and none is kept. */
 internal class CodeScanner : VideoSink {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -73,6 +82,42 @@ internal class CodeScanner : VideoSink {
         } finally {
             yuv.release()
         }
+    }
+
+    /** Answers with the code in a picture (a JPEG, PNG or such), or null. How large
+     * the code is in it can't be known, so it is looked at in several sizes. */
+    fun read(file: ByteArray, result: Result) = worker.execute {
+        val text = runCatching {
+            val whole = open(file)
+            val longest = maxOf(whole.width, whole.height)
+            listOf(1600, minOf(longest, LARGEST), 1200, 800).distinct()
+                .firstNotNullOfOrNull { read(brightness(whole, it.toFloat() / longest)) }
+        }.getOrNull()
+        main.post { result.success(text) }
+    }
+
+    /** At most [LARGEST] pixels wide and high. */
+    private fun open(file: ByteArray): Bitmap {
+        val how = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(file, 0, file.size, how)
+        how.inJustDecodeBounds = false
+        how.inSampleSize = 1
+        while (maxOf(how.outWidth, how.outHeight) / how.inSampleSize > LARGEST) how.inSampleSize *= 2
+        return requireNotNull(BitmapFactory.decodeByteArray(file, 0, file.size, how))
+    }
+
+    private fun brightness(whole: Bitmap, scale: Float): LuminanceSource {
+        val w = maxOf(1, (whole.width * scale).toInt())
+        val h = maxOf(1, (whole.height * scale).toInt())
+        val flat = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        Canvas(flat).apply {
+            drawColor(Color.WHITE) // behind what is see-through
+            drawBitmap(whole, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        val pixels = IntArray(w * h)
+        flat.getPixels(pixels, 0, w, 0, 0, w, h)
+        flat.recycle()
+        return RGBLuminanceSource(w, h, pixels)
     }
 
     // The first way copes with shadows and uneven light, the second with blur.

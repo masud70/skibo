@@ -7,5 +7,6 @@ export 'src/bytes.dart';
 export 'src/crypto.dart';
 export 'src/door.dart' show Door, fmtAddr, isPrivateAddress, packAddr, parseAddr, sameNetwork, unpackAddr;
 export 'src/doorbell.dart';
+export 'src/pack.dart';
 export 'src/times.dart';
 export 'src/wire.dart';

@@ -77,7 +77,7 @@ class _ViewerState extends State<_Viewer> with WidgetsBindingObserver {
     super.initState();
     if (widget.message != null) {
       _changes = widget.app.node.events.listen((e) {
-        if (!mounted || e.type != 'deleted' || widget.message?.st != 'deleted') return;
+        if (!mounted || !{'deleted', 'cleared'}.contains(e.type) || widget.message?.st != 'deleted') return;
         final route = ModalRoute.of(context);
         if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
       });

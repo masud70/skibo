@@ -7,6 +7,9 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 abstract final class FakeMedia {
   /// Whether the user lets the app use the microphone and the camera.
   static bool allowed = true;
+
+  /// The same for the camera alone.
+  static bool camera = true;
   static Future<void>? permission;
 
   /// What was asked for, in order.
@@ -18,7 +21,7 @@ abstract final class FakeMedia {
 
   static void install() {
     final m = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
-    allowed = true;
+    allowed = camera = true;
     permission = null;
     asked.clear();
     open.clear();
@@ -29,13 +32,14 @@ abstract final class FakeMedia {
       switch (c.method) {
         case 'getUserMedia':
           await permission;
-          if (!allowed) throw PlatformException(code: 'getUserMedia', message: 'not allowed');
-          final n = ++_n, video = (a['constraints'] as Map)['video'] != false;
+          final video = (a['constraints'] as Map)['video'] != false, audio = (a['constraints'] as Map)['audio'] != false;
+          if (!allowed || (video && !camera)) throw PlatformException(code: 'getUserMedia', message: 'not allowed');
+          final n = ++_n;
           open.add('stream $n');
           Map<String, Object> track(String kind) => {'id': '$kind$n', 'label': kind, 'kind': kind, 'enabled': true};
           return {
             'streamId': '$n',
-            'audioTracks': [track('audio')],
+            'audioTracks': [if (audio) track('audio')],
             'videoTracks': [if (video) track('video')],
           };
         case 'streamDispose':

@@ -257,13 +257,21 @@ class AppState extends ChangeNotifier {
   String? pendingOpen;
   String? error;
 
-  String? _openChat;
+  /// The chats on screen, one on top of the other: from a group's page to a
+  /// chat with one of its members, and back.
+  final _openChats = <String>[];
+  String? get _openChat => _openChats.lastOrNull;
   final _notifyTimers = <String, Timer>{};
   final _notified = <String>{};
 
-  CallSession? _call;
+  AnyCall? _call;
   String _phase = '';
-  bool _callShown = false, _holdingMedia = false;
+  bool _callShown = false;
+
+  /// What Android was told last about the call: whether its microphone, and its
+  /// camera, are in use; whether the caller's phone makes the ringing sound;
+  /// and whether the screen stays on.
+  bool _holdsMic = false, _holdsCamera = false, _ringsBack = false, _bright = false;
 
   AppState._(this.node) {
     node.events.listen(_onEvent);
@@ -332,7 +340,7 @@ class AppState extends ChangeNotifier {
   /// The chat on screen, if any.
   String? get openChat => _openChat;
 
-  String _nameOf(String cid) => node.contacts[cid]?.name ?? 'Skibo contact';
+  String _nameOf(String cid) => node.groups[cid]?.name ?? node.contacts[cid]?.name ?? 'Skibo contact';
 
   // ------------------------------------------------------------ links, opens
 
@@ -350,7 +358,7 @@ class AppState extends ChangeNotifier {
 
   /// A notification was tapped.
   void _onOpen(String cid) {
-    if (!node.contacts.containsKey(cid)) return;
+    if (!node.contacts.containsKey(cid) && !node.groups.containsKey(cid)) return;
     pendingOpen = cid;
     notifyListeners();
   }
@@ -419,7 +427,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Unknown contacts whose messages wait under Requests (with that setting).
-  bool isRequest(Contact c) => !c.known && !c.blocked && prefs.messagesFrom == Prefs.known;
+  bool isRequest(Contact c) => !c.known && !c.blocked && !c.groupOnly && prefs.messagesFrom == Prefs.known;
 
   /// Sets or removes my profile photo; contacts get it when they next link.
   Future<void> setPhoto(Uint8List? jpeg) async {
@@ -1144,7 +1152,7 @@ class AppState extends ChangeNotifier {
               node.me!.id,
               versions[p],
               open!,
-              about: DriveBackup.aboutFile(node.me!.name, node.contacts.length),
+              about: DriveBackup.aboutFile(node.me!.name, node.people.length),
               canUpload: () async => await allowed(p) && revision == node.historyRevision,
             );
           } else {
@@ -1456,9 +1464,7 @@ class AppState extends ChangeNotifier {
         if (s != null && _phase == 'ringing') unawaited(rtc?.stopPreview());
         if (s != null && _phase == 'ringing' && !_callShown) {
           _callShown = true;
-          unawaited(
-            native.notifyCall(cid: s.cid, name: _nameOf(s.cid), video: s.video, wake: false, photo: node.photos[s.cid]),
-          );
+          unawaited(_notifyCall(s, wake: false));
         }
       default:
         break;
@@ -1559,12 +1565,30 @@ class AppState extends ChangeNotifier {
   /// ChatScreen reports itself, so the chat on screen does not also notify.
   /// Its contact comes first for a link, too.
   void enterChat(String cid) {
-    node.link.openChat = _openChat = cid;
+    _openChats.add(cid);
+    _nowOpen();
     if (_chatVisible) _seen(cid);
   }
 
   void leaveChat(String cid) {
-    if (_openChat == cid) node.link.openChat = _openChat = null;
+    final i = _openChats.lastIndexOf(cid), top = i == _openChats.length - 1;
+    if (i < 0) return;
+    _openChats.removeAt(i);
+    if (!top) return;
+    _nowOpen();
+    // Back in the chat under it, with what came meanwhile. The screen that
+    // closes is still being taken down.
+    scheduleMicrotask(() {
+      final open = _openChat;
+      if (open != null && _chatVisible) _seen(open);
+    });
+  }
+
+  void _nowOpen() {
+    final cid = _openChat, group = node.groups.containsKey(cid);
+    node.link.openChat = group ? null : cid;
+    // Nobody of it linked for a while: someone may have what I missed.
+    if (group) node.catchUp(gid: cid);
   }
 
   /// Something changed in the chat on screen. It counts as read only if the
@@ -1583,13 +1607,18 @@ class AppState extends ChangeNotifier {
     changes.value++;
     final m = e.data, cid = e.cid;
     if (e.type == 'media-ready' && cid != null) chatUpdated(cid);
-    if (e.type == 'deleted' && cid != null) {
+    if ((e.type == 'deleted' || e.type == 'cleared') && cid != null) {
       _notifyTimers.remove(cid)?.cancel();
       _notified.remove(cid);
       unawaited(native.cancelMessages(cid));
-      if ((node.contacts[cid]?.unread ?? 0) > 0) _messageArrived(cid);
+      if ((node.chat(cid)?.unread ?? 0) > 0) _messageArrived(cid);
     }
-    if (e.type == 'message' && m is Msg && !m.out && cid != null) {
+    if (e.type == 'groups' && cid != null && !node.groups.containsKey(cid)) {
+      _notifyTimers.remove(cid)?.cancel();
+      _notified.remove(cid);
+      unawaited(native.forget(cid));
+    }
+    if (e.type == 'message' && m is Msg && !m.out && cid != null && (m.kind != 'news' || Groups.newsCounts(m))) {
       _messageArrived(cid);
     }
   }
@@ -1600,7 +1629,7 @@ class AppState extends ChangeNotifier {
     if (foreground && (_openChat == null || _openChat == cid)) return;
     // A request waits quietly until it is opened.
     final c = node.contacts[cid];
-    if (c == null || c.blocked || isRequest(c)) return;
+    if (!node.groups.containsKey(cid) && (c == null || c.blocked || isRequest(c))) return;
     // Waiting messages arrive in a burst when a contact comes back: one alert.
     _notifyTimers[cid]?.cancel();
     _notifyTimers[cid] = Timer(const Duration(milliseconds: 400), () => _postChat(cid));
@@ -1608,19 +1637,28 @@ class AppState extends ChangeNotifier {
 
   Future<void> _postChat(String cid) async {
     _notifyTimers.remove(cid);
-    final c = node.contacts[cid];
-    if (c == null || c.unread == 0 || (foreground && _openChat == cid)) return;
-    final incoming = (await node.messages(cid)).where((m) => !m.out).toList();
-    final shown = incoming.sublist(max(0, incoming.length - min(c.unread, 8)));
+    final g = node.groups[cid], unread = g?.unread ?? node.contacts[cid]?.unread ?? 0;
+    if (unread == 0 || (foreground && _openChat == cid)) return;
+    final incoming = [
+      for (final m in await node.messages(cid))
+        if (!m.out && (m.kind != 'news' || Groups.newsCounts(m))) m,
+    ];
+    final shown = incoming.sublist(max(0, incoming.length - min(unread, 8)));
     if (shown.isEmpty) return;
+    String text(Msg m) => g == null
+        ? m.preview
+        : m.kind == 'news'
+        ? node.newsText(g, m)
+        : '${node.nameIn(g, g.at(m.by))}: ${m.preview}';
     _notified.add(cid);
     await native.notifyMessage(
       cid: cid,
-      name: c.name,
-      texts: [for (final m in shown) m.preview],
+      name: _nameOf(cid),
+      texts: [for (final m in shown) text(m)],
       times: [for (final m in shown) m.ts],
       private: !prefs.previews,
       photo: node.photos[cid],
+      reply: g == null || g.active,
     );
   }
 
@@ -1629,7 +1667,8 @@ class AppState extends ChangeNotifier {
     if (rtc == null) return;
     final (cid, text) = r;
     final t = text.trim();
-    if ((node.contacts[cid]?.blocked ?? true) || t.isEmpty) return;
+    final g = node.groups[cid];
+    if (t.isEmpty || (g == null ? node.contacts[cid]?.blocked ?? true : !g.active)) return;
     _notified.remove(cid);
     await node.sendText(cid, t);
     await node.markRead(cid);
@@ -1670,13 +1709,10 @@ class AppState extends ChangeNotifier {
             unawaited(_preview());
           } else {
             _callShown = true;
-            unawaited(native.notifyCall(cid: s.cid, name: _nameOf(s.cid), video: s.video, photo: node.photos[s.cid]));
+            unawaited(_notifyCall(s));
           }
-        case 'calling':
-          unawaited(native.ringback(true));
         case 'connecting' || 'active':
           if (was == 'ringing') unawaited(native.cancelCall());
-          if (was == 'calling') unawaited(native.ringback(false));
         case 'ended':
           if (was == 'ringing') {
             unawaited(native.cancelCall());
@@ -1686,8 +1722,9 @@ class AppState extends ChangeNotifier {
               unawaited(native.missedCall(cid: s.cid, name: _nameOf(s.cid), video: s.video, photo: node.photos[s.cid]));
             }
           }
-          if (was == 'calling') unawaited(native.ringback(false));
-          _holdingMedia = false;
+          _sound(false);
+          _light(false);
+          _holdsMic = _holdsCamera = false;
           // Also lets the screen lock again if the call rang over the lock screen.
           unawaited(native.callActive(active: false));
           // The chat under the call shows again, unless the phone was locked
@@ -1699,14 +1736,41 @@ class AppState extends ChangeNotifier {
           return;
       }
     }
-    // Once the call has the microphone, keep it when Skibo leaves the screen.
-    final local = s.local;
-    if (local != null && !_holdingMedia) {
-      _holdingMedia = true;
-      unawaited(
-        native.callActive(active: true, video: local.getVideoTracks().isNotEmpty, name: _nameOf(s.cid), cid: s.cid),
-      );
+    // The caller hears it ring once it does ring there, and not before.
+    _sound(now == 'calling' && s.rings);
+    _light(s.watched);
+    // Once the call has the microphone, keep it when Skibo leaves the screen;
+    // and so with the camera, which can come and go in a group's call.
+    if (s.local != null && (!_holdsMic || _holdsCamera != s.films)) {
+      _holdsMic = true;
+      _holdsCamera = s.films;
+      unawaited(native.callActive(active: true, video: s.films, name: _nameOf(s.cid), cid: s.cid));
     }
+  }
+
+  void _sound(bool on) {
+    if (on != _ringsBack) unawaited(native.ringback(_ringsBack = on));
+  }
+
+  /// With pictures to look at, the screen does not go dark.
+  void _light(bool on) {
+    if (on != _bright) unawaited(native.keepScreenOn(_bright = on));
+  }
+
+  Future<void> _notifyCall(AnyCall s, {bool wake = true}) => native.notifyCall(
+    cid: s.cid,
+    name: _nameOf(s.cid),
+    video: s.video,
+    wake: wake,
+    photo: node.photos[s.cid],
+    text: callerOf(s),
+  );
+
+  /// Who calls the group, in words. Null for a call with one contact.
+  String? callerOf(AnyCall s) {
+    final g = node.groups[s.cid];
+    if (s is! RoomCall || s.by == null || g == null) return null;
+    return '${node.nameIn(g, s.by)} is ${s.video ? 'video calling' : 'calling'} the group';
   }
 
   /// A video call rings on screen: the one called sees their own camera

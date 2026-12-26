@@ -157,6 +157,16 @@ class MediaFiles {
 
   File sealedFile(String cid, String id, bool out) => _file(cid, id, out);
 
+  /// The sealed files of one chat.
+  Future<List<File>> filesOf(String cid) async {
+    final dir = _dir(cid);
+    if (!await dir.exists()) return const [];
+    return [
+      await for (final e in dir.list())
+        if (e is File) e,
+    ];
+  }
+
   Future<void> save(String cid, String id, Attachment a, Uint8List bytes) =>
       saveStream(cid, id, a, Stream.value(bytes));
 
@@ -263,8 +273,10 @@ class MediaFiles {
     }
   }
 
-  Future<Uint8List> window(String cid, String id, Attachment a, int start, int end) async {
-    final file = await _file(cid, id, true).open();
+  /// Some parts of a sealed file, as they are sent. [out]: my own; or else one
+  /// I got in a group, for another member.
+  Future<Uint8List> window(String cid, String id, Attachment a, int start, int end, {bool out = true}) async {
+    final file = await _file(cid, id, out).open();
     try {
       if (await file.length() != a.sealedSize) throw const FormatException();
       await file.setPosition(a.offset(start));

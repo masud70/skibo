@@ -100,7 +100,7 @@ class Notes(private val context: Context) {
 
     /** The unread messages of one chat, newest last. */
     fun message(cid: String, name: String, texts: List<String>, times: List<Long>, private: Boolean,
-                photo: ByteArray? = null) {
+                photo: ByteArray? = null, canReply: Boolean = true) {
         val code = cid.hashCode()
         val picture = photoOf(cid, photo)
         val them = person(name, cid, picture)
@@ -131,7 +131,7 @@ class Notes(private val context: Context) {
             .setDeleteIntent(onDismiss(TAG_CHAT, cid))
             .setAutoCancel(true)
             .setGroup(GROUP_INBOX)
-            .addAction(reply)
+            .apply { if (canReply) addAction(reply) }
             .addAction(read)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(NotificationCompat.Builder(context, MESSAGES)
@@ -237,7 +237,8 @@ class Notes(private val context: Context) {
      * screen. [silenced]: the power button was pressed while it rang, so it
      * waits quietly on the lock screen instead of turning the screen back on.
      */
-    fun incomingCall(cid: String, name: String, video: Boolean, silenced: Boolean = false, photo: ByteArray? = null) {
+    fun incomingCall(cid: String, name: String, video: Boolean, silenced: Boolean = false, photo: ByteArray? = null,
+                     text: String? = null) {
         val picture = photoOf(cid, photo)
         val answer = open(EXTRA_CALL, "accept", 2)
         val decline = broadcast(ACTION_DECLINE, cid, 3)
@@ -245,7 +246,7 @@ class Notes(private val context: Context) {
             .setSmallIcon(R.drawable.ic_stat_skibo)
             .setColor(BRAND)
             .setContentTitle(name)
-            .setContentText(if (video) "Incoming video call" else "Incoming voice call")
+            .setContentText(text ?: if (video) "Incoming video call" else "Incoming voice call")
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

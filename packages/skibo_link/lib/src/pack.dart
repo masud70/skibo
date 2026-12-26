@@ -29,6 +29,18 @@ void _head(int kind, int n, BytesBuilder out) {
 
 final _b64 = RegExp(r'^[A-Za-z0-9_-]{8,}$');
 
+/// The bytes [v] is the base64 of; null if it is some other text. A word can
+/// look like base64 and not be any: "Aleksander" has bits to spare at its end.
+Uint8List? _raw(String v) {
+  if (v.length % 4 == 1 || !_b64.hasMatch(v)) return null;
+  try {
+    final raw = unb64(v);
+    return b64(raw) == v ? raw : null;
+  } on FormatException {
+    return null;
+  }
+}
+
 void _put(Object? v, BytesBuilder out) {
   switch (v) {
     case null:
@@ -41,13 +53,11 @@ void _put(Object? v, BytesBuilder out) {
       _head(_word, 3, out);
       out.add((ByteData(8)..setFloat64(0, v)).buffer.asUint8List());
     case String():
-      if (v.length % 4 != 1 && _b64.hasMatch(v)) {
-        final raw = unb64(v);
-        if (b64(raw) == v) {
-          _head(_bytes, raw.length, out);
-          out.add(raw);
-          return;
-        }
+      final raw = _raw(v);
+      if (raw != null) {
+        _head(_bytes, raw.length, out);
+        out.add(raw);
+        return;
       }
       final t = utf8.encode(v);
       _head(_text, t.length, out);

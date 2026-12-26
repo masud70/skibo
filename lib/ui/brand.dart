@@ -263,6 +263,15 @@ void _drawArt(Canvas c, LogoArt a, Rect into, Color ink, Color dot) {
   c.restore();
 }
 
+/// The bird, [width] wide around [center], for a picture made outside a widget.
+void drawMark(Canvas c, Offset center, double width, Color ink) => _drawArt(
+  c,
+  skiboSymbol,
+  Rect.fromCenter(center: center, width: width, height: width / skiboSymbol.aspect),
+  ink,
+  kCoral,
+);
+
 class _ArtPainter extends CustomPainter {
   final LogoArt art;
   final Color ink, dot;

@@ -146,10 +146,22 @@ class FakePeer extends RTCPeerConnection {
   @override
   RTCPeerConnectionState? get connectionState => _state;
 
+  /// How loud each phone's microphone is, from 0 to 1.
+  static final loud = <Host, double>{};
+  static final _byId = <String, FakePeer>{};
+  FakePeer? _other;
+
   FakePeer(this.host, this.t, this.config) {
     made++;
     alive++;
+    _byId[_id] = this;
   }
+
+  @override
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async => [
+    StatsReport('1', 'media-source', 0, {'kind': 'audio', 'audioLevel': loud[host] ?? 0.0}),
+    StatsReport('2', 'inbound-rtp', 0, {'kind': 'audio', 'audioLevel': loud[_other?.host] ?? 0.0}),
+  ];
 
   static List<String> _f(String line) => line.split(' ');
 
@@ -196,10 +208,34 @@ class FakePeer extends RTCPeerConnection {
 
   // Sound and picture: only that there are some is told.
   final _sends = <String>{};
+  FakeWay? _way;
+
+  /// The camera track that goes from one phone to another now, and how large.
+  static (MediaStreamTrack?, RTCRtpEncoding?) film(Host from, Host to) {
+    for (final p in _byId.values) {
+      final s = p._way?.sender;
+      if (p.host == from && p._other?.host == to && s?.track != null) return (s!.track, s.size);
+    }
+    return (null, null);
+  }
+
+  @override
+  Future<RTCRtpTransceiver> addTransceiver({
+    MediaStreamTrack? track,
+    RTCRtpMediaType? kind,
+    RTCRtpTransceiverInit? init,
+  }) async {
+    _sends.add('video');
+    return _way = FakeWay(this);
+  }
+
+  @override
+  Future<List<RTCRtpTransceiver>> getTransceivers() async => [?_way];
+
   @override
   Future<RTCRtpSender> addTrack(MediaStreamTrack track, [MediaStream? stream]) async {
     _sends.add(track.kind!);
-    return _Sender();
+    return FakeSender();
   }
 
   @override
@@ -225,11 +261,14 @@ class FakePeer extends RTCPeerConnection {
   @override
   Future<void> setRemoteDescription(RTCSessionDescription d) async {
     final lines = const LineSplitter().convert(d.sdp!);
+    _other = _byId[lines.firstWhere((l) => l.startsWith('a=ice-ufrag:')).substring(12)];
     for (final l in lines) {
       if (l.startsWith('a=candidate:')) await addCandidate(RTCIceCandidate(l.substring(2), '0', 0));
     }
     final tracks = [for (final l in lines) if (l.startsWith('m=')) FakeTrack(l.substring(2))];
     final stream = FakeStream('from $_id', tracks);
+    // As in WebRTC, the one who is asked only looks, until they say otherwise.
+    if (tracks.any((t) => t.kind == 'video')) _way ??= FakeWay(this);
     for (final track in tracks) {
       onTrack?.call(RTCTrackEvent(streams: [stream], track: track));
     }
@@ -335,6 +374,7 @@ class FakePeer extends RTCPeerConnection {
     if (p != null) _send(p.$1, p.$2, const [88]);
     _closed = true;
     alive--;
+    _byId.remove(_id);
     _timer?.cancel();
     _turn?.close();
     _direct.removeWhere((_, p) => p == this);
@@ -347,7 +387,41 @@ class FakePeer extends RTCPeerConnection {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
-class _Sender implements RTCRtpSender {
+/// The part of a connection for a picture each way.
+class FakeWay extends RTCRtpTransceiver {
+  final FakePeer peer;
+  @override
+  final FakeSender sender = FakeSender();
+  @override
+  final receiver = FakeReceiver();
+  FakeWay(this.peer);
+  @override
+  Future<void> setDirection(TransceiverDirection direction) async => peer._sends.add('video');
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class FakeReceiver implements RTCRtpReceiver {
+  @override
+  final track = FakeTrack('video');
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class FakeSender implements RTCRtpSender {
+  @override
+  MediaStreamTrack? track;
+  RTCRtpEncoding? size;
+  @override
+  Future<void> replaceTrack(MediaStreamTrack? t) async => track = t;
+  @override
+  Future<bool> setParameters(RTCRtpParameters p) async {
+    size = p.encodings!.single;
+    return true;
+  }
+
+  @override
+  Future<void> setStreams(List<MediaStream> streams) async {}
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

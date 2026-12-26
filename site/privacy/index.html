@@ -37,13 +37,13 @@
   <main id="main" class="policy">
     <div class="wrap narrow">
       <h1>Privacy policy</h1>
-      <p class="muted">In effect from <time datetime="2026-12-24">December 24, 2026</time>. It covers the Skibo app for Android and this website.</p>
+      <p class="muted">In effect from <time datetime="2026-12-25">December 25, 2026</time>. It covers the Skibo app for Android and this website.</p>
 
       <section class="short" aria-labelledby="short">
         <h2 id="short">The short version</h2>
         <ul>
           <li>You don’t sign up with Skibo’s makers, and they run no servers for your messages. Your messages, calls and contacts are never sent to them.</li>
-          <li>Messages and calls are end-to-end encrypted. Only you and the person you talk to can read or hear them.</li>
+          <li>Messages and calls are end-to-end encrypted. Only you and the person or group you talk to can read or hear them.</li>
           <li>There are no ads, no trackers, no usage statistics and no crash reports.</li>
           <li>To connect phones without a server, Skibo has to show your internet address to some other devices. <a href="#leaves">See which ones</a>.</li>
           <li>Your <a href="#backups">backup</a> is kept in your own Google Drive. It has no password, so whoever can sign in to your Google account can restore it. Skibo can see only <a href="#google-drive">its own files</a> there.</li>
@@ -54,9 +54,10 @@
       <p>Skibo keeps these on your phone, encrypted with a key held by Android’s secure storage:</p>
       <ul>
         <li>the name you pick, your profile photo if you add one, and the keys that are your identity</li>
-        <li>your contacts with any alias you give them (they never see it), messages, call history and strands (posts that last 24 hours)</li>
+        <li>your contacts with any alias you give them (they never see it), your groups and who is in them, messages, call history and strands (posts that last 24 hours)</li>
         <li>your settings, including the email address of the Google account you connect</li>
         <li>a copy of each document or other file you send</li>
+        <li>for your groups, the messages of the last 14 days as they were signed, and for a few days an extra copy of photos and files, so your phone can hand them to members who missed them</li>
       </ul>
       <p>Finished photos, videos, audio and voice notes are different. They go into the <strong>Skibo</strong> folders under Pictures, Movies and Music, where your gallery and music apps can open them. Other files you receive, such as documents, go into the <strong>Skibo</strong> folder under Download. If an app on your phone copies those folders to a cloud service, these files go along.</p>
 
@@ -69,6 +70,10 @@
             <td>Your name, profile photo and strands, what you send them, when you are connected, when you have seen their messages, and your internet address.</td>
           </tr>
           <tr>
+            <th scope="row">Members of a group you join</th>
+            <td>The same as people you talk to, except for your strands, and only what you write in the group. This includes members who aren’t your contacts. Any member’s phone can hand what you sent to another member who missed it, but not to someone who joined later. They get nothing before you tap Join, and a no goes only to the person who invited you. If the admin approves new members, the admin gets your name and public keys first. In a group call, your phone connects to the phone of everyone in it. All members, also those who don’t take part, can see that there is a call, who is in it and whether cameras are on. Your picture goes only to the people in the call, and only while your camera is on. After the last group you share with someone who isn’t your contact, your phone changes the secret they could find it by.</td>
+          </tr>
+          <tr>
             <th scope="row">Anyone who has your invite</th>
             <td>Your name, your public keys, and internet addresses your phone can be reached at. They can also look up where your phone is on the internet later. Share your invite only with people you want to talk to.</td>
           </tr>
@@ -78,11 +83,11 @@
           </tr>
           <tr>
             <th scope="row">Computers of the public BitTorrent directory</th>
-            <td>Your internet address, and sealed notes that look like random data. One note says where your phone is: only your contacts and people with your invite can open it. Others carry messages that are waiting: only the contact they are for can open them.</td>
+            <td>Your internet address, and sealed notes that look like random data. One note says where your phone is: only your contacts, members of your groups and people with your invite can open it. Others carry messages that are waiting: only the contact they are for can open them.</td>
           </tr>
           <tr>
             <th scope="row">Devices on the same Wi&#8209;Fi</th>
-            <td>That a phone is calling out with a code that changes every ten minutes. Only your contacts and people with your invite can tell that it is you.</td>
+            <td>That a phone is calling out with a code that changes every ten minutes. Only your contacts, members of your groups and people with your invite can tell that it is you.</td>
           </tr>
           <tr>
             <th scope="row">Google</th>
@@ -154,7 +159,7 @@
       <table>
         <thead><tr><th scope="col">Permission</th><th scope="col">What it is for</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Camera</th><td>Video calls, photos you take in Skibo, and scanning a contact’s QR code. The scanner reads the code on your phone and keeps no pictures. While a video call rings, you may see your own picture. It is sent only after you accept.</td></tr>
+          <tr><th scope="row">Camera</th><td>Video calls, photos you take in Skibo, and scanning a contact’s QR code. The scanner reads the code on your phone and keeps no pictures. If you upload a picture of a code instead, Skibo reads only the picture you choose, also on your phone, and needs no permission. While a video call rings, you may see your own picture. It is sent only after you accept with your camera on.</td></tr>
           <tr><th scope="row">Microphone</th><td>Calls and voice notes.</td></tr>
           <tr><th scope="row">Notifications</th><td>Telling you about messages and calls.</td></tr>
           <tr><th scope="row">Calls over the lock screen</th><td>Showing an incoming call while your phone is locked. Android calls this “full-screen” notifications or alerts.</td></tr>
@@ -171,6 +176,7 @@
       <p>Skibo’s makers hold no copy of your data, so there is nothing for them to look up, send you or delete. You do it yourself:</p>
       <ul>
         <li>Within 10 minutes of sending, long-press a message or attachment and choose <strong>Delete</strong>. <strong>Delete for me</strong> removes your copy. The sender can also choose <strong>Delete for everyone</strong>. Skibo sends an encrypted request when the other phone can be reached. Deletion there is not guaranteed. Skibo tries to remove the file it saved, but moved, forwarded or separately saved copies can remain.</li>
+        <li><strong>One conversation:</strong> open the chat’s menu and choose <strong>Clear conversation</strong>. It empties the chat with a person or a group on your phone only. The others keep their messages. Your call history stays, and so does what Skibo saved in your gallery or under Download. A message that isn’t delivered yet stays encrypted on your phone until it is. A group’s messages of the last 14 days also stay in encrypted form, for members who missed them. The next backup no longer has the conversation, apart from those group copies.</li>
         <li><strong>One person:</strong> deleting a contact removes them and the whole conversation from your phone.</li>
         <li><strong>Strands:</strong> delete one at any time. Otherwise they go after 24 hours.</li>
         <li><strong>Everything in Skibo:</strong> turn off the Google Drive mailbox, choose <strong>Delete Drive backup</strong>, then uninstall Skibo.</li>

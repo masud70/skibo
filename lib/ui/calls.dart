@@ -5,7 +5,7 @@ import '../core/node.dart';
 import 'chat.dart';
 import 'widgets.dart';
 
-/// Every call, with every contact, newest first. Nothing here left the phone:
+/// Every call, with every contact and group, newest first. Nothing here left the phone:
 /// each side keeps its own call history.
 class CallsTab extends StatelessWidget {
   final AppState app;
@@ -21,7 +21,10 @@ class CallsTab extends StatelessWidget {
             builder: (context, snap) {
               final all = snap.data;
               if (all == null) return const SizedBox.shrink();
-              final calls = [for (final e in all) if (app.node.contacts[e.$1]?.blocked == false) e];
+              final calls = [
+                for (final e in all)
+                  if (app.node.contacts[e.$1]?.blocked == false || app.node.groups.containsKey(e.$1)) e,
+              ];
               if (calls.isEmpty) return const _NoCalls();
               return ListView.builder(
                 padding: const EdgeInsets.only(bottom: 24),
@@ -63,15 +66,17 @@ class _CallTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = app.node.contacts[cid];
-    if (c == null) return const SizedBox.shrink();
+    final c = app.node.contacts[cid], g = app.node.groups[cid];
+    final name = g?.name ?? c?.name;
+    if (name == null) return const SizedBox.shrink();
+    final can = g == null ? app.rtc?.status(cid).canCall : app.rtc?.canCallGroup(cid);
     final cs = Theme.of(context).colorScheme;
     final (icon, color) = callLook(context, m);
     final missed = !m.out && m.result == CallResult.missed;
     return ListTile(
       contentPadding: const EdgeInsets.fromLTRB(16, 2, 8, 2),
-      leading: Avatar(name: c.name, seed: c.id, photo: app.node.photos[cid], size: 48),
-      title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+      leading: Avatar(name: name, seed: cid, group: g != null, photo: app.node.photos[cid], size: 48),
+      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(fontWeight: FontWeight.w600, color: missed ? cs.error : null)),
       subtitle: Row(children: [
         Icon(icon, size: 16, color: color),
@@ -82,14 +87,16 @@ class _CallTile extends StatelessWidget {
         ),
       ]),
       trailing: IconButton(
-        tooltip: m.video ? 'Video call ${c.name}' : 'Call ${c.name}',
+        tooltip: m.video ? 'Video call $name' : 'Call $name',
         icon: Icon(m.video ? Icons.videocam_outlined : Icons.call_outlined),
         color: cs.primary,
         // Grey while no call can get through.
-        onPressed: !(app.rtc?.status(cid).canCall ?? false)
+        onPressed: !(can ?? false)
             ? null
             : () async {
-                final err = await app.rtc!.startCall(cid, video: m.video);
+                final err = g == null
+                    ? await app.rtc!.startCall(cid, video: m.video)
+                    : await app.rtc!.startGroupCall(cid, video: m.video);
                 if (err != null && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
                 }

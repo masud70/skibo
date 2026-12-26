@@ -14,7 +14,9 @@ import 'store.dart';
 
 export 'models.dart';
 
+part 'groups.dart';
 part 'history.dart';
+part 'passing.dart';
 part 'sync.dart';
 
 /// The Skibo engine: who I am, my contacts, and what we write to each other,
@@ -30,6 +32,10 @@ class SkiboNode implements LinkHost {
   Future<bool> Function(String, int)? validGallery;
   Future<bool> Function(String, int)? deleteGallery;
   final _deletions = <String, Map<(bool, String), _Deletion>>{};
+
+  /// Mine that are in no chat here any more, but not with the other side yet:
+  /// just the size of a file I deleted, or all of a message in a chat I
+  /// cleared (see [MessageDeletion.clearChat]).
   final _deliveryOnly = <String, Map<String, Msg>>{};
   int _historyRevision = 0;
   int get historyRevision => _historyRevision;
@@ -43,7 +49,37 @@ class SkiboNode implements LinkHost {
   /// Links to my contacts' phones (packages/skibo_link).
   late final SkiboLink link;
   Identity? me;
+
+  /// Everyone our phones reach: my contacts, and those I only share a group
+  /// with ([Contact.groupOnly]).
   final contacts = <String, Contact>{};
+
+  /// My contacts, for lists and counts.
+  Iterable<Contact> get people => contacts.values.where((c) => !c.groupOnly);
+  final groups = <String, Group>{};
+
+  /// Groups I deleted from this phone: the last invite (its time, and from
+  /// whom) and the tag of my card, so that nothing old brings them back.
+  final _goneGroups = <String, List<Object?>>{};
+
+  /// Invitations to groups from people I have not accepted yet: person ->
+  /// group -> what it says. They wait as those people's messages do.
+  final _earlyInvites = <String, Map<String, Map<String, Object?>>>{};
+
+  // Handing on what others missed: see [Passing].
+  final _kept = <String, Future<Map<(String, String), _Kept>>>{};
+  final _greetTimers = <String, Timer>{};
+
+  /// What a member last said about a group, when I lacked nothing they have.
+  final _agreed = <String, String>{};
+
+  /// When I sent someone my list; when a group last met another member, when I
+  /// went to look for one, and when I went to someone for a file.
+  final _listed = <String, DateTime>{}, _met = <String, DateTime>{};
+  final _asked = <String, DateTime>{}, _sought = <String, DateTime>{};
+
+  /// A contact or a group, by its ID.
+  Chat? chat(String id) => contacts[id] ?? groups[id];
   final _sessions = <String, Ratchet>{};
 
   /// What a contact's phone does not have yet, oldest first: sealed messages,
@@ -74,7 +110,7 @@ class SkiboNode implements LinkHost {
   final _views = <String, Set<String>>{};
   final _seen = <String>{};
   final _strandImages = <String, Uint8List>{};
-  Timer? _strandTimer, _bellTimer, _saveTimer;
+  Timer? _strandTimer, _bellTimer, _saveTimer, _partTimer, _groupTimer;
 
   /// [createPeer], [scale] and [members] are for tests: another WebRTC, a
   /// faster clock, a phone book of their own.
@@ -118,6 +154,7 @@ class SkiboNode implements LinkHost {
     s.forEach((k, v) => _sessions[k] = Ratchet.fromJson(Map<String, dynamic>.from(v)));
     final o = await store.readDoc('outbox') as Map? ?? const {};
     o.forEach((k, v) => _outbox[k] = [for (final e in v) Map<String, dynamic>.from(e)]);
+    await _loadGroups();
     await _loadDeletions();
     await store.deleteDoc('peers'); // 1.0.1 kept other phones' addresses there
     _homes = List<String>.from(await store.readDoc('homes') ?? const []);
@@ -131,6 +168,11 @@ class SkiboNode implements LinkHost {
       if (c.photoV.isEmpty) continue;
       final d = await store.readDoc(_photoDoc(c.id));
       if (d is String) photos[c.id] = unb64(d);
+    }
+    for (final g in groups.values) {
+      if (g.photoV.isEmpty) continue;
+      final d = await store.readDoc(_photoDoc(g.id));
+      d is String ? photos[g.id] = unb64(d) : g.photoV = '';
     }
     await _loadStrands();
   }
@@ -168,12 +210,31 @@ class SkiboNode implements LinkHost {
     }
     await link.start();
     _strandTimer = Timer.periodic(const Duration(minutes: 10), (_) => pruneStrands());
+    var minutes = 0;
+    void look(Timer? _) {
+      catchUp();
+      unawaited(_seekFiles());
+      if (minutes++ % 360 == 1) unawaited(tidyShared());
+    }
+
+    // Links to contacts come first.
+    _groupTimer = Timer(link.t.s(12), () {
+      look(null);
+      _groupTimer = Timer.periodic(link.t.s(60), look);
+    });
     _bellTimer = Timer.periodic(link.t.s(60), (_) => unawaited(_spreadBell()));
+    if (contacts.values.any((c) => c.groupOnly)) unawaited(_dropStrangers());
   }
 
   Future<void> stop() async {
     _strandTimer?.cancel();
     _bellTimer?.cancel();
+    _partTimer?.cancel();
+    _groupTimer?.cancel();
+    for (final t in _greetTimers.values) {
+      t.cancel();
+    }
+    _greetTimers.clear();
     await link.stop();
     if (_saveTimer?.isActive ?? false) await _saveContacts();
     await Future.wait(_turns.values.toList());
@@ -232,6 +293,14 @@ class SkiboNode implements LinkHost {
     if (photoV == c.photoV) return false;
     if (photoV.isEmpty) await onPhoto(cid, '', null);
     return photoV.isNotEmpty;
+  }
+
+  /// Whether their Skibo knows groups.
+  Future<void> setGroups(String cid, bool on) async {
+    final c = contacts[cid];
+    if (c == null || c.groups == on) return;
+    c.groups = on;
+    await _saveContacts();
   }
 
   /// A contact's photo arrived (null: they removed theirs).
@@ -464,6 +533,7 @@ class SkiboNode implements LinkHost {
       unawaited(_saveContacts());
     }
     _emit('linked', cid);
+    if (groups.isNotEmpty) unawaited(_greetIn(cid));
   }
 
   // ------------------------------------------------------------------ rings
@@ -480,9 +550,10 @@ class SkiboNode implements LinkHost {
     await _offer(cid, e);
   }
 
-  /// Takes rings of this type back that did not arrive yet.
-  List<Map<String, dynamic>> _withdraw(String cid, String type) {
-    final had = [...?_outbox[cid]?.where((e) => e['r'] == type)];
+  /// Takes rings of this type back that did not arrive yet; with [which], only
+  /// those whose body fits.
+  List<Map<String, dynamic>> _withdraw(String cid, String type, [bool Function(Map body)? which]) {
+    final had = [...?_outbox[cid]?.where((e) => e['r'] == type && (which?.call(e['b'] as Map) ?? true))];
     for (final e in had) {
       _outbox[cid]!.remove(e);
       link.cancelMessage(cid, e['id'] as String);
@@ -494,7 +565,14 @@ class SkiboNode implements LinkHost {
     final id = e['id'] as String, quiet = e['q'] == true;
     return e['r'] is String
         ? link.sendRing(cid, e['r'] as String, Map<String, dynamic>.from(e['b'] as Map), id: id, quiet: quiet)
-        : link.sendMessage(cid, id, {...e}..remove('q'), quiet: quiet);
+        : link.sendMessage(
+            cid,
+            id,
+            {...e}
+              ..remove('q')
+              ..remove('g'),
+            quiet: quiet,
+          );
   }
 
   Future<void> _offerAll(String cid) async {
@@ -514,9 +592,9 @@ class SkiboNode implements LinkHost {
     if (m['tok'] != null) {
       // Someone new must hold my current invite. A contact may still send an
       // older token: my welcome, which stops that, has not reached them yet.
-      final isNew = !contacts.containsKey(cid), at = m['at'] is int ? m['at'] as int : 0;
+      final isNew = contacts[cid]?.groupOnly ?? true, at = m['at'] is int ? m['at'] as int : 0;
       if (card == null || (isNew && (m['tok'] != me!.token || at <= (_deleted[_deletedKey(cid)] ?? -1)))) return false;
-      (await _upsert(card, known: false, askedAt: at)).bellAt = 0;
+      _becomeContact(await _upsert(card, known: false, askedAt: at)).bellAt = 0;
       unawaited(_sendCard(cid, quiet: !isNew));
       if (isNew) _emit('contact-added', cid);
     }
@@ -526,6 +604,9 @@ class SkiboNode implements LinkHost {
       c.tok = null; // they rang me, so they know me
       await _saveContacts();
     }
+    if (type.startsWith('group-')) return _onGroupRing(c, type, m);
+    // From someone who is no contact, only what groups need.
+    if (c.groupOnly && type != 'welcome') return true;
     switch (type) {
       case 'welcome':
         if (card == null) return false;
@@ -590,6 +671,17 @@ class SkiboNode implements LinkHost {
     return c;
   }
 
+  /// Someone from a group added me, or I them.
+  Contact _becomeContact(Contact c) {
+    if (c.groupOnly) {
+      c
+        ..groupOnly = false
+        ..partedAt = 0
+        ..added = DateTime.now().millisecondsSinceEpoch;
+    }
+    return c;
+  }
+
   /// My card for a contact: they are new here, or my doorbell secret is.
   Future<void> _sendCard(String cid, {bool quiet = true}) async {
     if (contacts[cid]?.blocked ?? true) return;
@@ -604,8 +696,9 @@ class SkiboNode implements LinkHost {
     members: link.membersForInvite(),
   )).toLink();
 
-  /// Adds the person behind an invite link and rings them with my card.
-  Future<Contact> addFromInvite(String text) async {
+  /// Adds the person behind an invite link and rings them with my card. Someone
+  /// I blocked is only added again with [unblock]: I was asked, and said yes.
+  Future<Contact> addFromInvite(String text, {bool unblock = false}) async {
     final inv = Invite.parse(text);
     if (inv == null) throw const FormatException('That is not a Skibo invite link.');
     if (bytesEqual(inv.card.ed, me!.ed)) {
@@ -613,18 +706,21 @@ class SkiboNode implements LinkHost {
     }
     if (inv.sig == null) throw const FormatException('This invite link is from an older Skibo. Ask for a new one.');
     if (!await inv.genuine()) throw const FormatException('This invite link is damaged. Ask for a new one.');
+    final had = contacts[inv.card.id], wasBlocked = had?.blocked ?? false, now = DateTime.now().millisecondsSinceEpoch;
+    if (wasBlocked && !unblock) throw FormatException('You blocked ${had!.name}.');
     link.learnMembers(inv.members);
-    final c = await _upsert(inv.card);
-    final wasBlocked = c.blocked;
+    final c = _becomeContact(await _upsert(inv.card));
+    if (wasBlocked) c.unblockedAt = now; // what they wrote until now stays away
     c
       ..tok = inv
           .token // kept until they answer; see Contact.tok
-      ..tokAt = DateTime.now().millisecondsSinceEpoch
+      ..tokAt = now
       ..known = true
-      ..blocked = false; // adding someone again unblocks them
+      ..blocked = false;
     await _saveContacts();
     _emit('contact-added', c.id);
     if (wasBlocked) await _offerAll(c.id);
+    await _invitedEarly(c);
     // Who I am, for whenever their phone is there.
     _withdraw(c.id, 'hello');
     await _ring(c.id, 'hello', await greeting(c.id), id: 'hello:${me!.bellAt}');
@@ -649,9 +745,10 @@ class SkiboNode implements LinkHost {
       // A return link can finish an invitation from behind a different router.
       final card = PeerCard.tryParse(m['card']);
       if (card == null || card.id != cid || cid == me!.id) throw invalid;
-      await _upsert(card, known: false, askedAt: m['at'] is int ? m['at'] as int : 0);
+      final isNew = had?.groupOnly ?? true;
+      _becomeContact(await _upsert(card, known: false, askedAt: m['at'] is int ? m['at'] as int : 0));
       unawaited(_sendCard(cid, quiet: false));
-      if (had == null) _emit('contact-added', cid);
+      if (isNew) _emit('contact-added', cid);
     } else if (had == null) {
       throw invalid;
     }
@@ -678,35 +775,65 @@ class SkiboNode implements LinkHost {
   }
 
   Future<void> deleteContact(String cid) async {
-    final c = contacts.remove(cid);
-    if (c == null) return;
+    final c = contacts[cid];
+    if (c == null || c.groupOnly) return;
+    await _forgetEarlyInvites(cid);
+    // Someone I share a group with stays reachable for that, and only that.
+    final shared = _sharesGroup(cid);
+    if (shared) {
+      c
+        ..groupOnly = true
+        ..known = false
+        ..verified = false
+        ..waitingMedia = false
+        ..alias = null
+        ..tok = null
+        ..lastText = null
+        ..lastTs = 0
+        ..unread = 0
+        ..clearedAt = 0;
+      for (final s in _strands.remove(cid) ?? const <Strand>[]) {
+        await _dropStrand(cid, s);
+      }
+    } else {
+      contacts.remove(cid);
+    }
     _historyRevision++;
     _deleted[_deletedKey(cid)] = c.askedAt;
     while (_deleted.length > 500) {
       _deleted.remove(_deleted.keys.first);
     }
-    link.forget(cid);
+    if (!shared) link.forget(cid);
     for (final m in preparing(cid)) {
       m.st = 'cancelled';
     }
     // After whatever of theirs is just being read.
     await _inTurn(cid, () async {
-      if (contacts.containsKey(cid)) return; // added again already
-      _sessions.remove(cid);
-      _outbox.remove(cid);
+      if (contacts.containsKey(cid) != shared || contacts[cid]?.groupOnly == false) return; // added again already
+      if (shared) {
+        for (final e in [...?_outbox[cid]]) {
+          final type = e['r'];
+          if (e['g'] is String || (type is String && (type == 'welcome' || type.startsWith('group-')))) continue;
+          _outbox[cid]!.remove(e);
+          link.cancelMessage(cid, e['id'] as String);
+        }
+      } else {
+        _sessions.remove(cid);
+        _outbox.remove(cid);
+        photos.remove(cid);
+        if (c.photoV.isNotEmpty) await store.deleteDoc(_photoDoc(cid));
+      }
       _logs.remove(cid);
       _withdrawn.remove(cid);
       if (_deliveryOnly.remove(cid) != null) await _saveDeliveries();
-      photos.remove(cid);
       await store.deleteLog(_logName(cid));
       await mediaFiles.deleteChat(cid);
-      if (c.photoV.isNotEmpty) await store.deleteDoc(_photoDoc(cid));
       (await calls()).removeWhere((e) => e.$1 == cid);
       await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox(), _saveCalls()]);
       await store.writeDoc('deleted', _deleted);
       await pruneStrands();
     });
-    if (!c.blocked) await _newBell();
+    if (!c.blocked && !shared) await _newBell();
   }
 
   /// Blocked: see [Contact.blocked]. Their strands leave this phone at once,
@@ -720,6 +847,7 @@ class SkiboNode implements LinkHost {
       c
         ..blockedAt = now
         ..unread = 0;
+      await _forgetEarlyInvites(cid);
       for (final s in _strands.remove(cid) ?? const <Strand>[]) {
         await _dropStrand(cid, s);
       }
@@ -743,6 +871,7 @@ class SkiboNode implements LinkHost {
     c.known = true;
     await _saveContacts();
     _emit('accepted', cid);
+    await _invitedEarly(c);
     if (c.waitingMedia) {
       for (final m in await messages(cid)) {
         if (!m.out && m.st == 'offered') await _permission(c, m);
@@ -852,12 +981,14 @@ class SkiboNode implements LinkHost {
 
   Future<void> _sealAgain(String cid, {required bool sync, bool quiet = false}) async {
     final out = <Map<String, dynamic>>[];
-    for (final m in await messages(cid)) {
+    for (final m in [...?_deliveryOnly[cid]?.values, ...await messages(cid)]) {
+      if (m.ts == 0) continue; // a file I deleted: what is on its way is all there is
       if (!m.out || m.historyOnly || (m.kind != 'text' && m.media == null) || (m.st != 'pending' && m.st != 'sent')) {
         continue;
       }
       out.add(await _seal(cid, m.id, _payload(m)));
     }
+    out.addAll(await _lettersAgain(cid));
     if (out.isEmpty && sync) {
       out.add({
         ...await _seal(cid, newId(), {'k': 'sync'}),
@@ -893,16 +1024,22 @@ class SkiboNode implements LinkHost {
   };
 
   /// With [reply], it answers that message.
-  Future<Msg> sendText(String cid, String text, {ReplyRef? reply}) => _send(cid, text, reply: reply);
+  Future<Msg> sendText(String cid, String text, {ReplyRef? reply}) =>
+      groups.containsKey(cid) ? _sendToGroup(cid, text, reply) : _send(cid, text, reply: reply);
 
   Future<Msg> sendMedia(String cid, MediaKind kind, Uint8List bytes, {String caption = '', ReplyRef? reply}) {
     if (caption.length > Attachment.maxCaption) throw const FormatException('Caption too long');
-    return _send(cid, caption.trim(), media: Attachment.create(kind, bytes), bytes: bytes, reply: reply);
+    final media = Attachment.create(kind, bytes);
+    return groups.containsKey(cid)
+        ? _sendToGroup(cid, caption.trim(), reply, media: media, input: Stream.value(bytes))
+        : _send(cid, caption.trim(), media: media, bytes: bytes, reply: reply);
   }
 
   Future<Msg> sendFile(String cid, Attachment media, Stream<Uint8List> input, {String caption = '', ReplyRef? reply}) {
     if (caption.length > Attachment.maxCaption) throw const FormatException('Caption too long');
-    return _send(cid, caption.trim(), media: media, input: input, reply: reply);
+    return groups.containsKey(cid)
+        ? _sendToGroup(cid, caption.trim(), reply, media: media, input: input)
+        : _send(cid, caption.trim(), media: media, input: input, reply: reply);
   }
 
   Future<Msg> _send(
@@ -914,7 +1051,7 @@ class SkiboNode implements LinkHost {
     ReplyRef? reply,
   }) async {
     final c = contacts[cid];
-    if (c == null || c.blocked) throw StateError('Contact unavailable');
+    if (c == null || c.blocked || c.groupOnly) throw StateError('Contact unavailable');
     if (!c.known) await accept(cid);
     // Preparing a big local file must never hold the contact's message lock.
     final id = newId();
@@ -930,29 +1067,8 @@ class SkiboNode implements LinkHost {
       location: media == null ? '' : privateLocation(cid, id, true),
     );
     if (media != null) {
-      final queue = _preparing[cid] ??= [];
-      queue.add(m);
-      _emit('preparing', cid);
-      var read = 0;
-      try {
-        final source = (input ?? Stream.value(bytes!)).map((part) {
-          if (m.st == 'cancelled' || c.blocked || contacts[cid] != c) throw StateError('Cancelled');
-          read += part.length;
-          if (read / media.size - m.prepared >= .01) {
-            m.prepared = min(1.0, read / media.size);
-            _emit('preparing', cid);
-          }
-          return part;
-        });
-        await mediaFiles.saveStream(cid, id, media, source);
-      } catch (_) {
-        if (m.st == 'cancelled') return m;
-        rethrow;
-      } finally {
-        queue.remove(m);
-        if (queue.isEmpty) _preparing.remove(cid);
-        _emit('preparing', cid);
-      }
+      final ready = await _prepare(cid, m, input ?? Stream.value(bytes!), () => !c.blocked && contacts[cid] == c);
+      if (!ready) return m;
     }
     return _inTurn(cid, () async {
       if (contacts[cid] != c || c.blocked || m.st == 'cancelled') {
@@ -971,6 +1087,37 @@ class SkiboNode implements LinkHost {
       if (contacts[cid]?.blocked == false) await _offer(cid, env);
       return m;
     });
+  }
+
+  /// Seals the file of [m] on this phone, for as long as the chat is [open].
+  /// False if it was cancelled meanwhile.
+  Future<bool> _prepare(String chat, Msg m, Stream<Uint8List> input, bool Function() open) async {
+    final media = m.media!, queue = _preparing[chat] ??= [];
+    queue.add(m);
+    _emit('preparing', chat);
+    var read = 0;
+    try {
+      final source = input.map((part) {
+        if (m.st == 'cancelled' || !open()) throw StateError('Cancelled');
+        read += part.length;
+        if (read / media.size - m.prepared >= .01) {
+          m.prepared = min(1.0, read / media.size);
+          _emit('preparing', chat);
+        }
+        return part;
+      });
+      await mediaFiles.saveStream(chat, m.id, media, source);
+      if (m.st != 'cancelled') return true;
+      await mediaFiles.remove(chat, m.id, true);
+      return false;
+    } catch (_) {
+      if (m.st == 'cancelled') return false;
+      rethrow;
+    } finally {
+      queue.remove(m);
+      if (queue.isEmpty) _preparing.remove(chat);
+      _emit('preparing', chat);
+    }
   }
 
   String privateLocation(String cid, String id, bool out) {
@@ -1008,7 +1155,9 @@ class SkiboNode implements LinkHost {
   /// storage error can be retried without a download.
   Future<void> publish(String cid, Msg m) {
     final put = publishGallery;
-    if (put == null || !m.complete || inGallery(m) || (m.out && !m.media!.kind.gallery)) return Future.value();
+    // In a group mine is saved at once: some may get it only weeks later.
+    final ready = m.complete || (m.out && groups.containsKey(cid) && const {'pending', 'sent'}.contains(m.st));
+    if (put == null || !ready || inGallery(m) || (m.out && !m.media!.kind.gallery)) return Future.value();
     return _publishing[m] ??= _publish(put, cid, m).whenComplete(() {
       _publishing.remove(m);
     });
@@ -1017,7 +1166,7 @@ class SkiboNode implements LinkHost {
   Future<void> _publish(Future<String> Function(Attachment, Stream<Uint8List>) put, String cid, Msg m) async {
     try {
       final location = await put(m.media!, mediaStream(cid, m));
-      if (location.isEmpty || !contacts.containsKey(cid)) return;
+      if (location.isEmpty || chat(cid) == null) return;
       if (m.st == 'deleted') {
         await _removeGallery(location, m.media!.size);
         return;
@@ -1029,7 +1178,8 @@ class SkiboNode implements LinkHost {
       }
       m.location = location;
       _emit('status', cid, m);
-      await mediaFiles.remove(cid, m.id, m.out);
+      // In a group it stays for a while, for members who do not have it yet.
+      if (!groups.containsKey(cid)) await mediaFiles.remove(cid, m.id, m.out);
     } catch (_) {
       log?.call('Could not save attachment');
     }
@@ -1062,10 +1212,10 @@ class SkiboNode implements LinkHost {
   Future<void> applyRule(ReceiveRule rule, {bool initial = false}) async {
     if (!initial && receiveRule == rule) return;
     receiveRule = rule;
-    for (final c in contacts.values.toList()) {
-      if (!c.waitingMedia && !initial) continue;
+    for (final Chat c in [...contacts.values, ...groups.values]) {
+      if (!c.waitingMedia && !(initial && c is Contact)) continue;
       await _inTurn(c.id, () async {
-        if (contacts[c.id] != c) return;
+        if (chat(c.id) != c) return;
         for (final m in await messages(c.id)) {
           if (m.out || m.media == null || m.approved || !{'waiting', 'offered'}.contains(m.st)) continue;
           final next = receiveRule.allows(m.media!.size) ? 'waiting' : 'offered';
@@ -1076,6 +1226,13 @@ class SkiboNode implements LinkHost {
   }
 
   Future<void> requestMedia(String cid, Msg m) => _inTurn(cid, () async {
+    if (groups[cid] case final g?) {
+      if (!g.active || m.out || m.media == null || !{'offered', 'failed'}.contains(m.st)) return;
+      final anyone = m.st == 'failed';
+      m.approved = true;
+      await _downloadState(g, m, 'waiting');
+      return seekFile(cid, m, now: true, anyone: anyone);
+    }
     final c = contacts[cid];
     if (c == null || !c.known || c.blocked || m.out || m.media == null || !{'offered', 'failed'}.contains(m.st)) return;
     m.approved = true;
@@ -1098,7 +1255,7 @@ class SkiboNode implements LinkHost {
     );
   }
 
-  Future<void> _downloadState(Contact c, Msg m, String state) async {
+  Future<void> _downloadState(Chat c, Msg m, String state) async {
     await store.append(_logName(c.id), {
       'u': m.id,
       'st': state,
@@ -1107,26 +1264,37 @@ class SkiboNode implements LinkHost {
     });
     m.st = state;
     c.waitingMedia = (await messages(c.id)).any((x) => !x.out && (x.st == 'waiting' || x.st == 'offered'));
-    await _saveContacts();
+    await _saveChat(c);
     _emit(state == 'received' ? 'media-ready' : 'status', c.id, m);
-    if (state == 'offered' || state == 'waiting') await _permission(c, m);
+    if (c is Contact && (state == 'offered' || state == 'waiting')) await _permission(c, m);
   }
+
+  Future<void> _saveChat(Chat c) => c is Group ? _saveGroups() : _saveContacts();
 
   /// Only a fully authenticated, durably stored file earns a delivery receipt.
   Future<void> finishMedia(String cid, Msg m, {bool failed = false}) => _inTurn(cid, () async {
-    final c = contacts[cid];
-    if (c == null || c.blocked || !c.known || m.out || m.media == null || !mayReceive(m)) return;
+    final c = _receiving(cid);
+    if (c == null || m.out || m.media == null || !mayReceive(m)) return;
     if (failed) return _downloadState(c, m, 'failed');
     if (await mediaFiles.next(cid, m.id, m.media!) != m.media!.count) return;
     m.location = privateLocation(cid, m.id, false);
     await _downloadState(c, m, 'received');
-    await _ring(cid, 'media-ok', {'id': m.id}, id: 'media:${m.id}', quiet: true);
     unawaited(publish(cid, m));
+    if (c is! Group) return _ring(cid, 'media-ok', {'id': m.id}, id: 'media:${m.id}', quiet: true);
+    final author = authorOf(cid, m);
+    if (author == null || !_inIt(c, author) || contacts[author]?.blocked != false) return;
+    await _ring(author, 'group-ok', {'g': cid, 'id': m.id}, id: 'media:${m.id}', quiet: true);
   });
 
+  /// The chat [id], if files in it may come in now.
+  Chat? _receiving(String id) => switch (chat(id)) {
+    final Contact c when c.known && !c.blocked => c,
+    final Group g when g.active => g,
+    _ => null,
+  };
+
   Future<void> appendMedia(String cid, Msg m, int index, Uint8List part) => _inTurn(cid, () async {
-    final c = contacts[cid];
-    if (c == null || c.blocked || !c.known || m.out || !mayReceive(m)) return;
+    if (_receiving(cid) == null || m.out || !mayReceive(m)) return;
     await mediaFiles.append(cid, m.id, m.media!, index, part);
   });
 
@@ -1163,6 +1331,12 @@ class SkiboNode implements LinkHost {
       }
     } catch (e) {
       log?.call('could not decrypt message from ${c.name}: $e');
+      return null;
+    }
+    if (p['k'] == 'group') return _receiveLetter(c, id, p);
+    if (c.groupOnly && p['k'] != 'sync') {
+      // Not a contact: nothing outside the group. They get no receipt.
+      await _saveSessions();
       return null;
     }
     final ts = p['ts'] as int? ?? DateTime.now().millisecondsSinceEpoch;
@@ -1208,7 +1382,10 @@ class SkiboNode implements LinkHost {
   /// From the time I had them blocked: taken off their phone, never shown.
   static bool _whileBlocked(Contact c, int ts) => c.blockedAt > 0 && ts >= c.blockedAt && ts <= c.unblockedAt;
 
-  Future<void> markSent(String cid, String id) => _setStatus(cid, id, 'sent');
+  Future<void> markSent(String cid, String id) {
+    final gid = _outbox[cid]?.where((e) => e['id'] == id).firstOrNull?['g'];
+    return gid is String ? _letterSent(gid, id) : _setStatus(cid, id, 'sent');
+  }
 
   /// Their phone has it: a message, or a ring of mine.
   Future<void> ack(String cid, String id) async {
@@ -1218,7 +1395,12 @@ class SkiboNode implements LinkHost {
       if (_outbox[cid]!.isEmpty) _outbox.remove(cid);
       await _saveOutbox();
     }
+    if (e?['g'] case final String gid) return _letterGot(gid, id, cid);
     final type = e?['r'];
+    if (type is String && type.startsWith('group-')) {
+      if ((contacts[cid]?.partedAt ?? 0) > 0) await _dropStrangers();
+      return;
+    }
     if (type == 'delete-message') {
       final d = _deletions[cid]?[(true, (e!['b'] as Map)['id'] as String)];
       if (d != null) {
@@ -1243,6 +1425,7 @@ class SkiboNode implements LinkHost {
   ];
 
   Future<void> markRead(String cid) async {
+    if (groups.containsKey(cid)) return _readGroup(cid);
     final c = contacts[cid];
     if (c == null) return;
     final n = c.unread;
@@ -1319,7 +1502,14 @@ class SkiboNode implements LinkHost {
 
   /// Each side logs its own calls; nothing about a call is sent anywhere.
   /// [out]: this phone made the call.
-  Future<void> logCall(String cid, {required bool out, required bool video, required String result, int secs = 0}) {
+  Future<void> logCall(
+    String cid, {
+    required bool out,
+    required bool video,
+    required String result,
+    int secs = 0,
+  }) async {
+    if (contacts[cid]?.groupOnly ?? false) return; // it never rang
     final text = Msg.callText(out: out, video: video, result: result, secs: secs);
     return _addMsg(
       cid,
@@ -1345,7 +1535,7 @@ class SkiboNode implements LinkHost {
   Future<void> _onNote(String cid, Map<String, dynamic> m) async {
     final id = m['id'], at = m['at'], video = m['video'] == true, c = contacts[cid]!;
     if (id is! String || at is! int || _whileBlocked(c, at)) return;
-    if ((await messages(cid)).any((x) => x.id == id)) return; // it came twice
+    if (await _knowsCall(cid, id)) return; // it came twice
     c.unread++;
     await _addMsg(
       cid,
@@ -1361,6 +1551,10 @@ class SkiboNode implements LinkHost {
       ),
     );
   }
+
+  /// It is written down already, or was until I cleared the chat.
+  Future<bool> _knowsCall(String cid, String id) async =>
+      (await messages(cid)).any((m) => m.id == id) || (await calls()).any((e) => e.$1 == cid && e.$2.id == id);
 
   static const _maxCalls = 500;
   Future<List<(String, Msg)>>? _calls;
@@ -1408,7 +1602,7 @@ class SkiboNode implements LinkHost {
     final live = <String, List<Map<String, dynamic>>>{};
     for (final cid in _logs.keys.toList()) {
       final all = await _logs[cid];
-      if (all == null || !contacts.containsKey(cid)) continue;
+      if (all == null || !(contacts.containsKey(cid) || groups.containsKey(cid))) continue;
       live[_logName(cid)] = [
         for (final id in _withdrawn[cid] ?? const <String>{}) {'cancel': id},
         for (final m in all)
@@ -1449,6 +1643,11 @@ class SkiboNode implements LinkHost {
     }
     await vault.write('identity', identity);
     contacts.clear();
+    groups.clear();
+    _goneGroups.clear();
+    _earlyInvites.clear();
+    _kept.clear();
+    _agreed.clear();
     _sessions.clear();
     _outbox.clear();
     _logs.clear();
@@ -1463,7 +1662,8 @@ class SkiboNode implements LinkHost {
       c.waitingMedia = false;
       c.epoch = epoch;
     }
-    for (final cid in contacts.keys.toList()) {
+    for (final cid in [...contacts.keys, ...groups.keys]) {
+      final c = chat(cid)!..waitingMedia = false;
       for (final m in await messages(cid)) {
         if (m.media == null || m.st == 'cancelled') continue;
         final local = inGallery(m) && await available(cid, m);
@@ -1481,18 +1681,27 @@ class SkiboNode implements LinkHost {
           if (!m.out && {'offered', 'waiting', 'failed'}.contains(m.st)) {
             m.st = 'offered';
             m.approved = false;
-            contacts[cid]!.waitingMedia = true;
+            c.waitingMedia = true;
           } else {
             m.st = inGallery(m) || m.out ? 'unavailable' : 'offered';
           }
           await store.append(_logName(cid), {'u': m.id, 'st': m.st, 'allow': false});
         }
       }
+      if (c is Group) continue;
       await _queueDeletions(cid);
       await _sealAgain(cid, sync: true, quiet: true);
       _logs.remove(cid); // read again when it is opened
     }
-    await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox()]);
+    // The groups may have changed since the backup.
+    for (final g in groups.values.where((g) => g.active)) {
+      final others = g.others(me!.id);
+      g.stale = others.isNotEmpty;
+      for (final id in others) {
+        await _ask(g, id, quiet: true);
+      }
+    }
+    await Future.wait([_saveContacts(), _saveSessions(), _saveOutbox(), _saveGroups()]);
   }
 
   String _logName(String cid) => 'm-${hex(Crypto.sha256(utf8b(cid)).sublist(0, 8))}';
@@ -1530,18 +1739,40 @@ class SkiboNode implements LinkHost {
           if (r['ask'] is bool) m.awaitingPermission = r['ask'] == true;
           if (r['loc'] is String) m.location = r['loc'] as String;
           if (r['allow'] is bool) m.approved = r['allow'] == true;
+          if (r['got'] is int) m.got.add(r['got'] as int);
+          if (r['saw'] is int) {
+            m.got.add(r['saw'] as int);
+            m.saw.add(r['saw'] as int);
+          }
         }
       } else {
         final m = Msg.fromJson(r);
-        list.add(m);
+        final next = byId[m.before];
+        next == null ? list.add(m) : list.insert(list.lastIndexOf(next), m);
         byId[m.id] = m;
       }
     }
     return list;
   }
 
+  /// Where a message that comes late belongs: by its time among those I have
+  /// not read yet, and never above one that I have.
+  static int _slot(List<Msg> all, Msg m, int unread) {
+    var i = all.length;
+    for (; i > 0 && unread > 0; i--) {
+      final o = all[i - 1];
+      if (o.out || o.kind == 'news' || o.ts <= m.ts) break;
+      unread--;
+    }
+    return i;
+  }
+
   Future<void> _addMsg(String cid, Msg m) async {
-    (await messages(cid)).add(m);
+    final list = await messages(cid), g = groups[cid];
+    // It is counted already.
+    final at = g == null || m.out || m.kind == 'news' ? list.length : _slot(list, m, g.unread - 1);
+    if (at < list.length) m.before = list[at].id;
+    list.insert(at, m);
     await store.append(_logName(cid), m.toJson());
     if (m.kind == 'call') {
       final all = await calls();
@@ -1558,11 +1789,28 @@ class SkiboNode implements LinkHost {
       c.lastTs = m.ts;
       await _saveContacts();
     }
+    if (g != null) {
+      if (identical(list.lastOrNull, m)) _showLast(g, m);
+      await _saveGroups();
+    }
     _emit('message', cid, m);
   }
 
+  /// The last message of a chat, for the list of chats. One that I cleared
+  /// keeps its place there.
+  void _showLast(Chat c, Msg? m) {
+    c
+      ..lastText = m?.preview
+      ..lastTs = m?.ts ?? (c.clearedAt > 0 ? c.lastTs : 0);
+    if (c is! Group) return;
+    c.lastBy = m?.by;
+    if (m != null) c.lastText = m.kind == 'news' ? newsText(c, m) : '${m.out ? 'You: ' : ''}${m.preview}';
+  }
+
   Future<void> _setStatus(String cid, String id, String st, {bool mediaOnly = false}) async {
-    if (mediaOnly && _deliveryOnly[cid]?.containsKey(id) == true) return _finishDelivery(cid, id);
+    final kept = _deliveryOnly[cid]?[id];
+    // For a file, that the message about it arrived is not enough.
+    if (kept != null && (mediaOnly || (kept.media == null && st == 'delivered'))) return _finishDelivery(cid, id);
     final m = (await messages(cid)).where((m) => m.out && m.id == id).lastOrNull;
     if (m == null || m.st == 'unavailable' || m.st == 'cancelled' || (mediaOnly && m.media == null)) return;
     // Mail acknowledges the small description. The file gets its own receipt.

@@ -11,7 +11,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.3.7';
+const kVersion = '1.4.0';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -81,7 +81,7 @@ class SettingsScreen extends StatelessWidget {
       final me = node.me!;
       final cs = Theme.of(context).colorScheme;
       final blocked = node.contacts.values.where((c) => c.blocked).length;
-      final online = node.contacts.values.where((c) => !c.blocked && (app.rtc?.isOnline(c.id) ?? false)).length;
+      final online = node.people.where((c) => !c.blocked && (app.rtc?.isOnline(c.id) ?? false)).length;
       return Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: !tab,
@@ -93,31 +93,10 @@ class SettingsScreen extends StatelessWidget {
             // ------------------------------------------------------ profile
             const SizedBox(height: 8),
             Center(
-              child: GestureDetector(
+              child: PhotoButton(
+                label: 'Change profile photo',
                 onTap: () => _photo(context),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Avatar(name: me.name, seed: me.id, size: 112, photo: node.myPhoto),
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: Material(
-                        color: cs.primary,
-                        shape: CircleBorder(side: BorderSide(color: cs.surface, width: 3)),
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Icon(
-                            Icons.photo_camera_outlined,
-                            size: 20,
-                            color: cs.onPrimary,
-                            semanticLabel: 'Change profile photo',
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                child: Avatar(name: me.name, seed: me.id, size: 112, photo: node.myPhoto),
               ),
             ),
             const SizedBox(height: 14),

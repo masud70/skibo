@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -27,8 +28,10 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -68,6 +71,8 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     private val scanner = CodeScanner()
     /** A call brought Skibo over a locked screen. */
     private var overLock = false
+    /** There are pictures to look at: the screen stays on. */
+    private var bright = false
     val notes = Notes(context)
     val ringer = Ringer(context)
 
@@ -85,6 +90,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
 
     fun attach(a: Activity) {
         activity = a
+        if (bright) keepScreenOn(a, true)
     }
 
     fun foreground(a: Activity) {
@@ -116,6 +122,12 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             }
             invoke("call", action)
         }
+    }
+
+    /** Android asks which app [what] goes to. */
+    private fun share(what: Intent) {
+        val chooser = Intent.createChooser(what, null)
+        activity?.startActivity(chooser) ?: context.startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun linkFrom(intent: Intent): String? = when (intent.action) {
@@ -150,21 +162,38 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "share" -> {
-                val send = Intent(Intent.ACTION_SEND).apply {
+                share(Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, call.arguments as? String ?: "")
-                }
-                val chooser = Intent.createChooser(send, null)
-                val a = activity
-                if (a != null) a.startActivity(chooser)
-                else context.startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                })
                 result.success(null)
+            }
+            "sharePicture" -> {
+                val png = args["png"] as ByteArray
+                val name = args["name"] as String
+                Thread {
+                    // One at a time: the next replaces it. The app it goes to may read this one file.
+                    val uri = runCatching {
+                        val file = File(File(context.cacheDir, "share").apply { mkdirs() }, name)
+                        file.writeBytes(png)
+                        FileProvider.getUriForFile(context, "${context.packageName}.share", file)
+                    }.getOrNull()
+                    main.post {
+                        if (uri != null) share(Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri(null, uri) // for the preview, and so that it may be read
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        })
+                        result.success(null)
+                    }
+                }.start()
             }
             "notifyMessage" -> {
                 notes.message(
                     args["cid"] as String, args["name"] as String,
                     (args["texts"] as List<String>), (args["times"] as List<Number>).map { it.toLong() },
-                    args["private"] == true, args["photo"] as? ByteArray,
+                    args["private"] == true, args["photo"] as? ByteArray, args["reply"] != false,
                 )
                 result.success(null)
             }
@@ -182,7 +211,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                 val silenced = args["wake"] == false && !power.isInteractive
                 notes.incomingCall(args["cid"] as String, args["name"] as String, args["video"] == true, silenced,
-                    args["photo"] as? ByteArray)
+                    args["photo"] as? ByteArray, args["text"] as? String)
                 if (silenced) ringer.stop() else ringer.ring()
                 result.success(null)
             }
@@ -230,6 +259,11 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             }
             "reachable" -> {
                 SkiboService.setReachable(context, call.arguments == true)
+                result.success(null)
+            }
+            "keepScreenOn" -> {
+                bright = call.arguments == true
+                activity?.let { keepScreenOn(it, bright) }
                 result.success(null)
             }
             "callActive" -> {
@@ -309,6 +343,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 scanner.stop()
                 result.success(null)
             }
+            "readCode" -> scanner.read(call.arguments as ByteArray, result)
             "openAppSettings" -> {
                 openAppSettings()
                 result.success(null)
@@ -776,6 +811,11 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) state["interface"] = lp.interfaceName
         state["stable"] = global.filter { it.flags and passing == 0 }.mapNotNull { it.address.hostAddress }
         return state
+    }
+
+    private fun keepScreenOn(a: Activity, on: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) a.window.addFlags(flag) else a.window.clearFlags(flag)
     }
 
     /** A call may be answered from the lock screen, and only then. */

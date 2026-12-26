@@ -103,6 +103,14 @@
         </service>
         <service android:name=".BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
         <receiver android:name=".NotificationReceiver" android:exported="false"/>
+        <!-- The invite code as a picture, for the app the user shares it with. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share"/>
+        </provider>
         <!-- A look every quarter of an hour whether someone rang while the phone slept. -->
         <receiver android:name=".WakeReceiver" android:exported="false"/>
         <receiver android:name=".BootReceiver" android:exported="true">

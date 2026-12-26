@@ -42,8 +42,13 @@ abstract interface class LinkPeer {
   /// Nothing from them is answered, and nothing is sent to them.
   bool get blocked;
 
-  /// Someone I chose (they are helped, and told what I have read).
+  /// Someone I chose (they are told what I have read, and my Drive may hold
+  /// mail for them).
   bool get known;
+
+  /// Whether our phones help each other to reach others: someone I chose, or
+  /// someone in a group with me.
+  bool get helped;
 
   /// Whether [x] is surely theirs: it came signed with [ed], in an invite or
   /// in a ring. Mail is sealed with it, so none is left for them before that.

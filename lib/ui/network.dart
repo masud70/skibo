@@ -145,7 +145,7 @@ class _NetworkScreenState extends State<NetworkScreen> {
     final cs = Theme.of(context).colorScheme;
     final rtc = widget.app.rtc;
     final rank = {
-      for (final c in node.contacts.values)
+      for (final c in node.people)
         if (!c.blocked && !widget.app.isRequest(c)) c: _rank(rtc?.status(c.id).phase ?? LinkPhase.offline),
     };
     final contacts = rank.keys.toList()

@@ -143,6 +143,9 @@ class Native {
 
   Future<void> share(String text) => _invoke('share', text);
 
+  /// The same for a picture, under the file name [name].
+  Future<void> sharePicture(Uint8List png, String name) => _invoke('sharePicture', {'png': png, 'name': name});
+
   /// One thing to send, from the gallery ('photo', 'video') or the phone's
   /// file picker ('audio', 'file'). Null when nothing was chosen.
   Future<Object?> pickMedia(String kind) => _ch.invokeMethod<Object>('pickMedia', kind);
@@ -214,6 +217,9 @@ class Native {
   Future<String?> scanCode(String track) => _invoke<String>('scanCode', track);
   Future<void> scanStop() => _invoke('scanStop');
 
+  /// The text of the QR code in [picture]. Null when there is none.
+  Future<String?> readCode(Uint8List picture) => _invoke<String>('readCode', picture);
+
   /// Android's page about Skibo, with its permissions.
   Future<void> openAppSettings() => _invoke('openAppSettings');
 
@@ -233,6 +239,7 @@ class Native {
       _invoke<Map>('controlMedia', {'session': session, 'action': action, 'position': ?position});
 
   /// [photo]: the contact's profile photo, for the notification's avatar.
+  /// [reply]: whether it can be answered from there.
   Future<void> notifyMessage({
     required String cid,
     required String name,
@@ -240,6 +247,7 @@ class Native {
     required List<int> times,
     required bool private,
     Uint8List? photo,
+    bool reply = true,
   }) => _invoke('notifyMessage', {
     'cid': cid,
     'name': name,
@@ -247,6 +255,7 @@ class Native {
     'times': times,
     'private': private,
     'photo': photo,
+    'reply': reply,
   });
 
   Future<void> cancelMessages(String cid) => _invoke('cancelMessages', cid);
@@ -263,7 +272,8 @@ class Native {
     required bool video,
     bool wake = true,
     Uint8List? photo,
-  }) => _invoke('notifyCall', {'cid': cid, 'name': name, 'video': video, 'wake': wake, 'photo': photo});
+    String? text,
+  }) => _invoke('notifyCall', {'cid': cid, 'name': name, 'video': video, 'wake': wake, 'photo': photo, 'text': ?text});
 
   /// Removes the incoming call notification; the phone keeps ringing.
   Future<void> hideCall() => _invoke('hideCall');
@@ -280,6 +290,9 @@ class Native {
 
   /// From now on Skibo keeps running in the background, also after a restart.
   Future<void> reachable() => _invoke('reachable', true);
+
+  /// The screen stays on while Skibo is in front.
+  Future<void> keepScreenOn(bool on) => _invoke('keepScreenOn', on);
 
   /// Holds the microphone (and camera) for a call outside the app, with an
   /// ongoing-call notification.

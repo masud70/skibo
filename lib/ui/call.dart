@@ -1,14 +1,19 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
+import '../core/node.dart';
+import '../core/search.dart';
 import '../rtc/rtc.dart';
 import 'status.dart';
 import 'widgets.dart';
+
+part 'group_call.dart';
 
 /// Shows the call screen above everything else while a call exists.
 class CallLayer extends StatelessWidget {
@@ -17,14 +22,18 @@ class CallLayer extends StatelessWidget {
   const CallLayer({super.key, required this.app, required this.child});
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<CallSession?>(
+  Widget build(BuildContext context) => ValueListenableBuilder<AnyCall?>(
     valueListenable: app.rtc!.call,
     builder: (context, s, _) => Stack(
       children: [
         child,
-        if (s != null)
+        if (s is CallSession)
           Positioned.fill(
             child: CallScreen(app: app, s: s),
+          ),
+        if (s is RoomCall)
+          Positioned.fill(
+            child: GroupCallScreen(key: ObjectKey(s), app: app, s: s),
           ),
       ],
     ),
@@ -189,7 +198,7 @@ class _CallScreenState extends State<CallScreen> {
         }
         final shown = !up || _buttons;
         final status = switch (s.phase) {
-          'calling' => 'Calling…',
+          'calling' => s.rings ? 'Ringing…' : 'Calling…',
           'ringing' => s.video ? 'Incoming video call' : 'Incoming voice call',
           'connecting' => 'Connecting…',
           'active' => _elapsed(s.started),
@@ -404,19 +413,7 @@ class _CallScreenState extends State<CallScreen> {
                     top: pad.top + 14,
                     left: 0,
                     right: 0,
-                    child: IgnorePointer(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.lock_outline, size: 13, color: Colors.white.withValues(alpha: 0.6)),
-                          const SizedBox(width: 6),
-                          Text(
-                            'End-to-end encrypted · Skibo',
-                            style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 12.5),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: const IgnorePointer(child: _Private()),
                   ),
                 Positioned(
                   key: const ValueKey('buttons'),
@@ -511,11 +508,35 @@ class _CallScreenState extends State<CallScreen> {
 
   /// Where the name sits, below the "end-to-end encrypted" line.
   static const _whoTop = 64.0;
+}
 
-  String _elapsed(DateTime? start) {
-    if (start == null) return '';
-    final d = DateTime.now().difference(start);
-    return '${d.inMinutes}:${two(d.inSeconds % 60)}';
+String _elapsed(DateTime? start) {
+  if (start == null) return '';
+  final d = DateTime.now().difference(start);
+  return '${d.inMinutes}:${two(d.inSeconds % 60)}';
+}
+
+class _Private extends StatelessWidget {
+  const _Private();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Colors.white.withValues(alpha: 0.6);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(Icons.lock_outline, size: 13, color: color),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            'End-to-end encrypted · Skibo',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: color, fontSize: 12.5),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -580,7 +601,8 @@ class _Chip extends StatelessWidget {
 
   /// To stand on a picture, however bright it is.
   final bool dark;
-  const _Chip({required this.icon, required this.text, required this.dark});
+  final int lines;
+  const _Chip({required this.icon, required this.text, required this.dark, this.lines = 1});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -597,7 +619,7 @@ class _Chip extends StatelessWidget {
         Flexible(
           child: Text(
             text,
-            maxLines: 1,
+            maxLines: lines,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(color: Colors.white, fontSize: 13),
           ),

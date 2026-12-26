@@ -184,7 +184,7 @@ class Helpers {
     return h == null || pair == null ? null : b64(pair.mark(Pairs.help, 0, h.ed));
   }
 
-  bool _fits(LinkPeer p) => p.known && !p.blocked && p.token == null;
+  bool _fits(LinkPeer p) => p.helped && !p.blocked && p.token == null;
 
   bool _trusted(String id) {
     final p = host.peer(id);

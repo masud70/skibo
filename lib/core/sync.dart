@@ -29,7 +29,8 @@ extension HistorySync on SkiboNode {
     final data = SyncArchive._(archive['made'] as int, docs);
     for (final j in docs['contacts'] as List? ?? const []) {
       final c = Contact.fromJson(j);
-      data.contacts[c.id] = c;
+      // Who is in my groups is on the admins' pages, not in old backups.
+      if (!c.groupOnly) data.contacts[c.id] = c;
     }
     final deletions = docs['deletions'] as Map? ?? const {};
     for (final e in deletions.entries) {
@@ -57,6 +58,7 @@ extension HistorySync on SkiboNode {
       final media = <Msg, (Msg, Future<File> Function(Msg))>{};
       await _inTurn(cid, () async {
         var c = contacts[cid];
+        if (c?.groupOnly ?? false) return; // there is no chat with them
         if (c == null) {
           final key = SkiboNode._deletedKey(cid);
           if (_deleted.containsKey(key)) return;
@@ -88,6 +90,11 @@ extension HistorySync on SkiboNode {
         final history = _deleted.containsKey(SkiboNode._deletedKey(cid))
             ? sources.where((s) => s.contacts[cid]?.added == c!.added)
             : sources;
+        // I cleared this chat, here or on the phone a newer backup is from. A
+        // copy from before that brings nothing back that was in it then.
+        final marks = {for (final s in history) s: s.contacts[cid]?.clearedAt ?? 0};
+        final until = marks.values.fold(c.clearedAt, max);
+        if (until > c.clearedAt) await _clear(c, until);
         final byId = {for (final m in all) m.id: m};
         final withdrawn = _withdrawn[cid] ??= {};
         var changed = false;
@@ -106,6 +113,7 @@ extension HistorySync on SkiboNode {
         }
         for (final src in history) {
           for (final saved in src.messages[cid] ?? const <Msg>[]) {
+            if (saved.ts <= until && marks[src]! < until) continue;
             if (_isDeleted(cid, saved) || (!saved.out && withdrawn.contains(saved.id))) continue;
             var m = byId[saved.id];
             if (m == null) {
