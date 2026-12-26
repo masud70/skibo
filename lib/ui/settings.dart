@@ -11,7 +11,7 @@ import 'terms.dart';
 import 'widgets.dart';
 
 /// Shown under You; the same as `version:` in pubspec.yaml.
-const kVersion = '1.4.0';
+const kVersion = '1.4.1';
 
 /// The You tab: your profile, who can reach you, how Skibo looks, and what it
 /// needs from Android to reach you.
@@ -271,7 +271,7 @@ class SettingsScreen extends StatelessWidget {
                 context: context,
                 applicationName: 'Skibo',
                 applicationVersion: kVersion,
-                applicationIcon: const SkiboMark(size: 48, tile: true),
+                applicationIcon: const LiveMark(size: 48),
               ),
             ),
           ],

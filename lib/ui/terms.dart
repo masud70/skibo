@@ -86,7 +86,7 @@ class TermsScreen extends StatelessWidget {
       children: [
         if (setup) ...[
           const SizedBox(height: 24),
-          const Center(child: SkiboMark(size: 64, tile: true)),
+          const Center(child: LiveMark(size: 64)),
           const SizedBox(height: 18),
           Center(
             child: Text('Terms', style: t.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),

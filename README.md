@@ -35,7 +35,7 @@ enabled can help carry encrypted traffic. When a live link is unavailable,
 Skibo can leave sealed messages for later delivery. Your history stays on
 your phone and in a backup in your own Google Drive.
 
-**This guide describes Skibo 1.4.0.** Both contacts need a compatible build.
+**This guide describes Skibo 1.4.1.** Both contacts need a compatible build.
 
 <table>
   <tr>

@@ -291,11 +291,13 @@ class _ChatsTabState extends State<ChatsTab> {
         return Scaffold(
           appBar: AppBar(
             // The app icon in its own colours, then the name.
-            title: const Row(
+            title: Row(
               children: [
-                ExcludeSemantics(child: SkiboMark(size: 34, tile: true)),
-                SizedBox(width: 12),
-                SkiboWordmark(height: 26),
+                ExcludeSemantics(
+                  child: TickerMode(enabled: widget.shown, child: const LiveMark(size: 34)),
+                ),
+                const SizedBox(width: 12),
+                const SkiboWordmark(height: 26),
               ],
             ),
             actions: [
@@ -386,7 +388,10 @@ class _ChatsTabState extends State<ChatsTab> {
                 ),
               Expanded(
                 child: all.isEmpty
-                    ? _Empty(app: app)
+                    ? TickerMode(
+                        enabled: widget.shown,
+                        child: _Empty(app: app),
+                      )
                     : _query.isNotEmpty
                     ? _found(all)
                     : ListView.builder(
@@ -573,7 +578,7 @@ class _Empty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SkiboMark(size: 76, tile: true),
+            const LiveMark(size: 76),
             const SizedBox(height: 24),
             Text('No one here yet', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),

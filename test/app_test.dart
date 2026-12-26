@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart' show RenderAnimatedOpacity, RenderParagraph;
+import 'package:flutter/rendering.dart' show RenderAnimatedOpacity, RenderParagraph, RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1929,6 +1929,143 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    group('the icon that moves', () {
+      Future<List<int>> pixels(WidgetTester tester, Key key) async => (await tester.runAsync(() async {
+        final picture = await tester.renderObject<RenderRepaintBoundary>(find.byKey(key)).toImage();
+        return (await picture.toByteData())!.buffer.asUint8List();
+      }))!;
+      const live = Key('live'), drawn = Key('drawn');
+      const both = Row(
+        children: [
+          RepaintBoundary(key: live, child: LiveMark(size: 80)),
+          RepaintBoundary(key: drawn, child: SkiboMark(size: 80, tile: true)),
+        ],
+      );
+
+      testWidgets('flies when it comes into view and when touched, then is the icon as drawn', (tester) async {
+        await show(tester, const Scaffold(body: both));
+        final icon = await pixels(tester, drawn);
+        Future<void> fliesAndLands() async {
+          expect(tester.hasRunningAnimations, isTrue);
+          await tester.pump(const Duration(milliseconds: 700));
+          expect(await pixels(tester, live), isNot(icon));
+          await tester.pumpAndSettle();
+          expect(await pixels(tester, live), icon);
+          expect(tester.hasRunningAnimations, isFalse);
+        }
+
+        await fliesAndLands();
+        await tester.tap(find.byType(LiveMark));
+        await tester.pump();
+        await fliesAndLands();
+
+        // Under another screen it rests; when that one goes, it flies again.
+        final nav = tester.state<NavigatorState>(find.byType(Navigator));
+        unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const SizedBox())));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(minutes: 1));
+        expect(tester.hasRunningAnimations, isFalse);
+        nav.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(await pixels(tester, live), isNot(icon));
+        await tester.pumpAndSettle();
+        expect(await pixels(tester, live), icon);
+
+        // The same for another app in front.
+        for (final s in const [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+        }
+        await tester.pump(const Duration(minutes: 1));
+        expect(tester.hasRunningAnimations, isFalse);
+        for (final s in const [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+        }
+        await tester.pump();
+        await fliesAndLands();
+      });
+
+      testWidgets('flies every 15 seconds for as long as the screen stays', (tester) async {
+        await show(tester, const Scaffold(body: both));
+        final clock = tester.binding.clock, starts = <int>[];
+        final from = clock.now();
+        var flying = false;
+        while (clock.now().difference(from) < const Duration(minutes: 5)) {
+          final now = tester.hasRunningAnimations;
+          if (now && !flying) starts.add(clock.now().difference(from).inSeconds);
+          flying = now;
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(starts, [for (var s = 0; s < 300; s += 15) s]);
+        // Touched in between: the next one is 15 seconds after that.
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.tap(find.byType(LiveMark));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 12));
+        expect(tester.hasRunningAnimations, isFalse);
+        await tester.pump(const Duration(seconds: 2));
+        expect(tester.hasRunningAnimations, isTrue);
+        await tester.pumpAndSettle();
+      });
+
+      testWidgets('stays still when the phone removes animations', (tester) async {
+        await show(
+          tester,
+          Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: const Scaffold(body: both),
+            ),
+          ),
+        );
+        expect(tester.hasRunningAnimations, isFalse);
+        await tester.tap(find.byType(LiveMark));
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(tester.hasRunningAnimations, isFalse);
+        await tester.pump(const Duration(minutes: 1));
+        expect(tester.hasRunningAnimations, isFalse);
+        expect(await pixels(tester, live), await pixels(tester, drawn));
+      });
+
+      testWidgets('on Chats it flies again when the user comes back from another tab', (tester) async {
+        await tester.runAsync(() => node.createIdentity('Me'));
+        await show(tester, HomeScreen(app: app));
+        await tester.pumpAndSettle();
+        expect(find.descendant(of: find.byType(AppBar), matching: find.byType(LiveMark)), findsOneWidget);
+        expect(tester.hasRunningAnimations, isFalse);
+        await tester.tap(find.text('Calls'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Chats'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1500)); // the tabs have long stopped
+        expect(tester.hasRunningAnimations, isTrue);
+        await tester.pumpAndSettle();
+        expect(tester.hasRunningAnimations, isFalse);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      test('the bird keeps inside the square and off the dot', () {
+        final rest = svgPath(skiboSymbol.main).getBounds(), dot = svgPath(skiboSymbol.dot).getBounds();
+        expect(bentBird(0).getBounds(), rectMoreOrLessEquals(rest, epsilon: .5));
+        expect(BirdPose.at(0), BirdPose.still);
+        expect(BirdPose.at(1), BirdPose.still);
+        final square = Rect.fromCenter(
+          center: Offset(skiboSymbol.left + skiboSymbol.width / 2, skiboSymbol.top + skiboSymbol.height / 2),
+          width: skiboSymbol.width / .64,
+          height: skiboSymbol.width / .64,
+        ).deflate(400);
+        for (var i = 0; i <= 200; i++) {
+          final pose = BirdPose.at(i / 200);
+          final bird = bentBird(pose.wings).getBounds().shift(Offset(0, -pose.lift));
+          expect(square.expandToInclude(bird), square, reason: 'at $i of 200');
+          final top = dot.bottom - pose.hop - dot.height * (1 - pose.squash);
+          expect(top - bird.bottom, greaterThan(150), reason: 'at $i of 200');
+          expect(pose.hop, greaterThanOrEqualTo(0));
+        }
+      });
+    });
+
     testWidgets('the invite code goes out as a picture, and is read from one', (tester) async {
       await tester.runAsync(() => node.createIdentity('Me'));
       const gallery = MethodChannel('plugins.flutter.io/image_picker');
@@ -2895,7 +3032,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.4.0');
+      expect(kVersion, '1.4.1');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {

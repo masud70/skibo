@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -307,6 +308,17 @@ class SkiboMark extends StatelessWidget {
         ),
       );
     }
+    return _Tile(size, _ArtPainter(skiboSymbol, kNavy, kCoral));
+  }
+}
+
+class _Tile extends StatelessWidget {
+  final double size;
+  final CustomPainter bird;
+  const _Tile(this.size, this.bird);
+
+  @override
+  Widget build(BuildContext context) {
     // On the icon the bird is 64% as wide as the square.
     final w = size * 0.64;
     return Semantics(
@@ -316,10 +328,169 @@ class SkiboMark extends StatelessWidget {
         height: size,
         alignment: Alignment.center,
         decoration: BoxDecoration(color: kSky, borderRadius: BorderRadius.circular(size * 0.23)),
-        child: CustomPaint(size: Size(w, w / skiboSymbol.aspect), painter: _ArtPainter(skiboSymbol, kNavy, kCoral)),
+        child: CustomPaint(size: Size(w, w / skiboSymbol.aspect), painter: bird),
       ),
     );
   }
+}
+
+/// How the bird of [LiveMark] holds itself, in the units of the logo file.
+/// All zero is the icon as drawn.
+@immutable
+class BirdPose {
+  /// How far the wing tips are turned up, in radians.
+  final double wings;
+
+  /// How high the bird and the dot are above their places.
+  final double lift, hop;
+
+  /// How flat the dot is as it lands: 0 is round.
+  final double squash;
+  const BirdPose({this.wings = 0, this.lift = 0, this.hop = 0, this.squash = 0});
+
+  static const still = BirdPose();
+
+  // The dot bounces three times, each time lower: when, and how high.
+  static const _bounces = [(.12, .44, 620.0), (.44, .68, 300.0), (.68, .84, 95.0)];
+
+  /// The flight from 0 to 1: up, three beats of the wings, and down again.
+  factory BirdPose.at(double t) {
+    if (t <= 0 || t >= 1) return still;
+    final beat = sin(t * 6 * pi), strength = Curves.easeOut.transform(min(t / .12, 1)) * (1 - t * t);
+    final up = pow(sin(pi * t), 1.4).toDouble();
+    var hop = 0.0, squash = 0.0;
+    for (final (from, to, height) in _bounces) {
+      if (t >= from && t < to) hop = 4 * height * (t - from) * (to - t) / pow(to - from, 2);
+      // Flat for a moment before the first jump and after each landing.
+      for (final ground in [from, to]) {
+        squash = max(squash, height / 620 * .24 * (1 - (t - ground).abs() / .045));
+      }
+    }
+    return BirdPose(
+      wings: beat * strength * (beat > 0 ? .52 : .32),
+      lift: up * 640 - beat * strength * 130,
+      hop: hop,
+      squash: squash,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is BirdPose && other.wings == wings && other.lift == lift && other.hop == hop && other.squash == squash;
+  @override
+  int get hashCode => Object.hash(wings, lift, hop, squash);
+}
+
+/// The points of the bird's outline: where it starts, then a control point
+/// and an end for each curve.
+final _outline = () {
+  final n = [for (final m in RegExp(r'[\d.]+').allMatches(skiboSymbol.main)) double.parse(m[0]!)];
+  return [for (var i = 0; i < n.length; i += 2) Offset(n[i], n[i + 1])];
+}();
+
+/// The bird with its wings turned up by [wings]. They bend at the shoulders;
+/// the body and the tips keep their shape.
+Path bentBird(double wings) {
+  const body = Offset(2500, 2350), shoulder = 1850.0;
+  Offset bend(Offset p) {
+    final d = p - body, out = min(d.dx.abs() / shoulder, 1.0);
+    final a = -d.dx.sign * wings * out * out * (3 - 2 * out);
+    return body + Offset(d.dx * cos(a) - d.dy * sin(a), d.dx * sin(a) + d.dy * cos(a));
+  }
+
+  final p = [for (final o in _outline) bend(o)];
+  final path = Path()..moveTo(p[0].dx, p[0].dy);
+  for (var i = 1; i + 1 < p.length; i += 2) {
+    path.quadraticBezierTo(p[i].dx, p[i].dy, p[i + 1].dx, p[i + 1].dy);
+  }
+  return path..close();
+}
+
+class _BirdPainter extends CustomPainter {
+  final Animation<double> flight;
+  _BirdPainter(this.flight) : super(repaint: flight);
+
+  @override
+  void paint(Canvas c, Size s) {
+    const a = skiboSymbol;
+    final pose = BirdPose.at(flight.value);
+    if (pose == BirdPose.still) return _drawArt(c, a, Offset.zero & s, kNavy, kCoral);
+    c.scale(s.width / a.width, s.height / a.height);
+    c.translate(-a.left, -a.top);
+    c.drawPath(bentBird(pose.wings).shift(Offset(0, -pose.lift)), Paint()..color = kNavy);
+    // The dot is squashed against the ground, not around its middle.
+    final dot = _paths(a).$2, on = dot.getBounds().bottomCenter;
+    c.translate(on.dx, on.dy - pose.hop);
+    c.scale(1 + pose.squash * .7, 1 - pose.squash);
+    c.translate(-on.dx, -on.dy);
+    c.drawPath(dot, Paint()..color = kCoral);
+  }
+
+  @override
+  bool shouldRepaint(_BirdPainter old) => old.flight != flight;
+}
+
+/// The app icon, alive: when it comes into view, every 15 seconds from then on,
+/// and when touched, the bird flies up and lands again while its dot bounces.
+/// In between it is the icon as drawn, and nothing runs. It stays still if the
+/// phone removes animations.
+class LiveMark extends StatefulWidget {
+  final double size;
+  const LiveMark({super.key, this.size = 40});
+
+  @override
+  State<LiveMark> createState() => _LiveMarkState();
+}
+
+class _LiveMarkState extends State<LiveMark> with SingleTickerProviderStateMixin {
+  // It waits a moment first: the screen may still be sliding in.
+  static const _wait = .15;
+  static const _every = Duration(seconds: 15);
+  late final _run = AnimationController(vsync: this, duration: const Duration(milliseconds: 2000));
+  late final _flight = _run.drive(CurveTween(curve: const Interval(_wait, 1)));
+  late final AppLifecycleListener _life;
+  Timer? _next;
+  bool _moves = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _life = AppLifecycleListener(onHide: () => _next?.cancel(), onShow: _fly); // to another app and back
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Not while another screen covers this one.
+    final moves = TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context);
+    if (moves == _moves) return;
+    _moves = moves;
+    moves ? _fly() : _next?.cancel();
+  }
+
+  void _fly({double from = 0}) {
+    if (!_moves) return;
+    _run.forward(from: from);
+    _next?.cancel();
+    _next = Timer(_every, _fly);
+  }
+
+  @override
+  void dispose() {
+    _next?.cancel();
+    _life.dispose();
+    _run.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    excludeFromSemantics: true, // it does nothing but play
+    onTap: () {
+      if (!_run.isAnimating) _fly(from: _wait);
+    },
+    child: RepaintBoundary(child: _Tile(widget.size, _BirdPainter(_flight))),
+  );
 }
 
 /// The name on its own, [height] tall; the dot of the i is coral.

@@ -178,12 +178,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Widget _namePage() => _Page(
     top: const Column(
-      children: [
-        SkiboMark(size: 88, tile: true),
-        SizedBox(height: 22),
-        SkiboWordmark(height: 46),
-        SizedBox(height: 16),
-      ],
+      children: [LiveMark(size: 88), SizedBox(height: 22), SkiboWordmark(height: 46), SizedBox(height: 16)],
     ),
     title: 'Create your account',
     text: _without ? 'Without Google, your chats are only on this phone.' : 'Backed up to ${app.prefs.google}',
