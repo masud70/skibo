@@ -84,18 +84,24 @@ class TurnClient {
   Future<(int, Map<int, Uint8List>)> _ask(int type, List<(int, List<int>)> what) async {
     final tx = randomBytes(12), signed = _realm.isNotEmpty;
     final c = _wait[hex(tx)] = Completer();
-    _s.send(
-      _message(type, tx, [
-        ...what,
-        if (signed) ...[(6, utf8.encode(_user)), (0x14, utf8.encode(_realm)), (0x15, utf8.encode(_nonce))],
-      ], signed),
-      _ip,
-      _port,
-    );
+    final m = _message(type, tx, [
+      ...what,
+      if (signed) ...[(6, utf8.encode(_user)), (0x14, utf8.encode(_realm)), (0x15, utf8.encode(_nonce))],
+    ], signed);
+    // A packet can get lost on the loopback too, when many phones are busy.
+    // WebRTC asks again after 250 ms, and then waits twice as long each time.
+    Timer? again;
+    void ask(Duration wait) {
+      _s.send(m, _ip, _port);
+      again = Timer(wait, () => ask(wait * 2));
+    }
+
+    ask(const Duration(milliseconds: 250));
     final (int, Map<int, Uint8List>) r;
     try {
-      r = await c.future.timeout(const Duration(seconds: 3));
+      r = await c.future.timeout(const Duration(seconds: 8));
     } finally {
+      again?.cancel();
       _wait.remove(hex(tx));
     }
     if (r.$2[0x14] != null) _realm = utf8.decode(r.$2[0x14]!);
