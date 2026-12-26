@@ -2784,7 +2784,7 @@ void main() {
 
     test('You shows the version in pubspec.yaml', () {
       expect(File('pubspec.yaml').readAsStringSync(), contains('\nversion: $kVersion+'));
-      expect(kVersion, '1.3.6');
+      expect(kVersion, '1.3.7');
     });
 
     testWidgets('a chat has the birds behind it, in both looks', (tester) async {
