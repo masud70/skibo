@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:skibo/core/backup.dart';
 import 'package:skibo/core/invite.dart';
 import 'package:skibo/core/node.dart';
+import 'package:skibo/core/search.dart';
 import 'package:skibo/core/ratchet.dart';
 import 'package:skibo/core/store.dart';
 import 'package:skibo_link/skibo_link.dart';
@@ -131,7 +132,10 @@ void main() {
     await bob.load();
     await bob.createIdentity('Bob');
     Matcher says(String words) => throwsA(isA<FormatException>().having((e) => e.message, 'message', contains(words)));
-    await expectLater(bob.addFromInvite(Invite(card(x: mallory.x), alice.token, sig: inv.sig).toLink()), says('damaged'));
+    await expectLater(
+      bob.addFromInvite(Invite(card(x: mallory.x), alice.token, sig: inv.sig).toLink()),
+      says('damaged'),
+    );
     await expectLater(bob.addFromInvite(Invite(card(), alice.token).toLink()), says('older Skibo'));
     expect(bob.contacts, isEmpty);
     expect((await bob.addFromInvite(made.toLink())).proven, isTrue);
@@ -156,20 +160,44 @@ void main() {
 
   test('a backup file opens only with its password and shows nothing without it', () async {
     final key = await BackupKey.fromPassword('blue kite 42', memory: 8192, iterations: 1);
-    final archive = {'v': 1, 'identity': 'secret keys', 'logs': {'m-1': [{'x': 'Meet at noon'}]}};
+    final archive = {
+      'v': 1,
+      'identity': 'secret keys',
+      'logs': {
+        'm-1': [
+          {'x': 'Meet at noon'},
+        ],
+      },
+    };
     final file = await sealBackup(archive, key);
     expect(isBackup(file), isTrue);
     expect(utf8.decode(file, allowMalformed: true), isNot(contains('noon')));
     expect(utf8.decode(file, allowMalformed: true), isNot(contains('secret')));
     expect(await openBackup(file, 'blue kite 42'), archive);
-    await expectLater(openBackup(file, 'blue kite 43'),
-        throwsA(isA<BackupError>().having((e) => e.reason, 'reason', BackupError.wrongPassword)));
+    await expectLater(
+      openBackup(file, 'blue kite 43'),
+      throwsA(isA<BackupError>().having((e) => e.reason, 'reason', BackupError.wrongPassword)),
+    );
     // The same password and salt give the same key: the daily backup needs no password.
     expect((await BackupKey.fromPassword('blue kite 42', salt: key.salt, memory: 8192, iterations: 1)).key, key.key);
     // Any other file is refused before any work.
     expect(isBackup(Uint8List.fromList(utf8.encode('hello\nworld\n'))), isFalse);
-    await expectLater(openBackup(Uint8List.fromList([1, 2, 3]), 'x'),
-        throwsA(isA<BackupError>().having((e) => e.reason, 'reason', BackupError.notBackup)));
+    await expectLater(
+      openBackup(Uint8List.fromList([1, 2, 3]), 'x'),
+      throwsA(isA<BackupError>().having((e) => e.reason, 'reason', BackupError.notBackup)),
+    );
+  });
+
+  test('a search is blind to case, accents and curly quotes, and keeps every place', () {
+    expect(fold('José’s ÇA İstanbul “é”'), 'jose\'s ca İstanbul "e"'.replaceFirst('İ', fold('İ')));
+    for (final s in ['İİ é', 'Straße 👩‍👧 ÉCOLE', 'বাংলা Ünal', '']) {
+      expect(fold(s).length, s.length, reason: s);
+    }
+    expect(placesOf(fold('école'), '👩‍👧 École, ECOLE'), [(6, 11), (13, 18)]);
+    expect(placesOf('aa', 'aaaa'), [(0, 2), (2, 4)]);
+    expect(placesOf('', 'a'), isEmpty);
+    expect(namesMatch('work ana', ['Ana (work)', 'Anabel']), isTrue);
+    expect(namesMatch('ana bo', ['Ana', 'Rosa']), isFalse);
   });
 
   test('what is written while a write is under way is written once, and last', () async {

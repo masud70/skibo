@@ -336,8 +336,46 @@ class _FoundState extends State<_Found> {
   }
 }
 
+/// What to do about the background when Android's question didn't settle it.
+String _backgroundProblem(AppState app) => app.permissions.value['restricted'] == true
+    ? 'Tap Allow, open the battery setting there and choose Unrestricted or No restrictions.'
+    : 'Skibo can’t be used without running in the background. Tap Allow, and say yes when Android asks.';
+
+/// Android no longer lets Skibo run in the background: this covers everything
+/// until it does. Only a call goes over it.
+class BackgroundScreen extends StatefulWidget {
+  final AppState app;
+  const BackgroundScreen({super.key, required this.app});
+  @override
+  State<BackgroundScreen> createState() => _BackgroundScreenState();
+}
+
+class _BackgroundScreenState extends State<BackgroundScreen> {
+  bool _asking = false, _asked = false;
+
+  Future<void> _ask() async {
+    setState(() => _asking = true);
+    await widget.app.askBackground();
+    if (!mounted) return;
+    setState(() {
+      _asking = false;
+      _asked = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => _Page(
+    icon: Icons.wifi_tethering,
+    title: 'Let Skibo run in the background',
+    text: 'Without it, messages and calls can’t reach you while Skibo is closed.',
+    problem: _asked ? _backgroundProblem(widget.app) : null,
+    children: [_Wide(label: 'Allow', onPressed: _asking ? null : _ask)],
+  );
+}
+
 /// What Android has to allow so that calls and messages get through. Also
-/// shown once to people who had Skibo before this page existed.
+/// shown once to people who had Skibo before this page existed. The rest can
+/// be left out, but there is no way on without the background.
 class PermissionsScreen extends StatefulWidget {
   final AppState app;
   const PermissionsScreen({super.key, required this.app});
@@ -348,7 +386,7 @@ class PermissionsScreen extends StatefulWidget {
 class _PermissionsScreenState extends State<PermissionsScreen> {
   bool _asking = false, _asked = false;
 
-  /// Everything is selected until the user takes it out.
+  /// Everything is selected until the user takes it out. Never the background.
   final _off = <String>{};
   Set<String> get _selected => widget.app.permissionsMissing.difference(_off);
 
@@ -382,7 +420,8 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme, p = widget.app.permissions.value;
-    Widget row(String what, IconData icon, String title, String text) => p[what] == false
+    final background = widget.app.backgroundMissing;
+    Widget row(String what, IconData icon, String title, String text) => p[what] == false && what != 'battery'
         ? CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             secondary: Icon(icon, color: cs.primary),
@@ -397,17 +436,18 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
             leading: Icon(icon, color: cs.primary),
             title: Text(title),
             subtitle: Text(text),
-            trailing: Text('Allowed', style: TextStyle(color: cs.primary)),
+            trailing: Text(p[what]! ? 'Allowed' : 'Required', style: TextStyle(color: cs.primary)),
           );
     return _Page(
       icon: Icons.notifications_active_outlined,
       title: 'Never miss a call',
       text: 'Tap Allow, and say yes each time Android asks.',
+      problem: _asked && !_asking && background ? _backgroundProblem(widget.app) : null,
       children: [
-        if (p.containsKey('notifications'))
-          row('notifications', Icons.notifications_outlined, 'Notifications', 'For messages and calls'),
         if (p.containsKey('battery'))
           row('battery', Icons.wifi_tethering, 'Background', 'Stay reachable while Skibo is closed'),
+        if (p.containsKey('notifications'))
+          row('notifications', Icons.notifications_outlined, 'Notifications', 'For messages and calls'),
         if (p.containsKey('fullScreen'))
           row(
             'fullScreen',
@@ -417,7 +457,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
           ),
         const SizedBox(height: 24),
         _Wide(label: _selected.isEmpty ? 'Continue' : 'Allow', onPressed: _asking ? null : _ask),
-        TextButton(onPressed: widget.app.permissionsAsked, child: const Text('Not now')),
+        if (!background) TextButton(onPressed: widget.app.permissionsAsked, child: const Text('Not now')),
       ],
     );
   }

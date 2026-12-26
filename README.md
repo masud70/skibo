@@ -70,9 +70,10 @@ Android 7.0 or newer · Free
    same page.)
 2. **Accept the terms.** They're short, in plain words, and you can read them
    again any time under **You → Terms**.
-3. **Allow what Android asks for:** notifications, running in the background
-   and calls over the lock screen. Without these, you'll miss messages and
-   calls while Skibo is closed (see [Staying reachable](#staying-reachable)).
+3. **Allow what Android asks for:** running in the background, notifications
+   and calls over the lock screen. Skibo can't be used without the first (see
+   [Staying reachable](#staying-reachable)). Without the other two, you'll miss
+   messages and calls while it is closed.
 4. **Connect your Google account.** Skibo keeps your backup there. If an
    account is already saved in it, Skibo shows whose it is and brings it back
    with all its chats (see [Storage and backup](#storage-and-backup)).
@@ -95,9 +96,20 @@ There is no public list of names. One person shares an invite to start a new con
 When someone adds you with your invite, they show up as a request. You decide
 whether to **Accept**. Replying to them accepts them too.
 
+**Give someone an alias.** Long-press them in **Chats** and tap **Set alias**,
+or open their contact page and tap **Alias**. Skibo then uses the alias
+everywhere on your phone, also for calls and notifications. In **Chats** and in
+the chat itself, the name they chose is shown after it. The alias is never sent
+to anyone. It's saved on your phone and in your own backup.
+
 ## Chatting
 
 <img src="site/assets/icons/chat.svg" width="28" align="left" alt="">
+
+**Search.** The search bar on **Chats** finds people by alias or by name. To
+find a message, open the chat, tap **⋮** and then **Search**. Skibo goes to the
+newest match, and the arrows take you to older and newer ones. It looks through
+messages and captions. Capitals and accents don't matter.
 
 Tap **＋** in the message field to select a photo, take a picture, or attach
 a video, audio recording or file. Photos and videos come from your gallery.
@@ -302,9 +314,8 @@ phone ongoing access.
 - **Appearance:** **Midnight** (dark navy, the default) or **Clear sky**
   (light).
 - **Notifications:** check they're on, and choose whether message text shows
-  in them. If **Background** or **Lock-screen calls** appears here, Android
-  doesn't allow it yet. Tap **Allow**, so that calls ring while Skibo is closed
-  and over the lock screen.
+  in them. If **Lock-screen calls** appears here, Android doesn't allow it yet.
+  Tap **Allow**, so that calls ring over the lock screen.
 - **Ringtone:** Skibo's own or your phone's. Tap play to hear each.
 - **Message tone:** hear Skibo's, or tap **Choose another** to pick any sound
   from your phone.
@@ -332,8 +343,12 @@ Because there's no server to wake your phone up, Skibo runs quietly in the
 background. It doesn't show a notification while it does this.
 
 - During setup, Android asks whether Skibo may **always run in the background**.
-  If you said no, messages and calls can stay away once Skibo is closed. Tap
-  **Allow** beside **You → Background** to be asked again.
+  Skibo needs a yes: without it, messages and calls can't arrive once Skibo is
+  closed, so setup doesn't go on.
+- **If it's turned off later,** a notification tells you, and Skibo asks for it
+  before you can go on. Your chats stay as they are. If the phone's battery
+  setting for Skibo is **Restricted**, change it to **Unrestricted** (**No
+  restrictions** on Xiaomi phones).
 - **Xiaomi, Redmi and POCO phones (MIUI):** in the phone's Settings, also turn
   on **Autostart** for Skibo and set its battery saver to **No restrictions**.
 - **During a call,** Android requires a notification, so you'll see one until

@@ -4,6 +4,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app_state.dart';
 import '../core/invite.dart';
+import '../core/models.dart';
 import 'chat.dart';
 import 'scan.dart';
 import 'status.dart';
@@ -260,6 +261,7 @@ class _ContactScreenState extends State<ContactScreen> {
         Center(child: Avatar(name: c.name, seed: c.id, size: 104, photo: node.photos[c.id])),
         const SizedBox(height: 14),
         Text(c.name, textAlign: TextAlign.center, style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        if (c.ownName case final own?) Text(own, textAlign: TextAlign.center, style: t.titleMedium),
         const SizedBox(height: 2),
         Text(
             c.blocked
@@ -281,7 +283,16 @@ class _ContactScreenState extends State<ContactScreen> {
           const SizedBox(height: 20),
           RequestCard(app: app, cid: c.id),
         ],
-        const SizedBox(height: 28),
+        const SizedBox(height: 20),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.badge_outlined),
+          title: const Text('Alias'),
+          subtitle: Text(c.alias ?? 'Your own name for them. Only you see it.'),
+          trailing: Icon(c.alias == null ? Icons.add : Icons.edit_outlined, color: cs.onSurfaceVariant),
+          onTap: () => editAlias(context, app, c.id),
+        ),
+        const SizedBox(height: 16),
         Text('Safety number', style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         Text('Compare these numbers with ${c.name} in person. If they match, nobody is in the middle of your conversation.',
@@ -441,6 +452,7 @@ Future<void> contactActions(BuildContext context, AppState app, String cid) asyn
         ListTile(
           leading: Avatar(name: c.name, seed: c.id, photo: app.node.photos[c.id], size: 40),
           title: Text(c.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: c.ownName == null ? null : Text(c.ownName!),
         ),
         const Divider(),
         if (!c.known && !c.blocked)
@@ -448,6 +460,9 @@ Future<void> contactActions(BuildContext context, AppState app, String cid) asyn
         ListTile(
             leading: const Icon(Icons.person_outline), title: const Text('View contact'),
             onTap: () => Navigator.pop(ctx, 'view')),
+        ListTile(
+            leading: const Icon(Icons.badge_outlined), title: Text(c.alias == null ? 'Set alias' : 'Change alias'),
+            onTap: () => Navigator.pop(ctx, 'alias')),
         ListTile(
           leading: const Icon(Icons.block),
           title: Text(c.blocked ? 'Unblock' : 'Block'),
@@ -467,6 +482,8 @@ Future<void> contactActions(BuildContext context, AppState app, String cid) asyn
       await app.accept(cid);
     case 'view':
       await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ContactScreen(app: app, cid: cid)));
+    case 'alias':
+      await editAlias(context, app, cid);
     case 'block':
       await confirmBlock(context, app, cid);
     case 'unblock':
@@ -474,6 +491,51 @@ Future<void> contactActions(BuildContext context, AppState app, String cid) asyn
     case 'delete':
       await confirmDelete(context, app, cid);
   }
+}
+
+/// Asks what I want to call this contact.
+Future<void> editAlias(BuildContext context, AppState app, String cid) async {
+  final c = app.node.contacts[cid];
+  if (c == null) return;
+  final alias = await showDialog<String>(context: context, builder: (_) => _AliasDialog(c: c));
+  if (alias != null) await app.setAlias(cid, alias);
+}
+
+class _AliasDialog extends StatefulWidget {
+  final Contact c;
+  const _AliasDialog({required this.c});
+  @override
+  State<_AliasDialog> createState() => _AliasDialogState();
+}
+
+class _AliasDialogState extends State<_AliasDialog> {
+  late final _text = TextEditingController(text: widget.c.alias);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text('Alias for ${widget.c.card.name}'),
+        content: TextField(
+          controller: _text,
+          autofocus: true,
+          maxLength: 40,
+          textCapitalization: TextCapitalization.words,
+          decoration: InputDecoration(
+              hintText: widget.c.card.name, helperText: 'Only you see it. They are not told.', helperMaxLines: 2),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        actions: [
+          if (widget.c.alias != null)
+            TextButton(onPressed: () => Navigator.pop(context, ''), child: const Text('Remove')),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, _text.text), child: const Text('Save')),
+        ],
+      );
 }
 
 Future<bool> confirmBlock(BuildContext context, AppState app, String cid) async {

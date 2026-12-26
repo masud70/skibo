@@ -2,12 +2,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../core/node.dart';
+import '../core/search.dart';
 import 'backup.dart';
 import 'calls.dart';
 import 'chat.dart';
 import 'contacts.dart';
 import 'network.dart';
 import 'settings.dart';
+import 'status.dart';
 import 'strands.dart';
 import 'widgets.dart';
 
@@ -38,7 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
           body: IndexedStack(
             index: _tab,
             children: [
-              ChatsTab(app: app),
+              ChatsTab(app: app, shown: _tab == 0),
               StrandsTab(app: app),
               CallsTab(app: app),
               SettingsScreen(app: app, tab: true),
@@ -46,7 +48,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: _tab,
-            onDestinationSelected: (i) => setState(() => _tab = i),
+            onDestinationSelected: (i) {
+              FocusManager.instance.primaryFocus?.unfocus(); // the search field on Chats
+              setState(() => _tab = i);
+            },
             destinations: [
               NavigationDestination(
                 icon: Badge(
@@ -81,13 +86,67 @@ class _HomeScreenState extends State<HomeScreen> {
 
 void push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
 
-class ChatsTab extends StatelessWidget {
+class ChatsTab extends StatefulWidget {
   final AppState app;
-  const ChatsTab({super.key, required this.app});
+
+  /// The tab in front. The others stay built behind it.
+  final bool shown;
+  const ChatsTab({super.key, required this.app, this.shown = true});
+  @override
+  State<ChatsTab> createState() => _ChatsTabState();
+}
+
+class _ChatsTabState extends State<ChatsTab> {
+  final _search = TextEditingController();
+  String get _query => _search.text.trim();
 
   @override
-  Widget build(BuildContext context) {
-    final rtc = app.rtc!;
+  void initState() {
+    super.initState();
+    _search.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    _search.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  // Back leaves the search first, then Skibo.
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !widget.shown || _search.text.isEmpty,
+    onPopInvokedWithResult: (left, _) => left ? null : _clear(),
+    child: _tab(context),
+  );
+
+  /// Everyone whose alias or own name fits, also those who wait for an answer.
+  Widget _found(List<Contact> all) {
+    final found = [
+      for (final c in all)
+        if (namesMatch(_query, [c.name, c.card.name])) c,
+    ];
+    if (found.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(32, 40, 32, 0),
+        child: Text('No chats found for “$_query”', textAlign: TextAlign.center),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 88),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      itemCount: found.length,
+      itemBuilder: (_, i) => ChatTile(app: widget.app, c: found[i], online: widget.app.rtc!.isOnline(found[i].id)),
+    );
+  }
+
+  Widget _tab(BuildContext context) {
+    final app = widget.app, rtc = app.rtc!;
     return ListenableBuilder(
       listenable: Listenable.merge([app, app.changes, rtc, app.permissions]),
       builder: (context, _) {
@@ -136,6 +195,22 @@ class ChatsTab extends StatelessWidget {
           ),
           body: Column(
             children: [
+              if (all.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: TextField(
+                    controller: _search,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Search chats',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(tooltip: 'Clear search', icon: const Icon(Icons.close), onPressed: _clear),
+                    ),
+                  ),
+                ),
               if (app.error != null) MaterialBanner(content: Text(app.error!), actions: const [SizedBox.shrink()]),
               if (app.permissions.value['notifications'] == false && app.prefs.notificationBanner)
                 MaterialBanner(
@@ -154,7 +229,10 @@ class ChatsTab extends StatelessWidget {
                   leading: Icon(Icons.sync_problem, color: cs.error),
                   content: const Text('Google needs your permission to back up your account and chats.'),
                   actions: [
-                    TextButton(onPressed: () => push(context, BackupScreen(app: app)), child: const Text('Open')),
+                    TextButton(
+                      onPressed: () => push(context, BackupScreen(app: app)),
+                      child: const Text('Open'),
+                    ),
                   ],
                 ),
               if (!app.backupOn && !app.prefs.backupAsked && chats.isNotEmpty)
@@ -175,6 +253,8 @@ class ChatsTab extends StatelessWidget {
               Expanded(
                 child: all.isEmpty
                     ? _Empty(app: app)
+                    : _query.isNotEmpty
+                    ? _found(all)
                     : ListView.builder(
                         padding: const EdgeInsets.only(bottom: 88),
                         itemCount: asked + chats.length,
@@ -243,20 +323,11 @@ class ChatTile extends StatelessWidget {
         excludeSemantics: true,
         child: GestureDetector(
           onTap: strands.isEmpty ? null : () => push(context, StrandViewer(app: app, owners: [c.id])),
-          child: Avatar(
-            name: c.name,
-            seed: c.id,
-            photo: node.photos[c.id],
-            ring: ring,
-            online: online,
-            size: 52,
-          ),
+          child: Avatar(name: c.name, seed: c.id, photo: node.photos[c.id], ring: ring, online: online, size: 52),
         ),
       ),
-      title: Text(
-        c.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+      title: NameLine(
+        c: c,
         style: TextStyle(fontWeight: unread ? FontWeight.w800 : FontWeight.w600),
       ),
       subtitle: Text(
@@ -285,7 +356,10 @@ class ChatTile extends StatelessWidget {
             ),
         ],
       ),
-      onTap: () => push(context, ChatScreen(app: app, cid: c.id)),
+      onTap: () {
+        FocusManager.instance.primaryFocus?.unfocus(); // no keyboard on the way back to a search
+        push(context, ChatScreen(app: app, cid: c.id));
+      },
       onLongPress: () => contactActions(context, app, c.id),
     );
   }

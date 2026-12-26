@@ -53,6 +53,7 @@ class Native {
       _invoke('backupPlan', {'card': card, 'cloud': cloud, 'wifi': wifi});
   Future<void> backupFinished(int id) => _invoke('backupFinished', id);
   final _wakes = StreamController<void>.broadcast();
+  final _permissions = StreamController<void>.broadcast();
 
   Native() {
     _ch.setMethodCallHandler((call) async {
@@ -74,6 +75,8 @@ class Native {
           _reads.add(a);
         case 'backupDue' when a is int:
           _backupWakes.add(a);
+        case 'permissions':
+          _permissions.add(null);
         case 'wake':
           _wakes.add(null);
       }
@@ -96,6 +99,9 @@ class Native {
 
   /// "Mark as read" on a message notification.
   Stream<String> get reads => _reads.stream;
+
+  /// Running in the background was just allowed, or no longer is: see [status].
+  Stream<void> get permissionChanges => _permissions.stream;
 
   /// Every quarter of an hour while the phone sleeps: time to look whether
   /// someone rang. Android waits for [awake], at most half a minute.
@@ -280,7 +286,9 @@ class Native {
   Future<void> callActive({required bool active, bool video = false, String name = '', String cid = ''}) =>
       _invoke('callActive', {'active': active, 'video': video, 'name': name, 'cid': cid});
 
-  /// What Android allows Skibo: notifications, battery, full-screen calls.
+  /// What Android allows Skibo: notifications, battery (running in the
+  /// background), full-screen calls. And whether it is "restricted" under the
+  /// app's battery settings, which only the user can change there.
   Future<Map<String, bool>> status() async {
     final m = await _invoke<Map<Object?, Object?>>('status');
     return {for (final e in (m ?? const {}).entries) '${e.key}': e.value == true};

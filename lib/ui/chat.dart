@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../core/node.dart';
+import '../core/search.dart';
 import '../rtc/rtc.dart';
 import 'calls.dart';
 import 'chat_media.dart';
@@ -48,6 +48,24 @@ class _ChatScreenState extends State<ChatScreen> {
   /// Something is typed: the button sends instead of recording.
   bool _typed = false;
   List<Msg> _msgs = const [];
+
+  /// The list starts from this message, with the newer ones built downwards
+  /// from it, after a jump to somewhere far up. Null: from the newest.
+  String? _anchor;
+  static const _start = ValueKey('start');
+
+  /// Counts jumps, so a new one takes over from one still on its way.
+  int _jumps = 0;
+  bool _moving = false;
+
+  /// The search bar is up: what it looks for ([fold]ed), the messages that
+  /// have it, newest first, and the one the list went to.
+  final _query = TextEditingController();
+  final _queryFocus = FocusNode();
+  bool _searching = false;
+  String _find = '';
+  List<String> _hits = const [];
+  String? _hit;
   StreamSubscription<KEvent>? _sub;
   Timer? _clock;
 
@@ -62,14 +80,12 @@ class _ChatScreenState extends State<ChatScreen> {
       final typed = _text.text.trim().isNotEmpty;
       if (typed != _typed && mounted) setState(() => _typed = typed);
     });
-    _scroll.addListener(() {
-      final up = _scroll.offset > 300;
-      if (up != _up && mounted) {
-        setState(() {
-          _up = up;
-          if (!up) _missed = 0;
-        });
-      }
+    _scroll.addListener(_scrolled);
+    _query.addListener(() {
+      final find = fold(_query.text.trim());
+      if (find == _find) return;
+      setState(() => _find = find);
+      _look(go: true);
     });
     // Connects, if there is no link yet.
     widget.app.enterChat(widget.cid);
@@ -83,6 +99,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (_audio.msg?.id == e.data) _audio.stop();
         setState(() {
           if (_reply?.id == e.data) _reply = null;
+          if (_anchor == e.data) _anchor = null;
           _keys.remove(e.data);
           if (_missed > 0) _missed--;
         });
@@ -97,7 +114,122 @@ class _ChatScreenState extends State<ChatScreen> {
         });
         if (e.type == 'message') widget.app.chatUpdated(widget.cid);
       }
+      if (_searching && const {'message', 'synced', 'status', 'deleted'}.contains(e.type)) _look();
     });
+  }
+
+  void _scrolled() {
+    if (_moving || !mounted) return;
+    final below = _scroll.offset - _scroll.position.minScrollExtent, up = below > 300;
+    if (up != _up) {
+      setState(() {
+        _up = up;
+        if (!up) _missed = 0;
+      });
+    }
+    // Back at the newest: from here on, new messages come into view again.
+    if (_anchor != null && below < 1) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _moving || _anchor == null || !_scroll.hasClients) return;
+        if (_scroll.offset - _scroll.position.minScrollExtent < 1) _fromNewest();
+      });
+    }
+  }
+
+  /// The list as it starts out, with the newest message at the bottom.
+  void _fromNewest() {
+    setState(() {
+      _anchor = null;
+      _up = false;
+      _missed = 0;
+    });
+    // Until the list is laid out again, its ends are still those from before.
+    _moving = true;
+    _scroll.jumpTo(0);
+    _moving = false;
+  }
+
+  // ------------------------------------------------------------------ search
+
+  void _openSearch() {
+    _focus.unfocus();
+    setState(() => _searching = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _queryFocus.requestFocus());
+  }
+
+  void _closeSearch() {
+    _query.clear();
+    setState(() {
+      _searching = false;
+      _find = '';
+      _hits = const [];
+      _hit = null;
+    });
+  }
+
+  /// Finds the messages again. With [go], the list goes to one of them: the
+  /// one it was at if that still fits, or else the newest.
+  void _look({bool go = false}) {
+    final hits = _find.isEmpty
+        ? const <String>[]
+        : [
+            for (final m in _msgs.reversed)
+              if (m.kind != 'call' && m.st != 'cancelled' && fold(m.text).contains(_find)) m.id,
+          ];
+    final hit = hits.contains(_hit) ? _hit : hits.firstOrNull;
+    final moved = hit != _hit;
+    setState(() {
+      _hits = hits;
+      _hit = hit;
+    });
+    if (go && moved && hit != null) unawaited(_jumpTo(hit, light: false));
+  }
+
+  /// On to an older match, or with -1 back to a newer one.
+  void _step(int by) {
+    final at = _hits.indexOf(_hit ?? '') + by;
+    if (at < 0 || at >= _hits.length) return;
+    setState(() => _hit = _hits[at]);
+    unawaited(_jumpTo(_hits[at], light: false));
+  }
+
+  PreferredSizeWidget _searchBar(ColorScheme cs) {
+    final at = _hits.indexOf(_hit ?? '');
+    return AppBar(
+      titleSpacing: 0,
+      leading: IconButton(tooltip: 'Close search', icon: const Icon(Icons.arrow_back), onPressed: _closeSearch),
+      title: TextField(
+        controller: _query,
+        focusNode: _queryFocus,
+        textInputAction: TextInputAction.search,
+        decoration: const InputDecoration(
+          hintText: 'Search messages',
+          filled: false,
+          border: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+        ),
+      ),
+      actions: [
+        if (_find.isNotEmpty)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _hits.isEmpty ? 'No matches' : '${at + 1} of ${_hits.length}',
+              style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+            ),
+          ),
+        IconButton(
+          tooltip: 'Older match',
+          icon: const Icon(Icons.keyboard_arrow_up),
+          onPressed: at + 1 < _hits.length ? () => _step(1) : null,
+        ),
+        IconButton(
+          tooltip: 'Newer match',
+          icon: const Icon(Icons.keyboard_arrow_down),
+          onPressed: at > 0 ? () => _step(-1) : null,
+        ),
+      ],
+    );
   }
 
   @override
@@ -110,6 +242,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _unlight?.cancel();
     _text.dispose();
     _focus.dispose();
+    _query.dispose();
+    _queryFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -121,40 +255,44 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _toNewest() {
+    _jumps++;
+    if (_anchor != null) return _fromNewest();
     if (_scroll.hasClients && _scroll.offset > 0) {
       unawaited(_scroll.animateTo(0, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic));
     }
   }
 
-  /// Scrolls up to the message [id], a page at a time until it is built, and
-  /// lights it up.
-  Future<void> _jumpTo(String id) async {
+  /// Goes to the message [id] and lights it up. One that isn't built yet can
+  /// be thousands of messages away, so the list then starts anew from there.
+  Future<void> _jumpTo(String id, {bool light = true}) async {
     if (!_msgs.any((m) => m.id == id)) {
       mediaNotice(context, 'That message is no longer in this chat.');
       return;
     }
-    for (var i = 0; i < 60 && mounted; i++) {
-      final target = _keys[id]?.currentContext;
-      if (target != null && target.mounted) {
-        await Scrollable.ensureVisible(
-          target,
-          alignment: .4,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
-        if (!mounted) return;
-        setState(() => _lit = id);
-        _unlight?.cancel();
-        _unlight = Timer(const Duration(milliseconds: 1200), () => mounted ? setState(() => _lit = null) : null);
-        return;
-      }
+    final jump = ++_jumps, far = _keys[id]?.currentContext == null;
+    if (far) {
       if (!_scroll.hasClients) return;
-      // Older messages lie further up: further along in this upside-down list.
-      final at = _scroll.position;
-      if (at.pixels >= at.maxScrollExtent) break;
-      _scroll.jumpTo(min(at.maxScrollExtent, at.pixels + at.viewportDimension * .8));
+      _moving = true;
+      setState(() => _anchor = id);
+      _scroll.jumpTo(0);
       await WidgetsBinding.instance.endOfFrame;
+      _moving = false;
+      if (!mounted || jump != _jumps) return;
     }
+    final target = _keys[id]?.currentContext;
+    if (target == null || !target.mounted) return;
+    await Scrollable.ensureVisible(
+      target,
+      alignment: .4,
+      duration: far ? Duration.zero : const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+    if (!mounted || jump != _jumps) return;
+    _scrolled();
+    if (!light) return;
+    setState(() => _lit = id);
+    _unlight?.cancel();
+    _unlight = Timer(const Duration(milliseconds: 1200), () => mounted ? setState(() => _lit = null) : null);
   }
 
   Future<void> _attach({bool voice = false}) async {
@@ -240,60 +378,76 @@ class _ChatScreenState extends State<ChatScreen> {
     Map<String, Msg>? byId;
     Msg? original(String id) => (byId ??= {for (final m in messages) m.id: m})[id];
     final lit = Theme.of(context).colorScheme.primary.withValues(alpha: .16);
-    return ListView.builder(
+    Widget item(int i) {
+      if (i == messages.length) return _Privacy(name: c.name);
+      final k = messages.length - 1 - i;
+      final m = messages[k];
+      final prev = k > 0 ? messages[k - 1] : null;
+      final newDay = prev == null || !sameDay(prev.ts, m.ts);
+      // Bubbles from the same side within a few minutes form one group.
+      bool joins(Msg? o) =>
+          o != null &&
+          o.kind == 'text' &&
+          m.kind == 'text' &&
+          o.out == m.out &&
+          sameDay(o.ts, m.ts) &&
+          (o.ts - m.ts).abs() < 5 * 60 * 1000;
+      final ref = m.reply;
+      final canReply = !c.blocked && m.kind != 'call' && m.st != 'cancelled' && m.st != 'preparing';
+      final bubble = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (newDay) _Day(ts: m.ts),
+          m.kind == 'call'
+              ? CallBubble(m: m, onCall: st.canCall && !c.blocked ? () => _call(m.video) : null)
+              : _Bubble(
+                  app: widget.app,
+                  cid: widget.cid,
+                  m: m,
+                  audio: _audio,
+                  first: newDay || !joins(prev),
+                  name: c.name,
+                  onReply: canReply ? () => _replyTo(m) : null,
+                  original: ref == null ? null : original(ref.id),
+                  onQuote: ref == null ? null : () => _jumpTo(ref.id),
+                  find: _find,
+                ),
+        ],
+      );
+      // Still being prepared: not in the log yet, and nothing to jump to.
+      if (m.st == 'preparing') return bubble;
+      return KeyedSubtree(
+        key: _keys.putIfAbsent(m.id, GlobalKey.new),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 350),
+          decoration: BoxDecoration(
+            color: _lit == m.id || _hit == m.id ? lit : lit.withValues(alpha: 0),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: bubble,
+        ),
+      );
+    }
+
+    // Everything newer than the message the list starts from.
+    final start = _anchor == null ? -1 : messages.indexWhere((m) => m.id == _anchor);
+    final newer = start < 0 ? 0 : messages.length - 1 - start;
+    return CustomScrollView(
       controller: _scroll,
       reverse: true,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-      itemCount: messages.length + 1,
-      itemBuilder: (_, i) {
-        if (i == messages.length) return _Privacy(name: c.name);
-        final k = messages.length - 1 - i;
-        final m = messages[k];
-        final prev = k > 0 ? messages[k - 1] : null;
-        final newDay = prev == null || !sameDay(prev.ts, m.ts);
-        // Bubbles from the same side within a few minutes form one group.
-        bool joins(Msg? o) =>
-            o != null &&
-            o.kind == 'text' &&
-            m.kind == 'text' &&
-            o.out == m.out &&
-            sameDay(o.ts, m.ts) &&
-            (o.ts - m.ts).abs() < 5 * 60 * 1000;
-        final ref = m.reply;
-        final canReply = !c.blocked && m.kind != 'call' && m.st != 'cancelled' && m.st != 'preparing';
-        final item = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (newDay) _Day(ts: m.ts),
-            m.kind == 'call'
-                ? CallBubble(m: m, onCall: st.canCall && !c.blocked ? () => _call(m.video) : null)
-                : _Bubble(
-                    app: widget.app,
-                    cid: widget.cid,
-                    m: m,
-                    audio: _audio,
-                    first: newDay || !joins(prev),
-                    name: c.name,
-                    onReply: canReply ? () => _replyTo(m) : null,
-                    original: ref == null ? null : original(ref.id),
-                    onQuote: ref == null ? null : () => _jumpTo(ref.id),
-                  ),
-          ],
-        );
-        // Still being prepared: not in the log yet, and nothing to jump to.
-        if (m.st == 'preparing') return item;
-        return KeyedSubtree(
-          key: _keys.putIfAbsent(m.id, GlobalKey.new),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 350),
-            decoration: BoxDecoration(
-              color: _lit == m.id ? lit : lit.withValues(alpha: 0),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: item,
+      center: newer == 0 ? null : _start,
+      slivers: [
+        if (newer > 0)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            sliver: SliverList.builder(itemCount: newer, itemBuilder: (_, i) => item(newer - 1 - i)),
           ),
-        );
-      },
+        SliverPadding(
+          key: _start,
+          padding: EdgeInsets.fromLTRB(12, 12, 12, newer == 0 ? 8 : 0),
+          sliver: SliverList.builder(itemCount: messages.length + 1 - newer, itemBuilder: (_, i) => item(newer + i)),
+        ),
+      ],
     );
   }
 
@@ -372,6 +526,8 @@ class _ChatScreenState extends State<ChatScreen> {
     switch (pick) {
       case 'view':
         _contact();
+      case 'search':
+        _openSearch();
       case 'link':
         await _reconnect(name);
       case 'block':
@@ -396,59 +552,64 @@ class _ChatScreenState extends State<ChatScreen> {
         if (c == null) return const Scaffold();
         final st = rtc.status(widget.cid);
         final online = st.phase == LinkPhase.active;
-        return Scaffold(
-          appBar: AppBar(
-            titleSpacing: 0,
-            title: InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: _contact,
-              child: Row(
-                children: [
-                  Avatar(name: c.name, seed: c.id, size: 38, online: online, photo: node.photos[c.id]),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+        final screen = Scaffold(
+          appBar: _searching
+              ? _searchBar(cs)
+              : AppBar(
+                  titleSpacing: 0,
+                  title: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _contact,
+                    child: Row(
                       children: [
-                        Text(
-                          c.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                        Avatar(name: c.name, seed: c.id, size: 38, online: online, photo: node.photos[c.id]),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              NameLine(
+                                c: c,
+                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                              ),
+                              LinkLine(app: widget.app, c: c, size: 13, short: true),
+                            ],
+                          ),
                         ),
-                        LinkLine(app: widget.app, c: c, size: 13, short: true),
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
-            actions: [
-              // Grey while no call can get through.
-              if (!c.blocked) ...[
-                IconButton(
-                  icon: const Icon(Icons.call_outlined),
-                  tooltip: 'Voice call',
-                  onPressed: st.canCall ? () => _call(false) : null,
+                  actions: [
+                    // Grey while no call can get through.
+                    if (!c.blocked) ...[
+                      IconButton(
+                        icon: const Icon(Icons.call_outlined),
+                        tooltip: 'Voice call',
+                        onPressed: st.canCall ? () => _call(false) : null,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.videocam_outlined),
+                        tooltip: 'Video call',
+                        onPressed: st.canCall ? () => _call(true) : null,
+                      ),
+                    ],
+                    PopupMenuButton<String>(
+                      tooltip: 'More',
+                      onSelected: (v) => _menu(v, c.name),
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(value: 'view', child: Text('View contact')),
+                        const PopupMenuItem(value: 'search', child: Text('Search')),
+                        if (!online && !c.blocked)
+                          const PopupMenuItem(value: 'link', child: Text('Share connection link')),
+                        PopupMenuItem(
+                          value: c.blocked ? 'unblock' : 'block',
+                          child: Text(c.blocked ? 'Unblock' : 'Block'),
+                        ),
+                        const PopupMenuItem(value: 'delete', child: Text('Delete contact')),
+                      ],
+                    ),
+                  ],
                 ),
-                IconButton(
-                  icon: const Icon(Icons.videocam_outlined),
-                  tooltip: 'Video call',
-                  onPressed: st.canCall ? () => _call(true) : null,
-                ),
-              ],
-              PopupMenuButton<String>(
-                tooltip: 'More',
-                onSelected: (v) => _menu(v, c.name),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(value: 'view', child: Text('View contact')),
-                  if (!online && !c.blocked) const PopupMenuItem(value: 'link', child: Text('Share connection link')),
-                  PopupMenuItem(value: c.blocked ? 'unblock' : 'block', child: Text(c.blocked ? 'Unblock' : 'Block')),
-                  const PopupMenuItem(value: 'delete', child: Text('Delete contact')),
-                ],
-              ),
-            ],
-          ),
           body: Stack(
             children: [
               const Positioned.fill(child: ChatBackdrop()),
@@ -484,7 +645,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       ],
                     ),
                   ),
-                  if (c.blocked)
+                  if (_searching)
+                    const SafeArea(top: false, child: SizedBox.shrink())
+                  else if (c.blocked)
                     SafeArea(
                       top: false,
                       child: Padding(
@@ -601,9 +764,32 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           ),
         );
+        // Back closes the search first.
+        return PopScope(
+          canPop: !_searching,
+          onPopInvokedWithResult: (left, _) => left ? null : _closeSearch(),
+          child: screen,
+        );
       },
     );
   }
+}
+
+/// [text] with every place that has [find] marked, as with a highlighter.
+TextSpan _marked(String text, String find) {
+  final places = placesOf(find, text);
+  if (places.isEmpty) return TextSpan(text: text);
+  const mark = TextStyle(backgroundColor: Color(0xFFFFD54F), color: Color(0xFF1B1B1B));
+  var from = 0;
+  return TextSpan(
+    children: [
+      for (final (start, end) in places) ...[
+        if (start > from) TextSpan(text: text.substring(from, start)),
+        TextSpan(text: text.substring(start, from = end), style: mark),
+      ],
+      if (from < text.length) TextSpan(text: text.substring(from)),
+    ],
+  );
 }
 
 /// No link right now: why the call buttons are grey, when Skibo tries again,
@@ -655,6 +841,9 @@ class _Bubble extends StatelessWidget {
   /// The message this one answers, if it is still here, and a jump to it.
   final Msg? original;
   final VoidCallback? onQuote;
+
+  /// What is searched for, [fold]ed: marked in the text.
+  final String find;
   const _Bubble({
     required this.app,
     required this.cid,
@@ -665,6 +854,7 @@ class _Bubble extends StatelessWidget {
     this.onReply,
     this.original,
     this.onQuote,
+    this.find = '',
   });
 
   @override
@@ -717,7 +907,7 @@ class _Bubble extends StatelessWidget {
           child: Text.rich(
             TextSpan(
               children: [
-                TextSpan(text: text),
+                _marked(text, find),
                 WidgetSpan(child: SizedBox(width: room, height: 12)),
               ],
             ),
@@ -837,7 +1027,10 @@ class _Bubble extends StatelessWidget {
                                 if (caption.isNotEmpty)
                                   Padding(
                                     padding: const EdgeInsets.fromLTRB(4, 6, 0, 0),
-                                    child: Text(caption, style: TextStyle(color: fg, fontSize: 16, height: 1.3)),
+                                    child: Text.rich(
+                                      _marked(caption, find),
+                                      style: TextStyle(color: fg, fontSize: 16, height: 1.3),
+                                    ),
                                   ),
                                 if (!inline) ...[
                                   const SizedBox(height: 2),

@@ -274,6 +274,7 @@ class AppState extends ChangeNotifier {
     native.replies.listen(_onReply);
     native.reads.listen(_onRead);
     native.wakes.listen((_) => unawaited(_onWake()));
+    native.permissionChanges.listen((_) => unawaited(refreshPermissions()));
     native.backupWakes.listen((id) async {
       try {
         if (rtc != null) await autoBackup(reconnected: id == 0);
@@ -313,9 +314,10 @@ class AppState extends ChangeNotifier {
     app.backupPasswordSet = await app.hasBackupPassword();
     if (node.hasIdentity) app.adoptGoogle();
     if (node.hasIdentity && app.prefs.terms == kTermsVersion) await app._startNetwork();
+    // Before the first screen: without the background, there is only that page.
+    await app.refreshPermissions();
     // Android holds back links and notification taps until now.
     await app.native.ready();
-    unawaited(app.refreshPermissions());
     return app;
   }
 
@@ -323,8 +325,9 @@ class AppState extends ChangeNotifier {
   bool get foreground => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   /// The open chat can really be read: Skibo is on screen and no call covers
-  /// it. A call can also bring Skibo up over a locked phone.
-  bool get _chatVisible => foreground && _call == null;
+  /// it, nor the page that asks for the background. A call can also bring
+  /// Skibo up over a locked phone.
+  bool get _chatVisible => foreground && _call == null && !backgroundMissing;
 
   /// The chat on screen, if any.
   String? get openChat => _openChat;
@@ -400,6 +403,13 @@ class AppState extends ChangeNotifier {
     }
     await node.setBlocked(cid, blocked);
     notifyListeners();
+  }
+
+  /// What I call this contact, on this phone only. Empty: their own name.
+  Future<void> setAlias(String cid, String alias) async {
+    final saved = node.setAlias(cid, alias);
+    notifyListeners(); // shown at once
+    await saved;
   }
 
   /// Someone who added me with my invite becomes a contact I chose.
@@ -1347,8 +1357,15 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshPermissions() async {
     final p = await native.status();
-    if (!mapEquals(p, permissions.value)) permissions.value = p;
+    if (mapEquals(p, permissions.value)) return;
+    final covered = backgroundMissing, open = _openChat;
+    permissions.value = p;
+    if (covered && open != null && _chatVisible) _seen(open);
   }
+
+  /// Android doesn't let Skibo run in the background. Then it can't be used:
+  /// with no server to wake it, nothing would arrive while it is closed.
+  bool get backgroundMissing => permissions.value['battery'] == false;
 
   /// Asks Android to let Skibo run in the background, then reads the answer.
   /// That is what lets it stay reachable while it is closed without showing
@@ -1359,7 +1376,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// Android still keeps Skibo from something it needs to be reached, and the
-  /// user has not been asked yet. Once: afterwards the switches under You ask.
+  /// user has not been asked yet. Once: afterwards the switches under You ask,
+  /// and for the background, which Skibo can't do without, a page of its own.
   bool get permissionsToAsk => !prefs.askedPermissions && permissionsMissing.isNotEmpty;
 
   Set<String> get permissionsMissing => {
@@ -1368,10 +1386,14 @@ class AppState extends ChangeNotifier {
   };
 
   /// Asks for [which], one after the other. For calls over the lock screen
-  /// Android has no question, only a page with a switch.
+  /// Android has no question, only a page with a switch. The background comes
+  /// first, and after a no to that, the rest can wait.
   Future<void> askPermissions(Set<String> which) async {
+    if (which.contains('battery')) {
+      await askBackground();
+      if (backgroundMissing) return;
+    }
     if (which.contains('notifications') && !await askNotifications()) return;
-    if (which.contains('battery')) await native.requestBattery();
     if (which.contains('fullScreen')) await native.openFullScreenSettings();
     await refreshPermissions();
   }

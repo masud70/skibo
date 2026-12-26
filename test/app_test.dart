@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart'
     show
+        AppBar,
         BottomSheet,
         CheckboxListTile,
         CircularProgressIndicator,
@@ -21,7 +22,9 @@ import 'package:material_ui/material_ui.dart'
         ListTile,
         Material,
         MaterialApp,
+        MaterialPageRoute,
         NavigationBar,
+        Scaffold,
         Slider,
         SnackBar,
         SwitchListTile,
@@ -48,7 +51,7 @@ import 'package:skibo/ui/photos.dart';
 import 'package:skibo/ui/scan.dart';
 import 'package:skibo/ui/settings.dart' show SettingsScreen, kVersion;
 import 'package:skibo/ui/skibo_logo_paths.dart';
-import 'package:skibo/ui/status.dart' show LinkLine;
+import 'package:skibo/ui/status.dart' show LinkLine, NameLine;
 import 'package:skibo/ui/strands.dart';
 import 'package:skibo/ui/widgets.dart';
 
@@ -716,36 +719,96 @@ void main() {
       expect(saved, isTrue);
     });
 
-    testWidgets('Skibo always stays reachable: only a missing permission shows under You', (tester) async {
+    testWidgets('no longer allowed in the background: nothing can be used until it is again', (tester) async {
       tester.view.physicalSize = const Size(1000, 2150);
       tester.view.devicePixelRatio = 2.5;
       addTearDown(tester.view.reset);
-      var battery = false;
+      var battery = true, restricted = false, yes = false;
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
-        if (c.method == 'requestBattery') return battery = true;
-        return c.method == 'status' ? {'notifications': true, 'battery': battery, 'fullScreen': true} : null;
+        if (c.method == 'requestBattery') return battery = yes;
+        return c.method == 'status'
+            ? {'notifications': true, 'battery': battery, 'restricted': restricted, 'fullScreen': true}
+            : null;
       });
       // Someone who had switched it off in 1.3.4 or before.
-      app.prefs = Prefs.fromJson({'reachable': false, 'google': ''});
+      app.prefs = Prefs.fromJson({'reachable': false, 'google': '', 'terms': kTermsVersion});
       await tester.runAsync(() async {
         await app.createIdentity('Me');
         await app.refreshPermissions();
       });
       expect(named('reachable').single.arguments, isTrue);
-      await tester.pumpWidget(MaterialApp(home: SettingsScreen(app: app)));
-      final row = find.widgetWithText(ListTile, 'Background');
-      await tester.scrollUntilVisible(row, 200, scrollable: find.byType(Scrollable).last);
-      expect(find.widgetWithText(SwitchListTile, 'Background'), findsNothing);
-      await Scrollable.ensureVisible(tester.element(row), alignment: 0.5);
+      expect(app.prefs.askedPermissions, isTrue);
+      await tester.pumpWidget(SkiboApp(app: app));
+      await tester.pump();
+      final page = find.byType(BackgroundScreen);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(page, findsNothing);
+      // Somewhere inside, typing, when Android's settings are changed.
+      tester
+          .state<NavigatorState>(find.byType(Navigator).first)
+          .push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: TextField(autofocus: true))));
       await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'half a message');
       await tester.runAsync(() async {
-        await tester.tap(find.descendant(of: row, matching: find.text('Allow')));
-        await settle(50);
+        battery = false;
+        await fromAndroid('permissions');
+        await settle(20);
       });
       await tester.pumpAndSettle();
-      expect(named('requestBattery'), hasLength(1));
-      expect(row, findsNothing);
+      expect(page, findsOneWidget);
+      expect(find.text('Not now'), findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(find.text('half a message').hitTestable(), findsNothing);
+      // Back leaves Skibo and closes nothing behind the page.
+      final left = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
+        left.add(c.method);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(left, contains('SystemNavigator.pop'));
+      expect(find.byType(TextField), findsOneWidget);
+
+      Future<void> allow() async {
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Allow'));
+          await settle(50);
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await allow(); // and then no
+      expect(page, findsOneWidget);
+      expect(find.textContaining('can’t be used without'), findsOneWidget);
+      restricted = true;
+      await allow();
+      expect(find.textContaining('choose Unrestricted'), findsOneWidget);
+      restricted = false;
+      yes = true;
+      await allow();
+      expect(named('requestBattery'), hasLength(3));
+      expect(page, findsNothing);
+      expect(find.text('half a message').hitTestable(), findsOneWidget, reason: 'on where it was left');
+    });
+
+    test('a chat behind the page that asks for the background is not read', () async {
+      var battery = false;
+      messenger.setMockMethodCallHandler(_channel, (c) async {
+        calls.add(c);
+        return c.method == 'status' ? {'battery': battery} : null;
+      });
+      go(AppLifecycleState.resumed);
+      await app.refreshPermissions();
+      node.contacts[rosa]!.unread = 2;
+      app.enterChat(rosa);
+      expect(node.contacts[rosa]!.unread, 2);
+      battery = true;
+      await app.refreshPermissions();
+      await settle(20);
+      expect(node.contacts[rosa]!.unread, 0);
     });
 
     test('a new account is not asked again once it is set up', () async {
@@ -757,6 +820,13 @@ void main() {
   });
 
   group('calls', () {
+    test('a call and a message say the alias, on this phone', () async {
+      go(AppLifecycleState.paused);
+      node.contacts[rosa]!.alias = 'Mum';
+      rtc.call.value = CallSession(rosa, 'c1', true, false, 'ringing');
+      expect((named('notifyCall').single.arguments as Map)['name'], 'Mum');
+    });
+
     test('an incoming call rings: a notification in the background, quiet while answered', () async {
       go(AppLifecycleState.paused);
       final s = CallSession(rosa, 'c1', true, false, 'ringing');
@@ -1075,7 +1145,7 @@ void main() {
       );
       expect(original, findsNothing);
       expect(
-        find.descendant(of: find.byType(ListView), matching: find.text('Rosa')),
+        find.descendant(of: find.byType(CustomScrollView), matching: find.text('Rosa')),
         findsOneWidget,
         reason: 'whose message it quotes',
       );
@@ -1097,6 +1167,168 @@ void main() {
       expect(find.textContaining('Bring snacks', findRichText: true), findsOneWidget);
       expect(find.byTooltip('Jump to newest'), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+
+    group('search', () {
+      /// The bubble of a message: unlike a quote, its text has room for the time.
+      Finder said(String text) => find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText().startsWith(text) && w.text.toPlainText().endsWith('\uFFFC'),
+      );
+      List<String> marks(WidgetTester tester, Finder f) {
+        final out = <String>[];
+        tester.widget<RichText>(f).text.visitChildren((span) {
+          if (span is TextSpan && span.style?.backgroundColor != null) out.add(span.text!);
+          return true;
+        });
+        return out;
+      }
+
+      Future<void> look(WidgetTester tester, String what) async {
+        if (find.byTooltip('Close search').evaluate().isEmpty) {
+          await tester.tap(find.byTooltip('More'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Search'));
+          await tester.pumpAndSettle();
+        }
+        await tester.enterText(find.byType(TextField), what);
+        await tester.pumpAndSettle();
+      }
+
+      void onScreen(WidgetTester tester, String text) {
+        expect(said(text), findsOneWidget);
+        expect(tester.getCenter(said(text)).dy, inInclusiveRange(60, 850), reason: text);
+      }
+
+      testWidgets('finds old messages in a long chat at once, and steps between them', (tester) async {
+        final list = await node.messages(rosa), time = DateTime.now().millisecondsSinceEpoch - 90 * 86400000;
+        for (var i = 0; i < 6000; i++) {
+          final text = switch (i) {
+            40 => 'The café on José’s street',
+            3000 => 'Another CAFE, and a cafe again',
+            5990 => 'No cafés today',
+            _ => 'Note $i ${'and more ' * (i % 23)}',
+          };
+          list.add(Msg('n$i', i % 3 == 0, time + i * 60000, text, 'text', i % 3 == 0 ? 'seen' : 'received'));
+        }
+        final a = Attachment.describe(MediaKind.file, 5000, name: 'cafe.pdf');
+        list
+          ..add(Msg('gone', true, time + 6001 * 60000, 'cafe', 'media', 'cancelled', media: a))
+          ..add(Msg('call', true, time + 6002 * 60000, 'cafe', 'call', 'delivered'));
+        await open(tester);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'half a message');
+        await look(tester, 'cafe');
+        expect(find.text('half a message'), findsNothing, reason: 'the message field is out of the way');
+        expect(find.text('1 of 3'), findsOneWidget);
+        onScreen(tester, 'No cafés today');
+        expect(marks(tester, said('No cafés today')), ['café']);
+        final watch = Stopwatch()..start();
+        await tester.tap(find.byTooltip('Older match'));
+        await tester.pumpAndSettle();
+        expect(find.text('2 of 3'), findsOneWidget);
+        onScreen(tester, 'Another CAFE');
+        expect(marks(tester, said('Another CAFE')), ['CAFE', 'cafe']);
+        await tester.tap(find.byTooltip('Older match'));
+        await tester.pumpAndSettle();
+        onScreen(tester, 'The café on');
+        expect(watch.elapsedMilliseconds, lessThan(3000), reason: 'it does not build what lies between');
+        await tester.tap(find.byTooltip('Older match')); // the last one: nothing more
+        await tester.pumpAndSettle();
+        expect(find.text('3 of 3'), findsOneWidget);
+        await tester.tap(find.byTooltip('Newer match'));
+        await tester.pumpAndSettle();
+        onScreen(tester, 'Another CAFE');
+        // More typed: the one it is at still fits, so it stays there.
+        await look(tester, 'cafe a');
+        expect(find.text('1 of 1'), findsOneWidget);
+        onScreen(tester, 'Another CAFE');
+        await look(tester, 'JOSE\'S  '.trim());
+        onScreen(tester, 'The café on');
+        await look(tester, 'nowhere');
+        expect(find.text('No matches'), findsOneWidget);
+        onScreen(tester, 'The café on');
+        // Around the match, both ways, the chat is complete.
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+        await tester.pumpAndSettle();
+        final shown = [
+          for (final w in tester.widgetList<RichText>(find.byType(RichText)))
+            if (RegExp(r'^Note (\d+) ').firstMatch(w.text.toPlainText()) case final m?) int.parse(m[1]!),
+        ]..sort();
+        expect(shown.length, greaterThan(2));
+        expect([for (final n in shown) n - shown.first], [for (var i = 0; i < shown.length; i++) i]);
+        // Back closes the search, and stays where it was.
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Close search'), findsNothing);
+        expect(find.text('half a message'), findsOneWidget);
+        expect(find.textContaining('Note ${shown.last} ', findRichText: true), findsOneWidget);
+        await tester.tap(find.byTooltip('Jump to newest'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Note 5999', findRichText: true), findsOneWidget);
+        expect(find.byTooltip('Jump to newest'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('scrolled back down from a match, new messages come into view again', (tester) async {
+        final list = await node.messages(rosa), time = DateTime.now().millisecondsSinceEpoch - 86400000;
+        for (var i = 0; i < 60; i++) {
+          list.add(Msg('n$i', false, time + i * 60000, i == 20 ? 'needle' : 'Note $i', 'text', 'received'));
+        }
+        await open(tester);
+        await tester.pumpAndSettle();
+        await look(tester, 'needle');
+        onScreen(tester, 'needle');
+        await tester.tap(find.byTooltip('Close search'));
+        await tester.pumpAndSettle();
+        expect(marks(tester, said('needle')), isEmpty);
+        for (var i = 0; i < 12; i++) {
+          await tester.fling(find.byType(CustomScrollView), const Offset(0, -500), 3000);
+          await tester.pumpAndSettle();
+        }
+        expect(find.byTooltip('Jump to newest'), findsNothing);
+        final late = Msg('late', false, time + 70 * 60000, 'Bring snacks', 'text', 'received');
+        list.add(late);
+        node.incoming.add(KEvent('message', rosa, late));
+        await tester.pumpAndSettle();
+        onScreen(tester, 'Bring snacks');
+        // While a search is open, what comes in counts too.
+        await look(tester, 'note 1');
+        expect(find.text('1 of 11'), findsOneWidget);
+        final more = Msg('more', false, time + 71 * 60000, 'Note 1 again', 'text', 'received');
+        list.add(more);
+        node.incoming.add(KEvent('message', rosa, more));
+        await tester.pumpAndSettle();
+        expect(find.text('2 of 12'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('captions are found and marked too', (tester) async {
+        final time = DateTime.now().millisecondsSinceEpoch;
+        final a = Attachment.describe(MediaKind.file, 5000, name: 'plan.pdf');
+        (await node.messages(rosa)).add(Msg('f', true, time, 'The new plan', 'media', 'seen', media: a));
+        await open(tester);
+        await look(tester, 'new');
+        expect(find.text('1 of 1'), findsOneWidget);
+        expect(marks(tester, find.text('The new plan', findRichText: true)), ['new']);
+        expect(tester.takeException(), isNull);
+      });
+    });
+
+    testWidgets('after an alias, a chat shows the name they chose, on the same line', (tester) async {
+      await open(tester);
+      final bar = find.byType(AppBar), name = find.byType(NameLine), before = tester.getSize(name).height;
+      final height = tester.getSize(bar).height;
+      node.contacts[rosa]!.alias = 'Mum';
+      for (final scale in [1.0, 2.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await open(tester);
+        expect(find.descendant(of: name, matching: find.text('Mum · Rosa')), findsOneWidget);
+        if (scale == 1) expect((tester.getSize(name).height, tester.getSize(bar).height), (before, height));
+        expect(tester.getBottomLeft(find.byType(LinkLine)).dy, lessThanOrEqualTo(tester.getBottomLeft(bar).dy));
+        expect(find.textContaining('only you and Mum can read'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
     });
 
     testWidgets('a permission prompt is inline and cancelled captions stay hidden', (tester) async {
@@ -1744,6 +1976,120 @@ void main() {
         }
         expect(find.text('Rosa'), findsWidgets);
       }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('chats are found by alias and by name, and back leaves the search first', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      node.contacts[rosa]!.alias = 'Mum (home)';
+      node.contacts[sam]!.known = false; // a request is found as well
+      app.prefs.messagesFrom = Prefs.known;
+      final jose = node.add('José Ortiz', 9), bo = node.add('Blocked Bo', 7);
+      node.contacts[bo]!.blocked = true;
+      node.wrote(rosa, 'See you');
+      node.contacts[rosa]!.lastText = 'See you';
+      await show(tester, HomeScreen(app: app));
+      List<String> found() => [for (final t in tester.widgetList<ChatTile>(find.byType(ChatTile))) t.c.id];
+      expect(found().toSet(), {rosa, jose});
+      // The alias and their own name on one line: the row is as high as any other.
+      expect(find.text('Mum (home) · Rosa'), findsOneWidget);
+      double high(String id) => tester.getSize(find.byWidgetPredicate((w) => w is ChatTile && w.c.id == id)).height;
+      expect(high(rosa), high(jose));
+      // When the last message came, and how many are unread, also with a long alias.
+      Finder inRow(String id, String text) =>
+          find.descendant(of: find.byWidgetPredicate((w) => w is ChatTile && w.c.id == id), matching: find.text(text));
+      node.contacts[rosa]!
+        ..alias = 'My very old friend from school and from work'
+        ..lastTs = DateTime.now().subtract(const Duration(days: 1)).millisecondsSinceEpoch
+        ..unread = 3;
+      app.changes.value++;
+      await tester.pump();
+      final time = inRow(rosa, 'Yesterday'), unread = inRow(rosa, '3');
+      expect(time, findsOneWidget);
+      expect(unread, findsOneWidget);
+      final name = find.byWidgetPredicate((w) => w is NameLine && w.c.id == rosa);
+      expect(tester.getTopRight(name).dx, lessThanOrEqualTo(tester.getTopLeft(time).dx));
+      expect(high(rosa), high(jose));
+      node.contacts[rosa]!
+        ..alias = 'Mum (home)'
+        ..unread = 0;
+      app.changes.value++;
+      await tester.pump();
+      expect(time, findsOneWidget);
+      expect(unread, findsNothing);
+      final field = find.widgetWithText(TextField, 'Search chats');
+      Future<void> look(String what) async {
+        await tester.enterText(find.byType(TextField), what);
+        await tester.pump();
+      }
+
+      expect(field, findsOneWidget);
+      for (final (what, who) in [
+        ('mum', [rosa]),
+        ('ROS', [rosa]),
+        ('home mum', [rosa]),
+        ('jose', [jose]),
+        ('sam', [sam]),
+        ('blocked', <String>[]),
+        ('see you', <String>[]),
+      ]) {
+        await look(what);
+        expect(found(), who, reason: what);
+      }
+      expect(find.text('No chats found for “see you”'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(found().toSet(), {rosa, jose});
+      await look('mum');
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pump();
+      expect(found().toSet(), {rosa, jose});
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an alias is set, changed and removed, and takes the place of the name', (tester) async {
+      await tester.runAsync(() => node.createIdentity('Me'));
+      Future<void> save(String? text, String button) async {
+        if (text != null) await tester.enterText(find.byType(TextField), text);
+        await tester.runAsync(() async {
+          await tester.tap(find.text(button));
+          await settle(50);
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await show(tester, ContactScreen(app: app, cid: rosa));
+      await tester.tap(find.text('Alias'));
+      await tester.pumpAndSettle();
+      expect(find.text('Alias for Rosa'), findsOneWidget);
+      expect(find.text('Remove'), findsNothing);
+      await save('  Mum ', 'Save');
+      final c = node.contacts[rosa]!;
+      expect((c.alias, c.name, c.ownName, c.card.name), ('Mum', 'Mum', 'Rosa', 'Rosa'));
+      expect(find.text('Rosa'), findsOneWidget);
+      expect(find.text('Mum'), findsNWidgets(2)); // the title and the row
+      // The dialog closes in the test's time, the file is written in real time.
+      String? saved;
+      for (var i = 0; i < 200 && saved == null; i++) {
+        await tester.pump();
+        await tester.runAsync(() async {
+          await settle(10);
+          for (final j in await node.store.readDoc('contacts') as List? ?? const []) {
+            if (j['al'] != null) saved = Contact.fromJson(j as Map).name;
+          }
+        });
+      }
+      expect(saved, 'Mum');
+      // From the list, with a long press.
+      await show(tester, HomeScreen(app: app));
+      await tester.longPress(find.text('Mum · Rosa'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change alias'));
+      await tester.pumpAndSettle();
+      await save(null, 'Remove');
+      expect((c.alias, c.name, c.ownName), (null, 'Rosa', null));
+      expect(find.textContaining('Mum'), findsNothing);
+      expect(find.text('Rosa'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -2972,7 +3318,7 @@ void main() {
     late _Google google;
     late _Drive drive;
     var allowed = <String, bool>{};
-    var grants = true;
+    var grants = true, background = true;
     const mine = 'me@example.com', other = 'other@example.com';
 
     /// Skibo as on a phone where it was just installed.
@@ -2990,12 +3336,13 @@ void main() {
     setUp(() async {
       google = _Google();
       allowed = {'notifications': true};
-      grants = true;
+      grants = background = true;
       var n = 0;
       messenger.setMockMethodCallHandler(_channel, (c) async {
         calls.add(c);
         return switch (c.method) {
           'status' => allowed,
+          'requestBattery' => (allowed = {...allowed, 'battery': background})['battery'],
           'requestNotifications' => (allowed = {...allowed, 'notifications': grants})['notifications'],
           'driveToken' => {'token': 't1'},
           'backupStage' => (await File('${node.store.dir.path}/stage${n++}').create()).path,
@@ -3283,25 +3630,28 @@ void main() {
       List<bool?> ticks() => [
         for (final t in tester.widgetList<CheckboxListTile>(find.byType(CheckboxListTile))) t.value,
       ];
-      expect(ticks(), [true, true, true]);
+      expect(ticks(), [true, true]);
       // The whole row can be tapped, and tapped back.
       await tester.tap(find.text('Lock-screen calls'));
       await tester.pump();
-      expect(ticks(), [true, true, false]);
+      expect(ticks(), [true, false]);
       await tester.tap(find.text('Lock-screen calls'));
       await tester.pump();
-      expect(ticks(), [true, true, true]);
+      expect(ticks(), [true, true]);
       await tester.tap(find.text('Lock-screen calls'));
+      // The background can't be left out.
+      expect(find.text('Required'), findsOneWidget);
+      expect(find.text('Not now'), findsNothing);
       await tester.tap(find.text('Background'));
       await tester.pump();
-      expect(ticks(), [true, false, false]);
+      expect(ticks(), [true, false]);
       calls.clear();
       await tester.runAsync(() async {
         await tester.tap(find.text('Allow'));
         await settle(50);
       });
       await tester.pumpAndSettle();
-      expect(methods().where((m) => m != 'status'), ['requestNotifications']);
+      expect(methods().where((m) => m != 'status'), ['requestBattery', 'requestNotifications']);
       expect(find.text('Continue with Google'), findsOneWidget, reason: 'all that was selected is allowed');
     });
 
@@ -3333,14 +3683,45 @@ void main() {
       expect(find.text('Continue with Google'), findsOneWidget);
     });
 
+    testWidgets('no way on without the background, however often the answer is no', (tester) async {
+      background = false;
+      await tester.runAsync(() async {
+        allowed = {'notifications': false, 'battery': false, 'fullScreen': true};
+        await app.refreshPermissions();
+      });
+      await tester.pumpWidget(MaterialApp(home: OnboardingScreen(app: app)));
+      await tester.tap(find.text('Notifications'));
+      await tester.pump();
+      calls.clear();
+      Future<void> allow() async {
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Allow'));
+          await settle(50);
+        });
+        await tester.pumpAndSettle();
+      }
+
+      for (var i = 0; i < 2; i++) {
+        await allow();
+        expect(find.textContaining('can’t be used without'), findsOneWidget);
+        expect(find.text('Not now'), findsNothing);
+        expect(find.text('Continue with Google'), findsNothing);
+      }
+      expect(app.prefs.askedPermissions, isFalse);
+      background = true;
+      await allow();
+      expect(methods().where((m) => m != 'status'), ['requestBattery', 'requestBattery', 'requestBattery']);
+      expect(find.text('Continue with Google'), findsOneWidget);
+    });
+
     testWidgets('with nothing selected, the permission page just goes on', (tester) async {
       await tester.runAsync(() async {
-        allowed = {'notifications': true, 'battery': false, 'fullScreen': true};
+        allowed = {'notifications': false, 'battery': true, 'fullScreen': true};
         await app.refreshPermissions();
       });
       await tester.pumpWidget(MaterialApp(home: OnboardingScreen(app: app)));
       expect(find.text('Allowed'), findsNWidgets(2));
-      await tester.tap(find.text('Background'));
+      await tester.tap(find.text('Notifications'));
       await tester.pump();
       expect(find.text('Allow'), findsNothing);
       calls.clear();
@@ -3368,8 +3749,8 @@ void main() {
       });
       await tester.pump();
       expect(methods().where((m) => m != 'status'), [
-        'requestNotifications',
         'requestBattery',
+        'requestNotifications',
         'openFullScreenSettings',
       ]);
       expect(find.text('Lock-screen calls'), findsOneWidget, reason: 'Android’s page is still open');

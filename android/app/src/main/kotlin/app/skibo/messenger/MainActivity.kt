@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         platform.foreground(this)
         // On screen, Android lets Skibo start its service if an earlier start was refused.
         SkiboService.refresh(this)
+        Background.check(this)
     }
 
     override fun onNewIntent(intent: Intent) {

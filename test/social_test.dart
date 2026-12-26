@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -106,13 +107,23 @@ void main() {
     var told = 0;
     final sub = bob.events.where((e) => e.type == 'status').listen((_) => told++);
     // "Seen" can come before word of the delivery: then they have it, too.
-    expect(await ring(alice, bob, 'seen', {'ids': [two.id, 'not mine', 7]}), isTrue);
+    expect(
+      await ring(alice, bob, 'seen', {
+        'ids': [two.id, 'not mine', 7],
+      }),
+      isTrue,
+    );
     await pumpEventQueue();
     expect((one.st, two.st, told), ('pending', 'seen', 1));
     expect(bob.pending(a).map((e) => e['id']), [one.id]);
     await bob.ack(a, two.id);
     expect(two.st, 'seen');
-    expect(await ring(alice, bob, 'seen', {'ids': [two.id]}), isTrue);
+    expect(
+      await ring(alice, bob, 'seen', {
+        'ids': [two.id],
+      }),
+      isTrue,
+    );
     expect(await ring(alice, bob, 'seen', {'ids': 'rubbish'}), isTrue);
     await pumpEventQueue();
     expect(told, 1);
@@ -136,12 +147,15 @@ void main() {
     final again = SkiboNode(alice.store, alice.vault, port: 0, lan: false);
     await again.load();
     final calls = await again.messages(b);
-    expect([for (final m in calls) (m.out, m.video, m.result, m.secs)], [
-      (true, false, CallResult.ok, 136),
-      (false, true, CallResult.missed, 0),
-      (true, true, CallResult.noAnswer, 0),
-      (false, false, CallResult.silenced, 0),
-    ]);
+    expect(
+      [for (final m in calls) (m.out, m.video, m.result, m.secs)],
+      [
+        (true, false, CallResult.ok, 136),
+        (false, true, CallResult.missed, 0),
+        (true, true, CallResult.noAnswer, 0),
+        (false, false, CallResult.silenced, 0),
+      ],
+    );
 
     // Calls logged before these details existed are read from their words.
     Msg old(String text) => Msg.fromJson({'id': 'x', 'o': true, 'ts': 1, 'x': text, 'k': 'call', 'st': 'delivered'});
@@ -164,10 +178,13 @@ void main() {
     ]) {
       expect(await ring(alice, bob, 'note', body), isTrue);
     }
-    expect([for (final m in await bob.messages(a)) (m.out, m.video, m.result, m.text, m.ts)], [
-      (false, true, CallResult.missed, 'Missed video call', now),
-      (false, false, CallResult.missed, 'Missed voice call', now + 1),
-    ]);
+    expect(
+      [for (final m in await bob.messages(a)) (m.out, m.video, m.result, m.text, m.ts)],
+      [
+        (false, true, CallResult.missed, 'Missed video call', now),
+        (false, false, CallResult.missed, 'Missed voice call', now + 1),
+      ],
+    );
     expect(bob.contacts[a]!.unread, 2);
   });
 
@@ -185,7 +202,12 @@ void main() {
     await again.load();
     expect((again.me!.name, again.me!.id), ('Alicia', id));
     // Bob keeps the same contact and only learns the new name.
+    await bob.setAlias(a, 'My sister');
     expect(await bob.onProfile(a, 'Alicia', ''), isFalse);
+    // Her new name is kept beside what I call her. What I send never has it.
+    expect((bob.contacts[a]!.name, bob.contacts[a]!.ownName), ('My sister', 'Alicia'));
+    expect(jsonEncode(bob.contacts[a]!.card.toJson()), isNot(contains('sister')));
+    await bob.setAlias(a, ' ');
     expect((bob.contacts.length, bob.contacts[a]!.name), (1, 'Alicia'));
   });
 

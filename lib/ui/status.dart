@@ -30,6 +30,36 @@ String? nextTryText(DateTime? at) {
   LinkPhase.resting => ('Connects when you chat', null),
 };
 
+/// What a contact is called, in one line. After an alias comes the name they
+/// chose themselves, smaller: "Sister · Maya Fernandes". Where there is no room
+/// for both, the end of that one goes.
+class NameLine extends StatelessWidget {
+  final Contact c;
+  final TextStyle style;
+  const NameLine({super.key, required this.c, required this.style});
+
+  @override
+  Widget build(BuildContext context) => Text.rich(
+    TextSpan(
+      text: c.name,
+      children: [
+        if (c.ownName case final own?)
+          TextSpan(
+            text: ' · $own',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w400,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+      ],
+    ),
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: style,
+  );
+}
+
 /// How things stand with a contact, in one line: "Active now · Same Wi-Fi",
 /// "Connecting…", "Messages only · Next try in 2 min".
 class LinkLine extends StatelessWidget {

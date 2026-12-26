@@ -310,8 +310,7 @@ class Platform(private val context: Context, engine: FlutterEngine) {
                 result.success(null)
             }
             "openAppSettings" -> {
-                openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${context.packageName}")))
+                openAppSettings()
                 result.success(null)
             }
             // Never asks: whether a ringing video call may show the camera already.
@@ -419,10 +418,10 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     /** What the settings screen shows: each thing Skibo needs to reach you. */
     private fun status(): Map<String, Any> {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         return mapOf(
             "notifications" to nm.areNotificationsEnabled(),
-            "battery" to pm.isIgnoringBatteryOptimizations(context.packageName),
+            "battery" to Background.allowed(context),
+            "restricted" to Background.restricted(context),
             "fullScreen" to fullScreenAllowed(nm),
             "reachable" to SkiboService.reachable(context),
         )
@@ -477,12 +476,15 @@ class Platform(private val context: Context, engine: FlutterEngine) {
     /**
      * Android's "always run in the background?" question. Answers with the
      * setting once that screen closes, so Skibo never shows a stale state.
+     * "Restricted" can't be asked about: that is changed on Android's page
+     * about Skibo, under Battery.
      */
     private fun requestBattery(result: MethodChannel.Result) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val a = activity
-        if (pm.isIgnoringBatteryOptimizations(context.packageName)) {
-            result.success(true)
+        if (Background.unoptimized(context)) {
+            val restricted = Background.restricted(context)
+            if (restricted) openAppSettings()
+            result.success(!restricted)
             return
         }
         val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -494,22 +496,30 @@ class Platform(private val context: Context, engine: FlutterEngine) {
         }
         batteryReply?.success(false)
         batteryReply = result
-        try {
-            @Suppress("DEPRECATION")
-            a.startActivityForResult(ask, REQUEST_BATTERY)
-        } catch (_: Exception) {
-            batteryReply = null
-            openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            result.success(false)
+        // On Xiaomi phones two other apps claim this question as well, and
+        // Android would let the user choose between them. Only the one of
+        // Android's settings asks it.
+        for (question in listOf(Intent(ask).setPackage("com.android.settings"), ask)) {
+            try {
+                @Suppress("DEPRECATION")
+                a.startActivityForResult(question, REQUEST_BATTERY)
+                return
+            } catch (_: Exception) {
+                // Not on this phone.
+            }
         }
+        batteryReply = null
+        openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        result.success(false)
     }
 
     fun onActivityResult(code: Int, ok: Boolean, data: Intent?) {
         when (code) {
             Drive.REQUEST -> drive.onResult(data)
             REQUEST_BATTERY -> {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                batteryReply?.success(pm.isIgnoringBatteryOptimizations(context.packageName))
+                if (Background.unoptimized(context) && Background.restricted(context)) openAppSettings()
+                Background.check(context)
+                batteryReply?.success(Background.allowed(context))
                 batteryReply = null
             }
             REQUEST_MEDIA -> {
@@ -701,6 +711,10 @@ class Platform(private val context: Context, engine: FlutterEngine) {
             "Another app"
         }
     }
+
+    /** Android's page about Skibo. */
+    private fun openAppSettings() = openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")))
 
     private fun openSettings(intent: Intent, fallback: Intent? = null) {
         try {

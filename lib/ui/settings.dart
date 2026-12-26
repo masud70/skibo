@@ -248,17 +248,6 @@ class SettingsScreen extends StatelessWidget {
               action: 'Turn on',
               onAction: app.askNotifications,
             ),
-            // Skibo keeps running so calls ring while it is closed, with no
-            // notification for it: Android allows that once it may skip
-            // battery optimization.
-            if (p['battery'] == false)
-              _Check(
-                icon: Icons.wifi_tethering,
-                title: 'Background',
-                ok: false,
-                action: 'Allow',
-                onAction: app.askBackground,
-              ),
             if (p['fullScreen'] == false)
               _Check(
                 icon: Icons.phone_locked_outlined,

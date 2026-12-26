@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
@@ -42,6 +43,18 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) => widget.app.onLifecycle(state);
 
+  /// Skibo can't run in the background: nothing can be used until it may.
+  /// Before that was asked for the first time, the page for it is the home.
+  bool get _held => widget.app.ready && widget.app.backgroundMissing && !widget.app.permissionsToAsk;
+
+  /// Back leaves Skibo then, rather than closing screens out of sight.
+  @override
+  Future<bool> didPopRoute() async {
+    if (!_held) return false;
+    await SystemNavigator.pop();
+    return true;
+  }
+
   /// A tapped notification opens its chat; a link opens Add contact.
   void _openPending() {
     final app = widget.app;
@@ -57,6 +70,17 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
       nav.push(MaterialPageRoute(builder: (_) => AddContactScreen(app: app, initial: link)));
     }
   }
+
+  /// The screens stay as they were underneath, to go on where the user was.
+  Widget _hold(Widget child) => Stack(
+    children: [
+      ExcludeFocus(
+        excluding: _held,
+        child: ExcludeSemantics(excluding: _held, child: child),
+      ),
+      if (_held) Positioned.fill(child: BackgroundScreen(app: widget.app)),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +100,7 @@ class _SkiboAppState extends State<SkiboApp> with WidgetsBindingObserver {
             ? PermissionsScreen(app: app)
             : HomeScreen(app: app),
         builder: (context, child) =>
-            !app.ready ? child! : CallLayer(app: app, child: child!),
+            !app.ready ? child! : CallLayer(app: app, child: _hold(child!)),
       ),
     );
   }

@@ -67,6 +67,10 @@ class Notes(private val context: Context) {
                 NotificationChannel(ONGOING, "Ongoing call", NotificationManager.IMPORTANCE_LOW).apply {
                     setSound(null, null)
                 },
+                NotificationChannel(BACKGROUND, "Running in the background", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Tells you when Android stops Skibo from receiving messages and calls"
+                    setSound(tone, sound(AudioAttributes.USAGE_NOTIFICATION))
+                },
             ))
         }
     }
@@ -299,6 +303,38 @@ class Notes(private val context: Context) {
                 person(name, cid, photos[cid]), broadcast(ACTION_HANGUP, null, 6)).setIsVideo(video))
             .build()
 
+    /**
+     * Android no longer lets Skibo run in the background. Stays until it does
+     * again. False if notifications are off, so nobody was told.
+     */
+    fun backgroundOff(silent: Boolean): Boolean {
+        if (!nm.areNotificationsEnabled()) return false
+        val shown = try {
+            context.getSystemService(NotificationManager::class.java).activeNotifications.any { it.tag == TAG_BACKGROUND }
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (shown) return true
+        val text = "Messages and calls can’t reach you. Tap to allow it again."
+        post(TAG_BACKGROUND, ID_BACKGROUND, NotificationCompat.Builder(context, BACKGROUND)
+            .setSmallIcon(R.drawable.ic_stat_skibo)
+            .setColor(BRAND)
+            .setContentTitle("Skibo can’t run in the background")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSound(tone)
+            .setSilent(silent)
+            .setOngoing(true)
+            .setGroup(GROUP_SERVICE)
+            .setContentIntent(open(EXTRA_OPEN, "", 9))
+            .build())
+        return true
+    }
+
+    fun cancelBackgroundOff() = nm.cancel(TAG_BACKGROUND, ID_BACKGROUND)
+
     private fun post(tag: String, id: Int, n: Notification) {
         try {
             nm.notify(tag, id, n)
@@ -355,6 +391,7 @@ class Notes(private val context: Context) {
         const val CALLS = "calls"
         const val MISSED = "skibo_missed"
         const val ONGOING = "ongoing_call"
+        const val BACKGROUND = "background_off"
         const val EXTRA_OPEN = "skibo.open"
         const val EXTRA_CALL = "skibo.call"
         const val EXTRA_CID = "skibo.cid"
@@ -369,9 +406,11 @@ class Notes(private val context: Context) {
         const val TAG_CALL = "call"
         const val TAG_MISSED = "missed"
         const val TAG_INBOX = "inbox"
+        const val TAG_BACKGROUND = "background"
         const val ID_CALL = 1
         const val ID_STATUS = 2
         const val ID_INBOX = 3
+        const val ID_BACKGROUND = 4
         const val GROUP_INBOX = "skibo.inbox"
         const val GROUP_CALL = "skibo.call"
         const val GROUP_SERVICE = "skibo.service"

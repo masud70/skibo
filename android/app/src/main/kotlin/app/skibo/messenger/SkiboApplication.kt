@@ -23,6 +23,7 @@ class SkiboApplication : Application() {
         platform = Platform(this, engine)
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(ENGINE_ID, engine)
+        Background.watch(this)
     }
 
     companion object {

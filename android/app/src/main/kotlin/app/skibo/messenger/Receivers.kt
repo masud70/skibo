@@ -51,6 +51,7 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 // Creating the application already started the engine; keep the process.
                 SkiboService.refresh(context)
+                Background.check(context)
                 WakeUp.plan(context)
             }
         }
@@ -81,6 +82,7 @@ object WakeUp {
             .apply { setReferenceCounted(false) }
             .also { lock = it }
         held.acquire(AT_MOST)
+        Background.check(context)
         SkiboApplication.of(context).platform.invoke("wake")
         plan(context)
     }

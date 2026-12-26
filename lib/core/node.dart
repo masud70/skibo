@@ -225,7 +225,7 @@ class SkiboNode implements LinkHost {
     final c = contacts[cid];
     if (c == null || c.blocked) return false;
     final n = name.trim();
-    if (n.isNotEmpty && n.length <= 60 && n != c.name) {
+    if (n.isNotEmpty && n.length <= 60 && n != c.card.name) {
       c.card = c.card.copyWith(name: n);
       await _saveContacts();
     }
@@ -664,6 +664,16 @@ class SkiboNode implements LinkHost {
 
   Future<void> setVerified(String cid, bool v) async {
     contacts[cid]?.verified = v;
+    await _saveContacts();
+  }
+
+  /// Sets [Contact.alias], or takes it away when it is empty or says the same
+  /// as their name.
+  Future<void> setAlias(String cid, String alias) async {
+    final c = contacts[cid];
+    if (c == null) return;
+    final a = alias.trim();
+    c.alias = a.isEmpty || a == c.card.name ? null : a;
     await _saveContacts();
   }
 

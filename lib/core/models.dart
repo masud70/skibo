@@ -128,6 +128,10 @@ class Contact implements LinkPeer {
   /// Which of my doorbell secrets they surely have ([Identity.bellAt]).
   int bellAt;
 
+  /// What I call them, instead of the name they chose. It is never sent to
+  /// anyone: only this phone and my own backups have it.
+  String? alias;
+
   Contact(
     this.card,
     this.addrs, {
@@ -148,12 +152,18 @@ class Contact implements LinkPeer {
     this.epoch = 0,
     this.proven = true,
     this.bellAt = 0,
+    this.alias,
   }) : added = added ?? DateTime.now().millisecondsSinceEpoch;
 
   @override
   String get id => card.id;
+
+  /// How they are called on this phone: my alias for them, or else their name.
   @override
-  String get name => card.name;
+  String get name => alias ?? card.name;
+
+  /// The name they chose themselves, when it isn't [name].
+  String? get ownName => alias == null ? null : card.name;
   @override
   Uint8List get ed => card.ed;
   @override
@@ -174,6 +184,7 @@ class Contact implements LinkPeer {
     'k': known, 'b': blocked, 'pv': photoV, 'pr': proven, 'mb': bellAt,
     if (blockedAt > 0) ...{'ba': blockedAt, 'ua': unblockedAt},
     if (epoch > 0) 'ep': epoch,
+    if (alias != null) 'al': alias,
   };
 
   static Contact fromJson(Map j) => Contact(
@@ -198,6 +209,7 @@ class Contact implements LinkPeer {
     // doorbell, and could open what was sealed to the keys in their card.
     proven: j['pr'] ?? j['tk'] == null,
     bellAt: j['mb'] ?? (j['tk'] == null ? 1 : 0),
+    alias: j['al'],
   );
 }
 
